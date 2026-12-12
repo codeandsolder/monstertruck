@@ -104,8 +104,8 @@ fn healing_clamp_scales_with_the_actual_parameter_span() {
     for scale in [1.0e-9, 1.0, 1.0e9] {
         let range = (0.0, scale);
         let policy = DEFAULT_NUMERICAL_TOLERANCES;
-        let admissible = scale * policy.healing_projection_parameter_relative * 0.5;
-        let inadmissible = scale * policy.healing_projection_parameter_relative * 10.0;
+        let admissible = scale * policy.native_parameter_relative * 0.5;
+        let inadmissible = scale * policy.native_parameter_relative * 10.0;
         assert_eq!(
             normalize_intrinsic_parameter(scale + admissible, range),
             Some(scale)
@@ -148,8 +148,8 @@ fn native_trim_split_tolerance_is_relative_to_native_parameter_span() {
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
     for width in [1.0e-10, 1.0e-7, 1.0, 1.0e8] {
         let margin = trim_parameter_slack((0.0, width)).unwrap();
-        assert!(margin >= width * policy.trim_parameter_relative);
-        assert!(margin < width * policy.trim_parameter_relative * 1.000_000_1);
+        assert!(margin >= width * policy.native_parameter_relative);
+        assert!(margin < width * policy.native_parameter_relative * 1.000_000_1);
     }
     assert!(trim_parameter_slack((2.0, 1.0)).is_none());
     assert!(trim_parameter_slack((1.0, 1.0)).is_none());

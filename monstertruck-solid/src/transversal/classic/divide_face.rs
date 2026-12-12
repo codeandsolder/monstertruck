@@ -56,6 +56,44 @@ where
     None
 }
 
+/// A closed topological wire must not acquire an artificial gap merely
+/// because its first UV inverse projection had no continuation hint while
+/// the last one did. Preserve actual periodic winding: a full parameter
+/// period is a nonlocal jump, larger than the adjacent sampled UV steps.
+pub(super) fn reconcile_local_wire_uv_closure(
+    world_vertex: Point3,
+    uv: &mut [Point2],
+    evaluate: impl Fn(Point2) -> Point3,
+) {
+    if uv.len() < 3 {
+        return;
+    }
+    let first = uv[0];
+    let last_index = uv.len() - 1;
+    let last = uv[last_index];
+    let gap = (first - last).magnitude2();
+    let first_step = (uv[1] - first).magnitude2();
+    let last_step = (uv[last_index - 1] - last).magnitude2();
+    // Reconcile only a local inverse-map discrepancy. A wire which winds
+    // around a periodic surface can legitimately start/end at parameter
+    // coordinates a whole period apart despite sharing its 3D vertex.
+    if !gap.is_finite() || gap >= first_step || gap >= last_step {
+        return;
+    }
+    let first_residual = evaluate(first).distance2(world_vertex);
+    let last_residual = evaluate(last).distance2(world_vertex);
+    if !first_residual.is_finite() || !last_residual.is_finite() {
+        return;
+    }
+    let representative = if first_residual <= last_residual {
+        first
+    } else {
+        last
+    };
+    uv[0] = representative;
+    uv[last_index] = representative;
+}
+
 pub(super) fn create_parameter_boundary_on_surface<C, S>(
     surface: &S,
     wire: &Wire<Point3, C>,
@@ -78,6 +116,12 @@ where
     let pt = wire.front_vertex()?.point();
     let p = project_to_parameter(surface, pt, None, projection_tol)?;
     let mut vec = vec![p];
+    let finish = |mut points: Vec<Point2>| {
+        if wire.is_closed() {
+            reconcile_local_wire_uv_closure(pt, &mut points, |uv| surface.evaluate(uv.x, uv.y));
+        }
+        PolylineCurve(points)
+    };
     if let Some(sampled) = sampled_wire {
         for edge in sampled {
             let poly = edge.curve();
@@ -100,7 +144,7 @@ where
             };
             vec.append(&mut add);
         }
-        return Some(PolylineCurve(vec));
+        return Some(finish(vec));
     }
 
     for edge in wire {
@@ -159,24 +203,7 @@ where
             .collect::<Option<Vec<_>>>()?;
         vec.append(&mut add);
     }
-    Some(PolylineCurve(vec))
-}
-
-fn create_parameter_boundary<C, S>(
-    face: &Face<Point3, C, S>,
-    wire: &Wire<Point3, C>,
-    sampled_wire: Option<&Wire<Point3, PolylineCurve<Point3>>>,
-    polys: &mut HashMap<EdgeId<C>, PolylineCurve<Point3>>,
-    tol: f64,
-) -> Option<PolylineCurve<Point2>>
-where
-    C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3> + Clone,
-    S: Clone
-        + ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
-    create_parameter_boundary_on_surface(&face.surface(), wire, sampled_wire, polys, tol)
+    Some(finish(vec))
 }
 
 #[derive(Clone, Debug)]
@@ -204,14 +231,13 @@ impl<C: Clone, S> FaceFragment<C, S> {
     }
 }
 
-fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
+fn polyline_interior_candidates(
+    poly: &PolylineCurve<Point2>,
+    chart_scale: [f64; 2],
+) -> Vec<Point2> {
     let area = polyline_signed_area(poly);
-    if area.abs() <= polyline_area_epsilon(poly) {
+    if area.abs() <= polyline_area_epsilon(poly, chart_scale) {
         return Vec::new();
-    }
-    let mut domain = poly.clone();
-    if area < 0.0 {
-        domain.invert();
     }
     let points = &poly.0;
     if points.len() < 2 {
@@ -230,7 +256,7 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
         max_y = max_y.max(point.y);
     }
     let scale = (max_x - min_x).abs().max((max_y - min_y).abs());
-    if !scale.is_finite() || scale <= f64::EPSILON {
+    if !scale.is_finite() || scale <= 0.0 {
         return Vec::new();
     }
     let mut candidates = Vec::new();
@@ -239,7 +265,7 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
         let b = points[(index + 1) % points.len()];
         let edge = b - a;
         let length = edge.magnitude();
-        if length <= f64::EPSILON {
+        if !length.is_finite() || length <= 0.0 {
             continue;
         }
         let left = Vector2::new(-edge.y, edge.x) / length;
@@ -251,17 +277,27 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
         for relative in DEFAULT_NUMERICAL_TOLERANCES.boolean_interior_witness_insets {
             let distance = (scale * relative).min(length * 0.125);
             let candidate = midpoint + inward * distance;
-            if domain.include(candidate) {
+            if poly
+                .winding(candidate, 0.0)
+                .is_some_and(|result| !result.on_boundary && result.crossings != 0)
+            {
                 candidates.push(candidate);
                 break;
             }
         }
     }
+    if candidates.is_empty() {
+        let vertices = points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
+        candidates
+            .extend(monstertruck_planar::domain::interior_witness(&vertices).map(Point2::from));
+    }
     candidates
 }
 
-fn strict_interior_point(poly: &PolylineCurve<Point2>) -> Option<Point2> {
-    polyline_interior_candidates(poly).into_iter().next()
+fn strict_interior_point(poly: &PolylineCurve<Point2>, chart_scale: [f64; 2]) -> Option<Point2> {
+    polyline_interior_candidates(poly, chart_scale)
+        .into_iter()
+        .next()
 }
 
 fn split_non_simple_wire<P: Clone, C: Clone>(wire: &Wire<P, C>) -> Vec<Wire<P, C>> {
@@ -315,6 +351,7 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
+    let chart_scale = uv_chart_scale(surface);
     let mut polys = HashMap::default();
     let parameter_loops = boundaries
         .iter()
@@ -322,24 +359,19 @@ where
         .filter_map(|wire| {
             create_parameter_boundary_on_surface(surface, &wire, None, &mut polys, tol)
         })
-        .filter(|poly| polyline_signed_area(poly).abs() > polyline_area_epsilon(poly))
+        .filter(|poly| polyline_signed_area(poly).abs() > polyline_area_epsilon(poly, chart_scale))
         .collect::<Vec<_>>();
     if parameter_loops.is_empty() {
         return None;
     }
-    let winding_at = |point: Point2| {
-        parameter_loops.iter().fold(0isize, |winding, poly| {
-            if poly.include(point) {
-                winding
-                    + if polyline_signed_area(poly) > 0.0 {
-                        1
-                    } else {
-                        -1
-                    }
-            } else {
-                winding
-            }
-        })
+    let inside = |point: Point2| {
+        parameter_loops
+            .iter()
+            .try_fold(
+                monstertruck_planar::domain::Winding::default(),
+                |winding, poly| winding.combine(poly.winding(point, 0.0)?),
+            )
+            .is_some_and(|result| !result.on_boundary && result.crossings > 0)
     };
     // The first topological edge may lie right on another solid's skin.
     // Picking its first epsilon-inset witness is not a geometric interior
@@ -350,22 +382,15 @@ where
             .iter()
             .flat_map(|poly| poly.0.windows(2))
             .map(|segment| {
-                let delta = segment[1] - segment[0];
-                let denom = delta.magnitude2();
-                let t = if denom > 0.0 {
-                    ((candidate - segment[0]).dot(delta) / denom).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (candidate - (segment[0] + delta * t)).magnitude2()
+                monstertruck_core::point_segment_distance_squared(candidate, segment[0], segment[1])
             })
             .fold(f64::INFINITY, f64::min)
     };
     let mut candidates = parameter_loops
         .iter()
         .filter(|poly| polyline_signed_area(poly) > 0.0)
-        .flat_map(polyline_interior_candidates)
-        .filter(|&uv| winding_at(uv) > 0)
+        .flat_map(|poly| polyline_interior_candidates(poly, chart_scale))
+        .filter(|&uv| inside(uv))
         .map(|uv| (clearance2(uv), uv))
         .filter(|(distance, _)| distance.is_finite() && *distance > 0.0)
         .collect::<Vec<_>>();
@@ -415,29 +440,50 @@ fn polyline_signed_area(poly: &PolylineCurve<Point2>) -> f64 {
         * 0.5
 }
 
+// Reference scales of the actual carrier chart, not admissible trim bounds.
+// Planes expose a synthetic unit square: it describes the scale of their
+// basis vectors even when the real trim lies outside that square.
+fn uv_chart_scale(surface: &impl ParametricSurface3D) -> [f64; 2] {
+    <[_; 2]>::from(surface.try_range_tuple())
+        .map(|range| range.map_or(0.0, |(lo, hi)| lo.abs().max(hi.abs()).max((hi - lo).abs())))
+}
+
 /// Numerical degeneracy threshold in the face's own parameter domain.
 ///
-/// Boolean `tol` is a world-space length. UV coordinates can be arbitrarily
-/// scaled or sheared by an equivalent surface parameterization, so feeding that
-/// length directly into a UV-area threshold is not meaningful. Instead compare
-/// signed area with the loop's own UV bounding-box area, yielding a
-/// dimensionless relative test.
-fn polyline_area_epsilon(poly: &PolylineCurve<Point2>) -> f64 {
-    let mut min_x = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
+/// The loop bounding box alone is inadequate: inverse projection of an
+/// exactly retraced line can create a triangle whose height is pure
+/// roundoff, yet whose area is half its bounding box. Include uncertainty
+/// in each independent parameter coordinate using the carrier's reference
+/// scale and the represented loop coordinates. The expanded-box area
+/// increment is the numerical resolution of that local area measurement,
+/// not an error bound on arbitrary multiply wound curves.
+fn polyline_area_epsilon(poly: &PolylineCurve<Point2>, chart_scale: [f64; 2]) -> f64 {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
     for point in poly {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
+        for (axis, coordinate) in [point.x, point.y].into_iter().enumerate() {
+            if !coordinate.is_finite() {
+                return f64::INFINITY;
+            }
+            lo[axis] = lo[axis].min(coordinate);
+            hi[axis] = hi[axis].max(coordinate);
+        }
     }
-    let width = (max_x - min_x).abs();
-    let height = (max_y - min_y).abs();
-    let bbox_area = width * height;
-    if bbox_area.is_finite() {
-        DEFAULT_NUMERICAL_TOLERANCES.boolean_uv_loop_area_relative * bbox_area
+    let [width, height] = std::array::from_fn(|axis| hi[axis] - lo[axis]);
+    let slack = |axis: usize| {
+        let scale = chart_scale[axis].max(lo[axis].abs()).max(hi[axis].abs());
+        monstertruck_core::tolerance::parameter_span_slack(0.0, scale, 0.0)
+    };
+    let Some((du, dv)) = slack(0).zip(slack(1)) else {
+        return f64::INFINITY;
+    };
+    let area = width * height;
+    let roundoff = width.mul_add(dv, height.mul_add(du, du * dv));
+    let threshold = DEFAULT_NUMERICAL_TOLERANCES
+        .boolean_uv_loop_area_relative
+        .mul_add(area, roundoff);
+    if threshold.is_finite() {
+        threshold
     } else {
         f64::INFINITY
     }
@@ -509,16 +555,8 @@ fn uv_boundaries_meet(lhs: &PolylineCurve<Point2>, rhs: &PolylineCurve<Point2>) 
         return true;
     }
     let tol2 = (DEFAULT_NUMERICAL_TOLERANCES.boolean_uv_boundary_contact_relative * scale).powi(2);
-    let cross = |a: Vector2, b: Vector2| a.x.mul_add(b.y, -(a.y * b.x));
     let near_segment = |p: Point2, a: Point2, b: Point2| {
-        let ab = b - a;
-        let length2 = ab.magnitude2();
-        let t = if length2 > 0.0 {
-            ((p - a).dot(ab) / length2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (p - (a + ab * t)).magnitude2() <= tol2
+        monstertruck_core::point_segment_distance_squared(p, a, b) <= tol2
     };
     (0..lhs.len()).any(|i| {
         let (a, b) = (lhs[i], lhs[(i + 1) % lhs.len()]);
@@ -531,11 +569,12 @@ fn uv_boundaries_meet(lhs: &PolylineCurve<Point2>, rhs: &PolylineCurve<Point2>) 
             {
                 return true;
             }
-            let (ab, cd) = (b - a, d - c);
-            let (c0, c1) = (cross(ab, c - a), cross(ab, d - a));
-            let (a0, a1) = (cross(cd, a - c), cross(cd, b - c));
-            (c0 < 0.0 && c1 > 0.0 || c0 > 0.0 && c1 < 0.0)
-                && (a0 < 0.0 && a1 > 0.0 || a0 > 0.0 && a1 < 0.0)
+            monstertruck_planar::domain::segments_intersect(
+                [a.x, a.y],
+                [b.x, b.y],
+                [c.x, c.y],
+                [d.x, d.y],
+            )
         })
     })
 }
@@ -547,6 +586,7 @@ fn adjoining_negative_contour_parent<C: Clone>(
     chunk: &WireChunk<'_, C>,
     witness: Point2,
     chunk_area_abs: f64,
+    chart_scale: [f64; 2],
 ) -> Option<usize> {
     pre_faces
         .iter()
@@ -554,10 +594,13 @@ fn adjoining_negative_contour_parent<C: Clone>(
         .filter(|(_, pre_face)| !pre_face.is_empty())
         .filter(|(_, pre_face)| {
             let outer = &pre_face[0];
-            let area_tol =
-                polyline_area_epsilon(&outer.poly).max(polyline_area_epsilon(&chunk.poly));
+            let area_tol = polyline_area_epsilon(&outer.poly, chart_scale)
+                .max(polyline_area_epsilon(&chunk.poly, chart_scale));
             polyline_signed_area(&outer.poly).abs() > chunk_area_abs + area_tol
-                && outer.poly.include(witness)
+                && outer
+                    .poly
+                    .winding(witness, 0.0)
+                    .is_some_and(|result| !result.on_boundary && result.crossings > 0)
         })
         .find_map(|(index, pre_face)| {
             let mut wires = pre_face
@@ -570,24 +613,21 @@ fn adjoining_negative_contour_parent<C: Clone>(
         })
 }
 
-fn divide_one_face<C, S>(
-    face: &Face<Point3, C, S>,
-    loops: &Loops<Point3, C>,
+type ContourPartition<'a, C> = (Vec<Vec<WireChunk<'a, C>>>, Vec<WireChunk<'a, C>>);
+
+fn partition_contours<'a, C, S>(
+    surface: &S,
+    loops: &'a Loops<Point3, C>,
     sampled_loops: Option<&Loops<Point3, PolylineCurve<Point3>>>,
     tol: f64,
-) -> Option<Vec<(FaceFragment<C, S>, ShapesOpStatus)>>
+    chart_scale: [f64; 2],
+) -> Option<ContourPartition<'a, C>>
 where
     C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3> + Clone,
-    S: Clone
-        + TryIntoAnalyticSurfaceKind
-        + ParametricSurface3D
+    S: ParametricSurface3D
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    let is_planar = matches!(
-        face.surface().try_into_analytic_surface_kind(),
-        Some(AnalyticSurfaceKind::Plane(_))
-    );
     let (mut pre_faces, mut negative_wires) = (Vec::new(), Vec::new());
     let mut map = HashMap::default();
     loops
@@ -597,9 +637,10 @@ where
             let sampled_wire = sampled_loops
                 .and_then(|sampled| sampled.get(wire_index))
                 .map(Deref::deref);
-            let poly = create_parameter_boundary(face, wire, sampled_wire, &mut map, tol)?;
+            let poly =
+                create_parameter_boundary_on_surface(surface, wire, sampled_wire, &mut map, tol)?;
             let area = polyline_signed_area(&poly);
-            if area.abs() <= polyline_area_epsilon(&poly) {
+            if area.abs() <= polyline_area_epsilon(&poly, chart_scale) {
                 return Some(());
             }
             if area > 0.0 {
@@ -617,8 +658,33 @@ where
             }
             Some(())
         })?;
+    Some((pre_faces, negative_wires))
+}
+
+fn divide_one_face<C, S>(
+    face: &Face<Point3, C, S>,
+    loops: &Loops<Point3, C>,
+    sampled_loops: Option<&Loops<Point3, PolylineCurve<Point3>>>,
+    tol: f64,
+) -> Option<Vec<(FaceFragment<C, S>, ShapesOpStatus)>>
+where
+    C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3> + Clone,
+    S: Clone
+        + TryIntoAnalyticSurfaceKind
+        + ParametricSurface3D
+        + SearchParameter<SurfaceParameter, Point = Point3>
+        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let surface = face.surface();
+    let chart_scale = uv_chart_scale(&surface);
+    let is_planar = matches!(
+        surface.try_into_analytic_surface_kind(),
+        Some(AnalyticSurfaceKind::Plane(_))
+    );
+    let (mut pre_faces, negative_wires) =
+        partition_contours(&surface, loops, sampled_loops, tol, chart_scale)?;
     negative_wires.into_iter().try_for_each(|mut chunk| {
-        let witness = strict_interior_point(&chunk.poly)?;
+        let witness = strict_interior_point(&chunk.poly, chart_scale)?;
         let chunk_area_abs = polyline_signed_area(&chunk.poly).abs();
 
         // Build the nesting relation from geometry, not Boolean status or shared
@@ -631,10 +697,13 @@ where
             .filter(|(_, pre_face)| !pre_face.is_empty())
             .filter(|(_, pre_face)| {
                 let outer = &pre_face[0];
-                let area_tol =
-                    polyline_area_epsilon(&outer.poly).max(polyline_area_epsilon(&chunk.poly));
+                let area_tol = polyline_area_epsilon(&outer.poly, chart_scale)
+                    .max(polyline_area_epsilon(&chunk.poly, chart_scale));
                 polyline_signed_area(&outer.poly).abs() > chunk_area_abs + area_tol
-                    && outer.poly.include(witness)
+                    && outer
+                        .poly
+                        .winding(witness, 0.0)
+                        .is_some_and(|result| !result.on_boundary && result.crossings > 0)
                     && !uv_boundaries_meet(&outer.poly, &chunk.poly)
             })
             .min_by(|(_, lhs), (_, rhs)| {
@@ -654,7 +723,15 @@ where
         // separate positive island. Cancel the coedges to yield one connected
         // boundary. Merely touching at a vertex is not sufficient.
         let adjoining = is_planar
-            .then(|| adjoining_negative_contour_parent(&pre_faces, &chunk, witness, chunk_area_abs))
+            .then(|| {
+                adjoining_negative_contour_parent(
+                    &pre_faces,
+                    &chunk,
+                    witness,
+                    chunk_area_abs,
+                    chart_scale,
+                )
+            })
             .flatten();
         if let Some(index) = adjoining {
             pre_faces[index].push(chunk);
@@ -670,8 +747,8 @@ where
                 return false;
             }
             let outer = &pre_face[0];
-            let area_tol =
-                polyline_area_epsilon(&outer.poly).max(polyline_area_epsilon(&chunk.poly));
+            let area_tol = polyline_area_epsilon(&outer.poly, chart_scale)
+                .max(polyline_area_epsilon(&chunk.poly, chart_scale));
             (polyline_signed_area(&outer.poly).abs() - chunk_area_abs).abs() <= area_tol
                 && same_edge_set(outer.wire, chunk.wire)
         });
@@ -700,6 +777,23 @@ where
 #[cfg(test)]
 mod uv_area_tests {
     use super::*;
+
+    #[test]
+    fn retraced_projected_edge_does_not_invent_a_negative_region() {
+        let surface = monstertruck_geometry::prelude::Plane::xy();
+        let start = Point2::new(0.631_165_807_529_602, 0.380_000_000_002_942_7);
+        let mut points = [
+            start,
+            Point2::new(0.628_393_958_412_713_7, 0.380_000_000_002_931_55),
+            Point2::new(0.631_165_807_529_598_4, 0.380_000_000_002_942_76),
+        ];
+        reconcile_local_wire_uv_closure(surface.evaluate(start.x, start.y), &mut points, |uv| {
+            surface.evaluate(uv.x, uv.y)
+        });
+        let poly = PolylineCurve(points.to_vec());
+        assert_eq!(poly[0], poly[2]);
+        assert!(polyline_signed_area(&poly).abs() <= polyline_area_epsilon(&poly, [1.0; 2]));
+    }
 
     #[test]
     fn trimmed_region_samples_spatially_separated_interior_not_boundary_epsilon() {
@@ -740,6 +834,27 @@ mod uv_area_tests {
     }
 
     #[test]
+    fn inverse_projection_roundoff_does_not_create_a_region_in_any_chart_scale() {
+        // Observed when a real straight edge was subdivided and projected
+        // independently along the two paths around a zero-area cell.
+        for scales in [[1.0, 1.0], [1.0e-9, 1.0e9], [1.0e9, 1.0e-9]] {
+            let polygon = |height| {
+                PolylineCurve(vec![
+                    Point2::new(0.0, 0.0),
+                    Point2::new(0.1 * scales[0], height * scales[1]),
+                    Point2::new(scales[0], 0.0),
+                ])
+            };
+            let artifact = polygon(-1.387_778_780_781_446_6e-17);
+            assert!(
+                polyline_signed_area(&artifact).abs() <= polyline_area_epsilon(&artifact, scales)
+            );
+            let real = polygon(-1.0e-9);
+            assert!(polyline_signed_area(&real).abs() > polyline_area_epsilon(&real, scales));
+        }
+    }
+
+    #[test]
     fn real_thin_uv_region_is_not_degenerate() {
         let poly = PolylineCurve(vec![
             Point2::new(0.0, 0.0),
@@ -748,7 +863,7 @@ mod uv_area_tests {
             Point2::new(0.0, 1.0e-9),
         ]);
         let area = polyline_signed_area(&poly).abs();
-        assert!(area > polyline_area_epsilon(&poly));
+        assert!(area > polyline_area_epsilon(&poly, [1.0; 2]));
     }
 
     #[test]
@@ -758,7 +873,7 @@ mod uv_area_tests {
             Point2::new(0.0, 0.0),
             Point2::new(2.0, 2.0),
         ]);
-        assert!(polyline_signed_area(&poly).abs() <= polyline_area_epsilon(&poly));
+        assert!(polyline_signed_area(&poly).abs() <= polyline_area_epsilon(&poly, [1.0; 2]));
     }
 
     #[test]
@@ -774,8 +889,9 @@ mod uv_area_tests {
                 .map(|point| Point2::new(point.x * 1.0e6, point.y * 1.0e6))
                 .collect(),
         );
-        let unit_ratio = polyline_signed_area(&unit).abs() / polyline_area_epsilon(&unit);
-        let scaled_ratio = polyline_signed_area(&scaled).abs() / polyline_area_epsilon(&scaled);
+        let unit_ratio = polyline_signed_area(&unit).abs() / polyline_area_epsilon(&unit, [1.0; 2]);
+        let scaled_ratio =
+            polyline_signed_area(&scaled).abs() / polyline_area_epsilon(&scaled, [1.0e6; 2]);
         assert!((unit_ratio / scaled_ratio - 1.0).abs() < KERNEL_EPSILON);
     }
 }
@@ -878,7 +994,7 @@ mod tests {
         assert!(uv_boundaries_meet(&outer, &touching));
         assert!(uv_boundaries_meet(&outer, &crossing));
         assert!(!uv_boundaries_meet(&outer, &disjoint));
-        assert!(outer.include(Point2::new(0.5, 1.5)));
+        assert!(outer.include(Point2::new(0.5, 1.5), 0.0));
     }
 
     #[test]
@@ -1204,9 +1320,9 @@ mod tests {
             1.0e-8,
         )
         .expect("combined exact contour projects");
-        assert!(boundary.include(Point2::new(0.5, 2.0)));
-        assert!(!boundary.include(Point2::new(1.5, 0.5)));
-        assert!(!boundary.include(Point2::new(2.0, 2.0)));
+        assert!(boundary.include(Point2::new(0.5, 2.0), 0.0));
+        assert!(!boundary.include(Point2::new(1.5, 0.5), 0.0));
+        assert!(!boundary.include(Point2::new(2.0, 2.0), 0.0));
     }
 
     #[test]

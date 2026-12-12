@@ -2,6 +2,55 @@ use crate::cgmath64::{Zero, cgmath};
 use cgmath::AbsDiffEq;
 use std::fmt::Debug;
 
+/// Native parameter slack: relative drift over a span plus arithmetic
+/// roundoff at the represented coordinate magnitude.
+///
+/// Zero span is meaningful
+/// for constant UV axes; reversed or nonfinite intervals are invalid.
+#[must_use = "Refuse invalid parameter spans or arithmetic."]
+pub fn parameter_span_slack(span: f64, coordinate_scale: f64, relative: f64) -> Option<f64> {
+    if ![span, coordinate_scale, relative]
+        .into_iter()
+        .all(|value| value.is_finite() && value >= 0.0)
+    {
+        return None;
+    }
+    let slack = (DEFAULT_NUMERICAL_TOLERANCES.native_parameter_roundoff_factor * f64::EPSILON)
+        .mul_add(coordinate_scale, span * relative);
+    slack.is_finite().then_some(slack)
+}
+
+/// Native parameter interval slack. Callers requiring a nonempty interval
+/// must separately reject equal endpoints.
+#[must_use = "Use only finite parameter interval slack."]
+pub fn parameter_interval_slack((lo, hi): (f64, f64), relative: f64) -> Option<f64> {
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    parameter_span_slack(hi - lo, lo.abs().max(hi.abs()), relative)
+}
+
+#[cfg(test)]
+mod parameter_slack_tests {
+    use super::*;
+
+    #[test]
+    fn native_slack_tracks_span_and_representable_coordinate_precision() {
+        let relative = DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative;
+        let tiny = parameter_interval_slack((0.0, 1.0e-9), relative);
+        let unit = parameter_interval_slack((0.0, 1.0), relative);
+        let shifted = parameter_interval_slack((1.0e12, 1.0e12 + 1.0), relative);
+        assert!(tiny.is_some_and(|slack| slack > 0.0 && slack < 1.0e-14));
+        assert!(unit.is_some_and(|slack| slack > 0.0 && slack < 1.1e-6));
+        assert!(shifted.is_some_and(|slack| slack >= (1.0e12_f64.next_up() - 1.0e12)));
+        assert!(parameter_interval_slack((2.0, 2.0), relative).is_some());
+        assert!(parameter_interval_slack((2.0, 1.0), relative).is_none());
+        assert!(parameter_interval_slack((0.0, f64::INFINITY), relative).is_none());
+        assert!(parameter_span_slack(1.0, 1.0, -relative).is_none());
+        assert!(parameter_span_slack(f64::MAX, 1.0, f64::MAX).is_none());
+    }
+}
+
 /// Central numerical tolerances used by the kernel implementation.
 ///
 /// These are robustness and representation thresholds, not a modeling error
@@ -30,18 +79,13 @@ pub struct NumericalTolerances {
     pub structural: f64,
     /// Dimensionless angular/direction threshold.
     pub angular: f64,
-    /// Relative parameter-space endpoint tolerance used while preserving trims.
-    pub trim_parameter_relative: f64,
-    /// Absolute floating-point ulps used only in native trimmed-curve parameter comparisons.
-    pub trim_parameter_roundoff_ulps: f64,
-    /// Relative native parameter-span overshoot allowed when regenerating healing trims.
-    pub healing_projection_parameter_relative: f64,
-    /// Floating-point ulps of the native coordinate magnitude for healed trim endpoints.
-    pub healing_projection_parameter_roundoff_ulps: f64,
+    /// Relative numerical allowance for native parameter endpoints, domain
+    /// overshoot, and UV closure. Independent of model-space error budgets.
+    pub native_parameter_relative: f64,
+    /// Multiplier of binary64 epsilon at the native coordinate magnitude.
+    pub native_parameter_roundoff_factor: f64,
     /// Relative parameter-space tolerance used while splitting curves.
     pub split_parameter_relative: f64,
-    /// Native curve-coordinate roundoff in ulps for pass-through edge/trim splitting.
-    pub split_parameter_roundoff_ulps: f64,
     /// Tight parameter-space projection threshold.
     pub parameter_projection: f64,
     /// Relative padding for finite parameter ranges derived from external data.
@@ -66,12 +110,6 @@ pub struct NumericalTolerances {
     pub half_space_relative_margin: f64,
     /// Native-UV-domain-relative direction discrimination for open meshing contours.
     pub mesh_open_boundary_direction_relative: f64,
-    /// Native UV span-relative numeric overshoot corrected by boundary projection.
-    pub mesh_projection_parameter_relative: f64,
-    /// Domain-relative seam wrapping offset for bounded tessellation parameters.
-    pub mesh_boundary_wrap_relative: f64,
-    /// Parameter-magnitude ulps included in bounded-UV rounding.
-    pub mesh_boundary_roundoff_ulps: f64,
     /// Dimensionless tie margin comparing squared-UV-distance connector scores.
     pub mesh_open_pair_connector_score_relative: f64,
     /// Model-space periodic-tangent length-per-radian threshold for sampled singularity recovery.
@@ -90,20 +128,8 @@ pub struct NumericalTolerances {
     pub mesh_uv_closure: f64,
     /// Spatial distance used by tessellation to rescue samples at analytic poles.
     pub mesh_singularity_distance: f64,
-    /// Dimensionless predicates on affine-normalized healing polygon coordinates.
-    pub healing_polygon_normalized_geometric: f64,
-    /// Dimensionless strict edge-intersection fractional endpoint exclusion.
-    pub healing_polygon_intersection_parameter: f64,
     /// Dimensionless normalized UV residual for point-on-divisor candidates.
     pub healing_divisor_parameter_relative: f64,
-    /// Relative native nonperiodic UV axis agreement when choosing a healing seam divisor.
-    pub healing_seam_axis_relative: f64,
-    /// Native-coordinate roundoff ulps in a seam's nonperiodic axis.
-    pub healing_seam_axis_roundoff_ulps: f64,
-    /// Relative per-axis native UV span discrepancy allowed for healing wire closure.
-    pub healing_boundary_uv_relative: f64,
-    /// Native UV coordinate ulps included in healing wire closure.
-    pub healing_boundary_uv_roundoff_ulps: f64,
     /// Parameter-space probe step used to recover a normal at a singular NURBS point.
     pub normal_probe_step: f64,
     /// Residual accepted by derivative consistency assertions.
@@ -153,10 +179,6 @@ pub struct NumericalTolerances {
     /// Floating-point roundoff ulps for two already-certified common planar
     /// supports; never an additional Boolean modeling tolerance.
     pub boolean_common_plane_roundoff_ulps: f64,
-    /// Relative native iso-parameter span admitted as end-of-domain rounding drift.
-    pub boolean_iso_parameter_relative: f64,
-    /// Floating-point ulps of the absolute parameter scale admitted at an iso endpoint.
-    pub boolean_iso_parameter_roundoff_ulps: f64,
     /// Number of validation segments when proving an exact iso-curve replacement.
     pub boolean_iso_validation_segments: u32,
     /// Newton iterations allowed for inverse Boolean surface parameter searches.
@@ -199,12 +221,8 @@ pub struct NumericalTolerances {
     pub boolean_planar_tangent_cosine_slack: f64,
     /// Native UV-coordinate tolerance used for tessellation projection diagnostics.
     pub meshing_debug_uv_edge_tolerance: f64,
-    /// Domain-relative STEP knot-boundary clamping tolerance in native UV coordinates.
-    pub step_trim_knot_parameter_relative: f64,
     /// Dimensionless floating-point ulps allowed for STEP torus asin domain rounding.
     pub step_torus_inverse_sine_roundoff_ulps: f64,
-    /// Native STEP knot-boundary roundoff slack in ulps of the parameter magnitude.
-    pub step_trim_knot_parameter_roundoff_ulps: f64,
     /// Native UV-coordinate threshold for STEP trim seam probe.
     pub step_uv_clamp_probe: f64,
     /// Millimetre residual for STEP trim curve reconstruction.
@@ -248,12 +266,9 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     kernel_f32: 1.0e-4,
     structural: 1.0e-12,
     angular: 1.0e-6,
-    trim_parameter_relative: 1.0e-6,
-    trim_parameter_roundoff_ulps: 8.0,
-    healing_projection_parameter_relative: 1.0e-6,
-    healing_projection_parameter_roundoff_ulps: 8.0,
+    native_parameter_relative: 1.0e-6,
+    native_parameter_roundoff_factor: 8.0,
     split_parameter_relative: 1.0e-8,
-    split_parameter_roundoff_ulps: 8.0,
     parameter_projection: 1.0e-9,
     parameter_range_relative: 1.0e-9,
     periodic_relative: 1.0e-6,
@@ -266,9 +281,6 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     mesh_seed_floor: 1.0e-3,
     half_space_relative_margin: 1.0e-3,
     mesh_open_boundary_direction_relative: 1.0e-6,
-    mesh_projection_parameter_relative: 1.0e-6,
-    mesh_boundary_wrap_relative: 1.0e-6,
-    mesh_boundary_roundoff_ulps: 8.0,
     mesh_open_pair_connector_score_relative: 1.0e-6,
     mesh_periodic_singularity_tangent_length: 1.0e-6,
     mesh_periodic_singularity_tangent_relative: 1.0e-6,
@@ -278,13 +290,7 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     mesh_periodic_period_match_relative: 1.0e-6,
     mesh_uv_closure: 1.0e-3,
     mesh_singularity_distance: 1.0e-3,
-    healing_polygon_normalized_geometric: 1.0e-6,
-    healing_polygon_intersection_parameter: 1.0e-6,
     healing_divisor_parameter_relative: 1.0e-6,
-    healing_seam_axis_relative: 1.0e-6,
-    healing_seam_axis_roundoff_ulps: 8.0,
-    healing_boundary_uv_relative: 1.0e-6,
-    healing_boundary_uv_roundoff_ulps: 8.0,
     normal_probe_step: 1.0e-4,
     derivative_residual: 1.0e-4,
     surface_span_factor: 8.0,
@@ -309,8 +315,6 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     boolean_fragment_overlap_parameter_slack: 1.0e-5,
     boolean_planar_relative_span: 1.0e-10,
     boolean_common_plane_roundoff_ulps: 64.0,
-    boolean_iso_parameter_relative: 1.0e-6,
-    boolean_iso_parameter_roundoff_ulps: 8.0,
     boolean_iso_validation_segments: 32,
     boolean_inverse_search_trials: 100,
     boolean_uv_loop_area_relative: 1.0e-6,
@@ -332,9 +336,7 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     boolean_planar_normal_cosine_slack: 1.0e-10,
     boolean_planar_tangent_cosine_slack: 1.0e-8,
     meshing_debug_uv_edge_tolerance: 1.0e-9,
-    step_trim_knot_parameter_relative: 1.0e-6,
     step_torus_inverse_sine_roundoff_ulps: 128.0,
-    step_trim_knot_parameter_roundoff_ulps: 8.0,
     step_uv_clamp_probe: 1.0e-3,
     step_trim_residual_mm: 1.0e-8,
     step_output_distance_accuracy: 1.0e-6,

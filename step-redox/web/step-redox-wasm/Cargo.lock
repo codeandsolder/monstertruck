@@ -679,6 +679,7 @@ dependencies = [
  "bytemuck",
  "itertools",
  "monstertruck-core",
+ "monstertruck-planar",
  "monstertruck-traits",
  "num-traits",
  "rayon",
