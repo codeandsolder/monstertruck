@@ -27,14 +27,25 @@ impl WindingClassifier {
             Vector3::new(0.193, 0.401, 0.577),
             Vector3::new(-0.433, -0.127, 0.389),
         ];
-        let inside = offsets
-            .into_iter()
-            .filter(|offset| {
-                let direction = hash::take_one_unit(point + *offset);
-                index.signed_crossing_faces(point, direction) >= 1
-            })
-            .count();
-        Some(inside > offsets.len() / 2)
+        let majority = offsets.len() / 2 + 1;
+        let mut inside = 0;
+        let mut outside = 0;
+        for offset in offsets {
+            let direction = hash::take_one_unit(point + offset);
+            if index.signed_crossing_faces(point, direction) >= 1 {
+                inside += 1;
+                if inside == majority {
+                    return Some(true);
+                }
+            } else {
+                outside += 1;
+                if outside == majority {
+                    return Some(false);
+                }
+            }
+        }
+        // Every ray supplies a Boolean vote and the count is odd.
+        Some(inside > outside)
     }
 }
 
