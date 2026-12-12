@@ -94,6 +94,7 @@ fn closed_form_surface_segment_counts(
 
 /// Select the angle spelling nearest an actual point hint, leaving the
 /// unhinted value (including signed zero) unchanged.
+///
 /// A range is a search domain, not an anchor for periodic branch selection.
 #[inline]
 fn nearest_periodic_angle(angle: f64, hint: Option<f64>) -> f64 {
@@ -136,7 +137,8 @@ pub mod t_spline;
 mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{
     IntervalBezierSpan, IntervalControl, ProofBezierSpan, RationalControlBounds,
-    certify_rational_curve_subdivision, proof_bezier_spans, proof_interval_bezier_spans,
+    certify_rational_curve_subdivision, interval_bezier_spans, proof_bezier_spans,
+    proof_interval_bezier_spans,
 };
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::{
@@ -148,28 +150,39 @@ pub mod analytic_affine_sweep;
 pub mod analytic_carrier;
 /// Continuous exact axial/azimuthal chart for plane-cone hyperbola branches.
 pub mod analytic_cone_hyperbola_uv;
+pub mod analytic_conic;
 /// Non-sampling, polynomial-bounded curve incidence on analytic carriers.
 pub mod analytic_curve_incidence;
+/// Parameter-independent continuous finite curve-locus separation bounds.
+pub mod analytic_curve_locus;
 /// Explicit regular branches of nonparallel cylindrical surface intersections.
 pub mod analytic_cylinder_intersection;
+/// Bounded regular intersections with authored spline extrusion carriers.
+pub mod analytic_extrusion_cylinder;
 /// Non-sampling complete-curve locus bounds against finite line segments.
 pub mod analytic_line_segment;
 /// Exact single-nappe hyperbola from an axis-parallel, axis-offset plane and cone.
 pub mod analytic_plane_cone_hyperbola;
+pub mod analytic_plane_cylinder_section;
 /// Global lower/upper bounds on spline distance to a plane.
 pub mod analytic_plane_deviation;
 pub mod analytic_radial_deviation;
+pub mod analytic_section_spline;
 mod analytic_surface;
 /// Complete regular Cartesian graph certificates for rational tensor splines.
 pub mod analytic_tensor_chart;
 /// Continuous same-parameter bounds for positive rational tensor surfaces.
 pub mod analytic_tensor_deviation;
 mod analytic_tensor_partition;
+/// Regular separated sections of a ring torus by a plane.
+pub mod analytic_torus_plane_section;
 /// Whole-domain rational tensor certificates for toroidal carriers.
 pub mod analytic_torus_tensor;
 /// [`DeterministicContentHash`](monstertruck_core::DeterministicContentHash) impls for geometry types.
 mod content_hash_impls;
 pub mod meridian_carrier;
+/// Reconstructible piecewise rational-quadratic screw charts.
+pub mod rational_screw;
 /// Endpoint-constrained polynomial tensor-spline approximation.
 pub mod tensor_fit;
 
