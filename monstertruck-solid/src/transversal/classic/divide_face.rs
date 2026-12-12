@@ -300,49 +300,55 @@ where
         .filter_map(|wire| {
             create_parameter_boundary_on_surface(surface, &wire, None, &mut polys, tol)
         })
-        .filter(|poly| polyline_signed_area(poly).abs() > polyline_area_epsilon(poly))
+        .filter_map(|poly| {
+            let area = polyline_signed_area(&poly);
+            (area.abs() > polyline_area_epsilon(&poly)).then_some((poly, area > 0.0))
+        })
         .collect::<Vec<_>>();
     if parameter_loops.is_empty() {
         return None;
     }
     let winding_at = |point: Point2| {
-        parameter_loops.iter().fold(0isize, |winding, poly| {
-            if poly.include(point) {
-                winding
-                    + if polyline_signed_area(poly) > 0.0 {
-                        1
-                    } else {
-                        -1
-                    }
-            } else {
-                winding
-            }
-        })
+        parameter_loops
+            .iter()
+            .fold(0isize, |winding, (poly, positive)| {
+                if poly.include(point) {
+                    winding + if *positive { 1 } else { -1 }
+                } else {
+                    winding
+                }
+            })
     };
     // The first topological edge may lie right on another solid's skin.
     // Picking its first epsilon-inset witness is not a geometric interior
     // classification. Rank witnesses by actual clearance to ALL projected
     // trim segments (including holes), and distribute the strongest samples.
+    // Segment direction and squared length are independent of every query.
+    let segments = parameter_loops
+        .iter()
+        .flat_map(|(poly, _)| poly.0.windows(2))
+        .map(|segment| {
+            let delta = segment[1] - segment[0];
+            (segment[0], delta, delta.magnitude2())
+        })
+        .collect::<Vec<_>>();
     let clearance2 = |candidate: Point2| {
-        parameter_loops
+        segments
             .iter()
-            .flat_map(|poly| poly.0.windows(2))
-            .map(|segment| {
-                let delta = segment[1] - segment[0];
-                let denom = delta.magnitude2();
+            .map(|&(start, delta, denom)| {
                 let t = if denom > 0.0 {
-                    ((candidate - segment[0]).dot(delta) / denom).clamp(0.0, 1.0)
+                    ((candidate - start).dot(delta) / denom).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
-                (candidate - (segment[0] + delta * t)).magnitude2()
+                (candidate - (start + delta * t)).magnitude2()
             })
             .fold(f64::INFINITY, f64::min)
     };
     let mut candidates = parameter_loops
         .iter()
-        .filter(|poly| polyline_signed_area(poly) > 0.0)
-        .flat_map(polyline_interior_candidates)
+        .filter(|(_, positive)| *positive)
+        .flat_map(|(poly, _)| polyline_interior_candidates(poly))
         .filter(|&uv| winding_at(uv) > 0)
         .map(|uv| (clearance2(uv), uv))
         .filter(|(distance, _)| distance.is_finite() && *distance > 0.0)
@@ -352,26 +358,33 @@ where
     if let Some((_, uv)) = candidates.first() {
         chosen.push(*uv);
     }
+    // Maintain each candidate's minimum distance to the chosen set. Score
+    // and eligibility are the same as the full scan, including the last
+    // maximum tie break and the original sorted candidate order.
+    let mut nearest = vec![f64::INFINITY; candidates.len()];
+    let mut eligible = vec![true; candidates.len()];
     while chosen.len() < MAX_REGION_WITNESSES {
+        let Some(&last) = chosen.last() else {
+            break;
+        };
         let next = candidates
             .iter()
-            .filter(|(_, uv)| {
-                chosen
-                    .iter()
-                    .all(|p| (*p - *uv).magnitude2() > f64::EPSILON)
+            .zip(nearest.iter_mut())
+            .zip(eligible.iter_mut())
+            .filter_map(|((&(clearance, uv), distance), eligible)| {
+                let delta = (last - uv).magnitude2();
+                *eligible &= delta > f64::EPSILON;
+                if !*eligible {
+                    return None;
+                }
+                *distance = distance.min(delta);
+                Some((clearance.min(*distance), uv))
             })
-            .max_by(|(clear0, p0), (clear1, p1)| {
-                let score = |clearance: &f64, point: &Point2| {
-                    let distance = chosen
-                        .iter()
-                        .map(|p| (*p - *point).magnitude2())
-                        .fold(f64::INFINITY, f64::min);
-                    clearance.min(distance)
-                };
-                score(clear0, p0).total_cmp(&score(clear1, p1))
-            })
-            .map(|(_, uv)| *uv);
-        let Some(next) = next else { break };
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, uv)| uv);
+        let Some(next) = next else {
+            break;
+        };
         chosen.push(next);
     }
     let points = chosen
