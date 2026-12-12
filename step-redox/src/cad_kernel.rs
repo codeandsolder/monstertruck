@@ -3499,8 +3499,8 @@ pub mod monstertruck {
                             2.0,
                         );
                         let expected_side = Point3::new(offset, sign * y, 2.0 - fillet);
-                        assert!((cap - expected_cap).magnitude() < tolerance);
-                        assert!((side - expected_side).magnitude() < tolerance);
+                        assert!((cap - expected_cap).norm() < tolerance);
+                        assert!((side - expected_side).norm() < tolerance);
                         let curve = NurbsCurve::new(
                             edge.curve()
                                 .try_into_homogeneous_bspline_curve()
