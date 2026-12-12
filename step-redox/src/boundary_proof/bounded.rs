@@ -22,10 +22,83 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 mod crossing_cylinders;
+mod torus_sections;
 use crossing_cylinders::certify_crossing_cylinders;
 pub(super) use crossing_cylinders::{
     CylinderIntersectionKey, intersection_correspondence, normalize_intersections,
 };
+use torus_sections::certify_torus_section;
+pub(super) use torus_sections::{normalize_torus_sections, torus_section_correspondence};
+
+#[cfg(test)]
+fn certify_manufacturer_intersection_edges(
+    input: &[u8],
+    solid_id: u64,
+    edge_ids: &[u64],
+    certify: impl Fn(
+        &EdgeGeometry,
+        &NurbsCurve<Vector4>,
+        &[SupportLocusKey; 2],
+        f64,
+    ) -> anyhow::Result<Arc>,
+) -> anyhow::Result<()> {
+    use crate::boundary_proof::{oriented_support_key, point_key};
+    use anyhow::{Context, bail};
+    use monstertruck_io::step::load::{ParsedStepSource, units::SourceLengthUnits};
+
+    let exchange = ParsedStepSource::parse(input)?.exchange;
+    let entities = &exchange.data.first().context("DATA section")?.entities;
+    let index = crate::step_graph::build_index(entities);
+    let units = SourceLengthUnits::new(entities, &index);
+    let space = units.model_space(solid_id)?;
+    let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
+    let faces =
+        brep::strict_closed_shell_faces(solid_id, entities, &index).map_err(anyhow::Error::msg)?;
+    let mut cells = BoundaryProofContext::new(tolerance, space);
+    let mut shared = BTreeMap::new();
+    for face_id in faces {
+        let loops = brep::face_loops(face_id, entities, &index, space).context("face trim")?;
+        for edge in loops.into_iter().flat_map(|boundary| boundary.edges) {
+            if !edge_ids.contains(&edge.edge_id) {
+                continue;
+            }
+            let support = oriented_support_key(face_id, entities, &index, &mut cells)
+                .context("incident carrier")?;
+            let entries: &mut Vec<_> = shared.entry(edge.edge_id).or_default();
+            entries.push((edge, support_locus_key(&support)));
+        }
+    }
+    assert_eq!(shared.len(), edge_ids.len());
+    for (id, uses) in shared {
+        let [(source, a), (_, b)] = uses.as_slice() else {
+            bail!("edge #{id} needs two incident carriers");
+        };
+        let edge = EdgeGeometry {
+            points_mm: [source.start_mm, source.end_mm],
+            start: point_key(source.start_mm).context("start key")?,
+            end: point_key(source.end_mm).context("end key")?,
+            start_vertex: source.start_vertex,
+            end_vertex: source.end_vertex,
+            parameter_forward: source.parameter_forward,
+            curve_id: source.curve_id,
+            support: source.support.clone(),
+        };
+        let CurveSupport::BSpline(spline) = &source.support else {
+            bail!("edge #{id} source spline");
+        };
+        let curve = spline.rational_curve().context("positive rational curve")?;
+        let mut loci = [a.clone(), b.clone()];
+        loci.sort_unstable();
+        let arc = certify(&edge, &curve, &loci, tolerance)
+            .with_context(|| format!("manufacturer edge #{id}"))?;
+        assert!(arc.fit_mm <= tolerance);
+        eprintln!(
+            "manufacturer intersection #{id}: certified fit {:.9} mm",
+            arc.fit_mm
+        );
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 const TOL: f64 = super::TEST_BOUNDARY_TOL_MM;
@@ -88,7 +161,7 @@ pub(super) fn analytic_support(support: &SupportLocusKey) -> Option<AnalyticSupp
             major_radius: dequantize_scalar(*major_radius_mm)?,
             minor_radius: dequantize_scalar(*minor_radius_mm)?,
         }),
-        SupportLocusKey::SplineStrip { .. } => None,
+        SupportLocusKey::SplineStrip { .. } | SupportLocusKey::ScrewStrip => None,
     }
 }
 
@@ -126,6 +199,63 @@ fn full_circle(circle: brep::CircleSupport) -> Option<NurbsCurve<Vector4>> {
                         std::f64::consts::FRAC_1_SQRT_2
                     }
                 })
+                .collect(),
+        ),
+    }
+    .rational_curve()
+}
+
+/// Rationalize the actual oriented finite circular edge, rather than its
+/// entire support. Literal and spline spellings then use the same section
+/// certificate, including a centered axial meridian circle.
+fn bounded_literal_circle(
+    edge: &EdgeGeometry,
+    circle: brep::CircleSupport,
+    tolerance_mm: f64,
+) -> Option<NurbsCurve<Vector4>> {
+    let normal = normalize(circle.normal, 0.)?;
+    let circle = brep::CircleSupport { normal, ..circle };
+    let mut ends = [decode(edge.start)?, decode(edge.end)?];
+    if !edge.parameter_forward {
+        ends.reverse();
+    }
+    if !ends.iter().all(|p| on_circle(*p, circle, tolerance_mm)) {
+        return None;
+    }
+    let ray = |p| {
+        let v = sub(p, circle.center_mm);
+        normalize(sub(v, mul(normal, dot(v, normal))), 0.)
+    };
+    let x = ray(ends[0])?;
+    let y = cross(normal, x);
+    let sweep = if edge.start_vertex == edge.end_vertex {
+        TAU
+    } else {
+        positive_angle(x, ray(ends[1])?, normal)
+    };
+    if !sweep.is_finite() || sweep <= 0. || sweep > TAU {
+        return None;
+    }
+    let at = |angle: f64| add(mul(x, angle.cos()), mul(y, angle.sin()));
+    let step = sweep / 4.;
+    let weight = (step / 2.).cos();
+    let mut controls = Vec::with_capacity(9);
+    for i in 0..4 {
+        let angle = f64::from(i) * step;
+        controls.push(add(circle.center_mm, mul(at(angle), circle.radius_mm)));
+        controls.push(add(
+            circle.center_mm,
+            mul(at(angle + step / 2.), circle.radius_mm / weight),
+        ));
+    }
+    controls.push(add(circle.center_mm, mul(at(sweep), circle.radius_mm)));
+    BSplineSupport {
+        degree: 2,
+        control_points_mm: controls,
+        knots: vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        weights: Some(
+            (0..9)
+                .map(|i| if i % 2 == 0 { 1. } else { weight })
                 .collect(),
         ),
     }
@@ -368,6 +498,7 @@ pub(super) enum BoundedEdge {
     Circle(CircleLocusKey, Arc),
     CylinderSection(Arc),
     CylinderIntersection(CylinderIntersectionKey, Arc),
+    TorusSection(bool, Arc),
     Spline(super::spline_strip::ProfilePiece),
 }
 
@@ -749,6 +880,15 @@ pub(super) fn section_correspondence(
     }
     let (a, ea) = section_chart(target)?;
     let (b, eb) = section_chart(source)?;
+    ellipse_correspondence(&a, ea, &b, eb)
+}
+
+fn ellipse_correspondence(
+    a: &CylinderSectionChart,
+    ea: Option<[PointKey; 2]>,
+    b: &CylinderSectionChart,
+    eb: Option<[PointKey; 2]>,
+) -> Option<f64> {
     let reference = stable_radial_direction(a.axis)?;
     let a = a.registered_ellipse(ea, reference)?;
     let b = b.registered_ellipse(eb, reference)?;
@@ -775,6 +915,7 @@ pub(super) fn certify_flagged_angular_section(
         .and_then(|chart| chart.certify(edge, &rational, tolerance_mm))
         .map(BoundedEdge::CylinderSection)
         .or_else(|| certify_crossing_cylinders(edge, &rational, loci, tolerance_mm))
+        .or_else(|| certify_torus_section(edge, &rational, loci, tolerance_mm))
 }
 
 pub(super) fn classify(
@@ -803,7 +944,13 @@ pub(super) fn classify(
             cells.record_line_fit([edge.start, edge.end], fit)?;
             Some(BoundedEdge::Line)
         }
-        CurveSupport::Circle(circle) => circle_arc(edge, *circle, None, loci, cells),
+        CurveSupport::Circle(circle) => {
+            if torus_sections::chart(loci).is_some() {
+                let rational = bounded_literal_circle(edge, *circle, tolerance_mm)?;
+                return certify_torus_section(edge, &rational, loci, tolerance_mm);
+            }
+            circle_arc(edge, *circle, None, loci, cells)
+        }
         CurveSupport::BSpline(spline) => {
             let rational = spline.rational_curve()?;
             // The authored strip provides a bounded curve association. Do
@@ -822,6 +969,9 @@ pub(super) fn classify(
                 certify_crossing_cylinders(edge, &rational, loci, tolerance_mm)
             {
                 return Some(intersection);
+            }
+            if torus_sections::chart(loci).is_some() {
+                return certify_torus_section(edge, &rational, loci, tolerance_mm);
             }
             let proposed = circle_section_of_plane_and_support(&loci[0], &loci[1])
                 .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]))
@@ -1373,6 +1523,61 @@ mod tests {
             anyhow::bail!("exact oblique ellipse rejected");
         };
         Ok(arc)
+    }
+
+    #[test]
+    fn equal_radius_crossing_ellipse_branches_preserve_trim_partition() -> anyhow::Result<()> {
+        let supports = [
+            OrientedSupportKey::Cylinder {
+                axis: Z,
+                closest_mm: [0; 3],
+                radius_mm: R,
+                radial_outward: true,
+            },
+            OrientedSupportKey::Cylinder {
+                axis: [10_000_000_000, 0, 0],
+                closest_mm: [0; 3],
+                radius_mm: R,
+                radial_outward: true,
+            },
+        ];
+        let loci = supports.each_ref().map(support_locus_key);
+        let certify = |lo, hi, sign: f64| -> anyhow::Result<(CylinderIntersectionKey, Arc)> {
+            let mut spline = ellipse_arc(lo, hi);
+            for point in &mut spline.control_points_mm {
+                point[2] *= sign;
+            }
+            let start = point_key(spline.control_points_mm[0])
+                .ok_or_else(|| anyhow::anyhow!("invalid start"))?;
+            let end = point_key(spline.control_points_mm[2])
+                .ok_or_else(|| anyhow::anyhow!("invalid end"))?;
+            let curve = CurveSupport::BSpline(spline);
+            let e = edge(start, end, true, curve.clone());
+            let Some(BoundedEdge::CylinderIntersection(key, arc)) =
+                classify(&e, &curve, &loci, &mut BoundaryProofContext::default())
+            else {
+                anyhow::bail!("equal-radius branch not certified");
+            };
+            Ok((key, arc))
+        };
+        let (key, whole) = certify(0., FRAC_PI_2, 1.)?;
+        let (a, first) = certify(0., FRAC_PI_2 * 0.5, 1.)?;
+        let (b, second) = certify(FRAC_PI_2 * 0.5, FRAC_PI_2, 1.)?;
+        let (r, reverse) = certify(FRAC_PI_2, 0., 1.)?;
+        let (other, _) = certify(0., FRAC_PI_2, -1.)?;
+        assert_eq!(key, a);
+        assert_eq!(key, b);
+        assert_eq!(key, r);
+        assert_ne!(key, other);
+        let normalize = |arcs: &[Arc]| {
+            normalize_intersections(&supports, key, arcs, &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)
+        };
+        let expected = normalize(&[whole])?;
+        assert_eq!(normalize(&[second, first])?, expected);
+        assert_eq!(normalize(&[reverse])?, expected);
+        assert!(normalize(&[whole, first, second]).is_err());
+        Ok(())
     }
 
     #[test]

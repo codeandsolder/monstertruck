@@ -291,6 +291,37 @@ impl OrderedWalk {
     }
 }
 
+/// Use a known common physical direction when both complete control nets
+/// prove strictly monotone progress in that direction. This is especially
+/// useful for multi-turn screw curves, whose endpoint chord may be almost
+/// transverse to their globally monotone axial coordinate.
+pub(in crate::boundary_proof::spline_strip) fn certified_directed_span_loci(
+    parent: &[Vec<Vector4>],
+    child: &[Vec<Vector4>],
+    parent_error: f64,
+    child_error: f64,
+    tolerance: f64,
+    direction: Point,
+) -> Option<f64> {
+    let parent = ordered_spans(parent, parent_error)?;
+    let child = ordered_spans(child, child_error)?;
+    let direction = normalize(direction, 0.)?;
+    let chord = sub(parent.back()?.end(false)?, parent.front()?.end(true)?);
+    let direction = if dot(chord, direction) < 0. {
+        mul(direction, -1.)
+    } else {
+        direction
+    };
+    let mut work = MAX_COMPARISONS;
+    certify_aligned_spans(
+        globally_directed(&parent, direction)?,
+        globally_directed(&child, direction)?,
+        direction,
+        tolerance,
+        &mut work,
+    )
+}
+
 /// Certify a continuous ordered correspondence over both complete parameter
 /// domains. Every admitted local pair is a whole-domain graph proof in a
 /// common strictly monotone coordinate, with bounded endpoint extensions.

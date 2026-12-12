@@ -9,6 +9,7 @@ use crate::{Curve, Edge, EdgeId, Face, Shell, Surface, Vertex, VertexId, Wire, b
 use monstertruck_geometry::{analytic_line_segment::SegmentLocus, prelude::*};
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
+mod miter;
 mod tangent_rim;
 
 const ANGULAR: f64 = monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular;
@@ -173,6 +174,10 @@ impl SelectedEdge {
 
 enum CornerKind {
     Sphere,
+    Miter {
+        normal: Vector3,
+        common: usize,
+    },
     Cap {
         face: usize,
         normal: Vector3,
@@ -202,9 +207,12 @@ fn intersection_displacement(normals: [Vector3; 3], offsets: [f64; 3]) -> Option
         .then_some(displacement)
 }
 
-fn projected_radial(radial: Vector3, kind: &CornerKind) -> Vector3 {
+fn projected_radial(radial: Vector3, kind: &CornerKind, edge_axis: Vector3) -> Vector3 {
     match *kind {
         CornerKind::Sphere => radial,
+        CornerKind::Miter { normal, .. } => {
+            radial - edge_axis * (normal.dot(radial) / normal.dot(edge_axis))
+        }
         CornerKind::Cap { normal, axis, .. } => {
             radial - axis * (normal.dot(radial) / normal.dot(axis))
         }
@@ -282,6 +290,9 @@ impl Corner {
             .iter()
             .filter_map(|id| selected.get(id))
             .collect::<Vec<_>>();
+        if let [a, b] = rounded.as_slice() {
+            return miter::corner(incidence, vertex, faces, normals, a, b);
+        }
         let radius = rounded.first()?.radius;
         let sense = if rounded.first()?.convex { 1.0 } else { -1.0 };
         let mut offsets = [-sense * radius; 3];
@@ -328,9 +339,9 @@ impl Corner {
                 let n = edge.normals[slot];
                 let other = edge.normals[1 - slot];
                 let direction = -sense * (other - n * n.dot(other)).normalize();
-                point + projected_radial(direction * setbacks[slot], &kind)
+                point + projected_radial(direction * setbacks[slot], &kind, edge.axis)
             } else {
-                center + projected_radial(sense * radius * normals[i], &kind)
+                center + projected_radial(sense * radius * normals[i], &kind, rounded.first()?.axis)
             };
             if normals.iter().zip(offsets).any(|(n, offset)| {
                 let distance = n.dot(contact - point);
@@ -374,8 +385,12 @@ impl Section {
         let sense = if edge.convex { 1.0 } else { -1.0 };
         Some(Self {
             center: corner.center,
-            cosine: projected_radial(sense * edge.radius * a, &corner.kind),
-            sine: projected_radial(sense * edge.radius * tangent.normalize(), &corner.kind),
+            cosine: projected_radial(sense * edge.radius * a, &corner.kind, edge.axis),
+            sine: projected_radial(
+                sense * edge.radius * tangent.normalize(),
+                &corner.kind,
+                edge.axis,
+            ),
             angle,
         })
     }
@@ -478,6 +493,7 @@ impl TreatedEdge {
         edge: &SelectedEdge,
         original: &Edge,
         corners: &Map<VertexId, Corner>,
+        miter_seams: &Map<VertexId, Edge>,
         profile: PlanarTreatment,
     ) -> Option<Self> {
         let a = corners.get(&original.absolute_front().id())?;
@@ -490,7 +506,22 @@ impl TreatedEdge {
                 let start = Section::new(a, edge)?;
                 let end = Section::new(b, edge)?;
                 (
-                    [start.edge(a, edge)?, end.edge(b, edge)?],
+                    [
+                        miter::section_edge(
+                            &start,
+                            a,
+                            edge,
+                            original.absolute_front().id(),
+                            miter_seams,
+                        )?,
+                        miter::section_edge(
+                            &end,
+                            b,
+                            edge,
+                            original.absolute_back().id(),
+                            miter_seams,
+                        )?,
+                    ],
                     Some(exact_cylinder(&start, &end, edge)?),
                 )
             }
@@ -551,14 +582,26 @@ fn retained_endpoint(
     let Some(corner) = corners.get(&vertex.id()) else {
         return Some(vertex.clone());
     };
-    let CornerKind::Cap { face, .. } = corner.kind else {
-        return None;
-    };
-    if !original.uses.iter().any(|u| u.face == face) {
-        return None;
+    match corner.kind {
+        CornerKind::Cap { face, .. } => {
+            if !original.uses.iter().any(|u| u.face == face) {
+                return None;
+            }
+            let carrier = original.uses.iter().find(|u| u.face != face)?.face;
+            corner.contacts.get(&carrier).cloned()
+        }
+        CornerKind::Miter { common, .. } => {
+            let [a, b] = original.uses.as_slice() else {
+                return None;
+            };
+            if a.face == common || b.face == common {
+                return None;
+            }
+            let contact = corner.contacts.get(&a.face)?;
+            (contact.id() == corner.contacts.get(&b.face)?.id()).then(|| contact.clone())
+        }
+        CornerKind::Sphere => None,
     }
-    let carrier = original.uses.iter().find(|u| u.face != face)?.face;
-    corner.contacts.get(&carrier).cloned()
 }
 
 struct RetainedTrim {
@@ -930,12 +973,19 @@ fn planar_network(
     }
     // Both isolated straight rounds and trivalent rolling-ball networks use
     // exactly the same cap/rail assembly; no length heuristic is needed.
+    let miter_seams = miter::shared_seams(&incidence, &selected, &corners)?;
     let rounds = selected
         .values()
         .map(|edge| {
             Some((
                 edge.id,
-                TreatedEdge::new(edge, &incidence.edges[&edge.id].edge, &corners, profile)?,
+                TreatedEdge::new(
+                    edge,
+                    &incidence.edges[&edge.id].edge,
+                    &corners,
+                    &miter_seams,
+                    profile,
+                )?,
             ))
         })
         .collect::<Option<Map<_, _>>>()?;
@@ -981,21 +1031,33 @@ fn planar_network(
 /// Construct an exact simultaneous convex planar three-way rolling-ball
 /// network, including oblique planar terminal caps. The input is never
 /// mutated and unsupported corner incidence is routed to the other solver.
-pub(super) fn try_round_planar_network(
+pub(super) fn round_planar_network(
     shell: &Shell,
     edges: &[Edge],
     radii: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, radii, PlanarTreatment::Round)
-        .or_else(|| tangent_rim::try_round_tangent_rim(shell, edges, radii))
+) -> std::result::Result<Shell, &'static str> {
+    planar_network(shell, edges, radii, PlanarTreatment::Round).map_or_else(
+        || tangent_rim::construct_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round),
+        Ok,
+    )
 }
 
-pub(super) fn try_chamfer_planar_network(
+pub(super) fn chamfer_planar_network(
     shell: &Shell,
     edges: &[Edge],
     setbacks: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer)
+) -> std::result::Result<Shell, &'static str> {
+    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer).map_or_else(
+        || {
+            tangent_rim::construct_tangent_rim(
+                shell,
+                edges,
+                setbacks,
+                tangent_rim::RimProfile::Chamfer,
+            )
+        },
+        Ok,
+    )
 }
 
 pub(super) fn try_carrier_chamfer(
@@ -1014,6 +1076,17 @@ pub(super) fn try_carrier_chamfer(
             second_setback,
         },
     )
+    .or_else(|| {
+        tangent_rim::try_tangent_rim(
+            shell,
+            edges,
+            setbacks,
+            tangent_rim::RimProfile::CarrierChamfer {
+                cap_normal: first_normal,
+                side_setback: second_setback,
+            },
+        )
+    })
 }
 
 pub(super) fn planar_chamfer_radii(
@@ -1127,7 +1200,7 @@ mod tests {
             .find(|e| vertical_at(e, 5.0, 4.0))
             .expect("first corner");
         let setback = 0.25;
-        let first = try_chamfer_planar_network(shell, std::slice::from_ref(edge), &[setback])
+        let first = chamfer_planar_network(shell, std::slice::from_ref(edge), &[setback])
             .expect("native oblique chamfer");
         assert_eq!(first.len(), 7);
         first.check_solid_boundary()?;
@@ -1142,7 +1215,7 @@ mod tests {
             .edge_iter()
             .find(|e| vertical_at(e, 0.0, 0.0))
             .expect("second corner");
-        let second = try_chamfer_planar_network(&first, &[second_edge], &[setback])
+        let second = chamfer_planar_network(&first, &[second_edge], &[setback])
             .expect("second native chamfer");
         assert_eq!(second.len(), 8);
         second.check_solid_boundary()?;
@@ -1161,14 +1234,12 @@ mod tests {
         let shell = &solid.boundaries()[0];
         assert_eq!(edges.len(), 8);
         let radii = [0.25; 8];
-        let first =
-            try_round_planar_network(shell, &edges, &radii).expect("analytic oblique network");
+        let first = round_planar_network(shell, &edges, &radii).expect("analytic oblique network");
         assert_eq!(first.len(), 18);
         assert!(first.is_geometric_consistent());
         first.check_solid_boundary()?;
         edges.reverse();
-        let second =
-            try_round_planar_network(shell, &edges, &radii).expect("reverse selected order");
+        let second = round_planar_network(shell, &edges, &radii).expect("reverse selected order");
         second.check_solid_boundary()?;
         assert_eq!(second.len(), 18);
         let vertices = |shell: &Shell| {
@@ -1187,10 +1258,10 @@ mod tests {
                 .iter()
                 .all(|point| second_points.iter().any(|other| point.near(other)))
         );
-        assert!(try_round_planar_network(shell, &edges, &[4.0; 8]).is_none());
+        assert!(round_planar_network(shell, &edges, &[4.0; 8]).is_err());
         let mut incompatible = radii;
         incompatible[0] = 0.4;
-        assert!(try_round_planar_network(shell, &edges, &incompatible).is_none());
+        assert!(round_planar_network(shell, &edges, &incompatible).is_err());
         assert_eq!(shell.len(), 6);
         assert!(shell.is_geometric_consistent());
         Ok(())
