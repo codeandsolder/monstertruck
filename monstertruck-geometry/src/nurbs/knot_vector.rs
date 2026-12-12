@@ -1,6 +1,5 @@
-use super::{BasisWindow, Deserialize, KnotVector, Result, Tolerance, inv_or_zero};
+use super::{BasisValues, BasisWindow, Deserialize, KnotVector, Result, Tolerance, inv_or_zero};
 use crate::errors::Error;
-use smallvec::SmallVec;
 use std::slice::SliceIndex;
 use std::vec::Vec;
 
@@ -400,7 +399,7 @@ impl KnotVector {
 
     #[inline]
 
-    fn basis_seed(degree: usize, span: usize, start: usize) -> SmallVec<[f64; 32]> {
+    fn basis_seed(degree: usize, span: usize, start: usize) -> BasisValues {
         // A trailing sentinel permits the same recurrence at the final span.
         let mut eval = smallvec::smallvec![0.0; degree + 2];
         eval[span - start] = 1.0;
@@ -440,12 +439,7 @@ impl KnotVector {
 
     #[inline]
 
-    fn finish_basis(
-        &self,
-        degree: usize,
-        start: usize,
-        mut eval: SmallVec<[f64; 32]>,
-    ) -> BasisWindow {
+    fn finish_basis(&self, degree: usize, start: usize, mut eval: BasisValues) -> BasisWindow {
         let total = self.len() - 1 - degree;
         eval.truncate(usize::min(degree + 1, total - start));
         BasisWindow::new(start, eval, total)
@@ -892,6 +886,36 @@ mod fused_basis_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn high_degree_bezier_basis_and_derivatives_remain_supported() {
+        let degree = 12;
+        let knots = KnotVector::bezier_knot(degree);
+        let t = 0.25_f64;
+        let q = 1.0 - t;
+        let [value, first, second] = knots.basis_derivatives_unchecked::<3>(degree, t);
+        // Independent Bernstein closed form and its first two derivatives.
+        let mut binomial = 1.0_f64;
+        for (i, ((&b, &d), &dd)) in value
+            .values()
+            .iter()
+            .zip(first.values())
+            .zip(second.values())
+            .enumerate()
+        {
+            let x = crate::usize_to_f64(i);
+            let y = crate::usize_to_f64(degree - i);
+            let expected = binomial * t.powf(x) * q.powf(y);
+            let slope = x / t - y / q;
+            assert!((b - expected).abs() < 1e-12);
+            assert!((d - expected * slope).abs() < 1e-11);
+            assert!((dd - expected * (slope * slope - x / (t * t) - y / (q * q))).abs() < 1e-10);
+            binomial *= y / (x + 1.0);
+        }
+        assert_eq!(value.len(), degree + 1);
+        assert_eq!(first.len(), degree + 1);
+        assert_eq!(second.len(), degree + 1);
     }
 
     #[test]
