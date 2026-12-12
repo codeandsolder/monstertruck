@@ -216,6 +216,30 @@
       "local_step": "fixtures/synthetic_batched_tapered_reliefs.step",
       "sha256": "7085d32f2946cbeb4193054996b1e0957f2c0c89865e94bea748985ac07f1338",
       "source_note": "Independent four-station tapered host with thirteen exact cubic recesses in nine depth families."
+    },
+    "thin_bend": {
+      "filename": "synthetic_thin_bend.step",
+      "local_step": "fixtures/synthetic_thin_bend.step",
+      "sha256": "f0a02e081b0f425f6237e8468717ba150473883ee48623fe9765373046915049",
+      "source_note": "Independent concentric two-radius bent strip."
+    },
+    "ruled_bend": {
+      "filename": "synthetic_ruled_bend.step",
+      "local_step": "fixtures/synthetic_ruled_bend.step",
+      "sha256": "bf652fa2f52600b07dde233df443c66f0697857b71973a8ee4462373b538a852",
+      "source_note": "Independent bent strip with two perpendicular planar tapered ends."
+    },
+    "tabbed_bend": {
+      "filename": "synthetic_tabbed_bend.step",
+      "local_step": "fixtures/synthetic_tabbed_bend.step",
+      "sha256": "66bd2844cfa98939cea51d8cd7667e9cb762611ac1883be4e8900cf1845a35d9",
+      "source_note": "Independent bent strip with rounded coplanar profile end."
+    },
+    "transverse_tab_bend": {
+      "filename": "synthetic_transverse_tab_bend.step",
+      "local_step": "fixtures/synthetic_transverse_tab_bend.step",
+      "sha256": "db9e2f18640b185e9a2ed23c3ebe22a19e794e2a92928d562bcb0bea4a320416",
+      "source_note": "Independent bent strip with rounded tab extruded in a perpendicular direction."
     }
   },
   "cases": [

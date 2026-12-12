@@ -5920,9 +5920,14 @@ END-ISO-10303-21;
                 (Self::Loft(count), CadFragmentSource::SolidLoft { .. }) => {
                     matches!(fragment.model.nodes.as_slice(), [CadNode::Loft { sections }] if sections.len() == count)
                 }
-                (Self::SourceCapUnion, CadFragmentSource::SourceCapExtrusionUnion { .. })
-                | (Self::CoreRuledEnds, CadFragmentSource::ExtrusionCoreRuledEnds { .. })
-                | (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { .. }) => true,
+                (Self::SourceCapUnion, CadFragmentSource::SourceCapExtrusionUnion { cap_face_ids, .. }) => {
+                    cap_face_ids.len() == 2 && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Extrude { .. })).count() == 2
+                }
+                (Self::CoreRuledEnds, CadFragmentSource::ExtrusionCoreRuledEnds { cap_face_ids, tip_face_ids, .. }) => {
+                    cap_face_ids.len() == 1 && tip_face_ids.len() == 2
+                        && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
+                }
+                (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { .. }) => true,
                 _ => false,
             }
         }
@@ -6006,76 +6011,26 @@ END-ISO-10303-21;
         ])
     }
 
-    // Historical core-union and ruled-end cases remain until equivalent
-    // independently authored Boolean/ruled-end specimens are qualified.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_targeted_analytic_sources_are_automatically_recovered() -> Result<()> {
+    fn synthetic_bent_material_sources_are_automatically_recovered() -> Result<()> {
         verify_targeted_analytic_sources(&[
             (
-                "58dd1537",
-                include_bytes!("../validation/fixtures/native_targeted_58dd1537.step"),
+                "transverse rounded tab",
+                include_bytes!("../validation/fixtures/synthetic_transverse_tab_bend.step"),
                 TargetedFamily::SourceCapUnion,
             ),
             (
-                "b13fc76c",
-                include_bytes!("../validation/fixtures/native_targeted_b13fc76c.step"),
-                TargetedFamily::SourceCapUnion,
-            ),
-            (
-                "119a071d",
-                include_bytes!("../validation/fixtures/native_targeted_119a071d.step"),
+                "perpendicular tapered ends",
+                include_bytes!("../validation/fixtures/synthetic_ruled_bend.step"),
                 TargetedFamily::CoreRuledEnds,
             ),
             (
-                "14116ee2",
-                include_bytes!("../validation/fixtures/native_targeted_14116ee2.step"),
-                TargetedFamily::CoreRuledEnds,
-            ),
-            (
-                "3752a555",
+                "bored cap with ruled ends",
                 include_bytes!("../validation/fixtures/native_targeted_3752a555.step"),
                 TargetedFamily::CapRuledEnds,
             ),
-            (
-                "7b59e66c",
-                include_bytes!("../validation/fixtures/native_targeted_7b59e66c.step"),
-                TargetedFamily::CoreRuledEnds,
-            ),
         ])
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    fn authored_prism_caps(
-        section: &[EntityInstance],
-        solid_id: u64,
-        height: f64,
-    ) -> Result<BTreeSet<u64>> {
-        let index = crate::step_graph::build_index(section);
-        let reduced = crate::reduced_brep::ReducedSolid::from_step(
-            solid_id,
-            section,
-            &index,
-            monstertruck_io::step::load::StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, section, &index),
-        )
-        .context("synthetic prism lacks a reduced source")?;
-        // Identify the authored cap planes geometrically rather than
-        // assuming particular STEP serialization entity numbers.
-        let expected_caps = reduced
-            .faces()
-            .filter_map(|face| {
-                let crate::brep::SurfaceSupport::Plane(plane) = &face.surface else {
-                    return None;
-                };
-                ((plane.normal[2].abs() - 1.).abs() < 1e-10
-                    && (plane.origin_mm[2].abs() < 1e-10
-                        || (plane.origin_mm[2] - height).abs() < 1e-10))
-                    .then_some(face.id)
-            })
-            .collect::<BTreeSet<_>>();
-        assert_eq!(expected_caps.len(), 2, "authored prism caps");
-        Ok(expected_caps)
     }
 
     /// Independently authored asymmetric and curved profiles. Certify the
@@ -6109,7 +6064,6 @@ END-ISO-10303-21;
             let &[solid_id] = ids.as_slice() else {
                 bail!("{label}: expected exactly one solid");
             };
-            let expected_caps = authored_prism_caps(&section.entities, solid_id, height)?;
             let report = recover_complete_ir_with_kernel_bytes(source, &kernel)?;
             assert_eq!(report.body_count, 1, "{label}");
             assert_eq!(
@@ -6123,54 +6077,15 @@ END-ISO-10303-21;
                 "{label}"
             );
             let selected = selected_unique_source_fragment(&report)?;
-            let CadFragmentSource::SolidExtrusion {
-                solid_id: recovered_id,
-                cap_face_ids,
-                side_face_ids,
-            } = &selected.source
-            else {
-                bail!(
-                    "{label}: expected an editable extrusion, got {:?}",
-                    selected.source
-                );
-            };
-            assert_eq!(*recovered_id, solid_id, "{label}");
-            assert_eq!(
-                cap_face_ids.iter().copied().collect::<BTreeSet<_>>(),
-                expected_caps,
-                "{label}: cap provenance"
-            );
-            assert_eq!(side_face_ids.len(), side_count, "{label}");
-            let extrusions = selected
-                .model
-                .nodes
-                .iter()
-                .filter_map(|node| {
-                    if let CadNode::Extrude { profile, vector_mm } = node {
-                        Some((profile, vector_mm))
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            let [(profile, vector_mm)] = extrusions.as_slice() else {
-                bail!("{label}: expected one editable extrusion");
-            };
-            assert_eq!(profile.loops.len(), 1, "{label}");
-            assert_eq!(profile.loops[0].curves.len(), side_count, "{label}");
-            assert_eq!(
-                profile.loops[0]
-                    .curves
-                    .iter()
-                    .filter(|curve| matches!(curve, crate::cad_ir::Curve2d::CircleArc { .. }))
-                    .count(),
+            crate::test_fixtures::assert_authored_prism(
+                selected,
+                &section.entities,
+                solid_id,
+                height,
+                side_count,
                 arc_count,
-                "{label}"
-            );
-            assert!(
-                (crate::math3::norm(**vector_mm) - height).abs() < 1e-8,
-                "{label}"
-            );
+            )
+            .with_context(|| label.to_owned())?;
             verify_fragment_replay(&kernel, selected, solid_id, &section.entities, label)?;
         }
         Ok(())

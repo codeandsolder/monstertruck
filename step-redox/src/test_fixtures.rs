@@ -51,3 +51,96 @@ pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> 
     }
     Ok((source, strips))
 }
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+fn authored_prism_caps(
+    section: &[step_p21::ast::EntityInstance],
+    solid_id: u64,
+    height: f64,
+) -> Result<std::collections::BTreeSet<u64>> {
+    let index = crate::step_graph::build_index(section);
+    let reduced = crate::reduced_brep::ReducedSolid::from_step(
+        solid_id,
+        section,
+        &index,
+        monstertruck_io::step::load::StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, section, &index),
+    )
+    .context("synthetic prism lacks a reduced source")?;
+    // Identify the authored cap planes geometrically rather than
+    // assuming particular STEP serialization entity numbers.
+    let expected_caps = reduced
+        .faces()
+        .filter_map(|face| {
+            let crate::brep::SurfaceSupport::Plane(plane) = &face.surface else {
+                return None;
+            };
+            ((plane.normal[2].abs() - 1.).abs() < 1e-10
+                && (plane.origin_mm[2].abs() < 1e-10
+                    || (plane.origin_mm[2] - height).abs() < 1e-10))
+                .then_some(face.id)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(expected_caps.len(), 2, "authored prism caps");
+    Ok(expected_caps)
+}
+
+/// Check authored geometry rather than STEP serialization order or a
+/// particular recovery algorithm's internal node layout.
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn assert_authored_prism(
+    fragment: &crate::cad_recovery::CadFragment,
+    entities: &[step_p21::ast::EntityInstance],
+    solid_id: u64,
+    height: f64,
+    side_count: usize,
+    arc_count: usize,
+) -> Result<()> {
+    use crate::cad_ir::{CadNode, Curve2d};
+    use crate::cad_recovery::CadFragmentSource;
+    let expected_caps = authored_prism_caps(entities, solid_id, height)?;
+    let CadFragmentSource::SolidExtrusion {
+        solid_id: actual_id,
+        cap_face_ids,
+        side_face_ids,
+    } = &fragment.source
+    else {
+        anyhow::bail!("expected an editable extrusion, got {:?}", fragment.source);
+    };
+    assert_eq!(*actual_id, solid_id);
+    assert_eq!(
+        cap_face_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected_caps
+    );
+    assert_eq!(side_face_ids.len(), side_count);
+    let extrusions = fragment
+        .model
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            if let CadNode::Extrude { profile, vector_mm } = node {
+                Some((profile, vector_mm))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    let [(profile, vector_mm)] = extrusions.as_slice() else {
+        anyhow::bail!("expected one editable extrusion");
+    };
+    assert_eq!(profile.loops.len(), 1);
+    assert_eq!(profile.loops[0].curves.len(), side_count);
+    assert_eq!(
+        profile.loops[0]
+            .curves
+            .iter()
+            .filter(|curve| matches!(curve, Curve2d::CircleArc { .. }))
+            .count(),
+        arc_count
+    );
+    assert!((crate::math3::norm(**vector_mm) - height).abs() <= 1e-8);
+    fragment.model.validate()
+}

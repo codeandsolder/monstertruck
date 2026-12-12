@@ -1947,12 +1947,16 @@ mod tests {
     #[test]
     fn material_recovery_uses_physical_source_and_export_units() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let authored = include_str!("../validation/fixtures/native_curved_extrusion_43d97bd3.step");
+        let authored = include_str!("../validation/fixtures/synthetic_thin_bend.step");
         let source = authored.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
         let parsed = ParsedStepSource::parse(source.as_bytes())?.exchange;
         let entities = &parsed.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let &[solid_id] = ids.as_slice() else {
+            bail!("expected a single authored bent strip");
+        };
         let index = build_index(entities);
-        let proof = SourceRecovery::from_physical(4, entities, &index, &kernel)
+        let proof = SourceRecovery::from_physical(solid_id, entities, &index, &kernel)
             .ok_or_else(|| anyhow::anyhow!("source physical proof unavailable"))?;
         let reduced = proof
             .reduced_solid()
@@ -1963,21 +1967,25 @@ mod tests {
                 .reduced_solid()
                 .ok_or_else(|| anyhow::anyhow!("cached geometry unavailable"))?,
         ));
-        let fragment =
-            recover_auto_proven_extrusion_core_union_fragment(source.as_bytes(), 0, 4, &kernel)?
-                .ok_or_else(|| anyhow::anyhow!("physical material not recovered"))?;
+        let fragment = recover_auto_proven_extrusion_core_union_fragment(
+            source.as_bytes(),
+            0,
+            solid_id,
+            &kernel,
+        )?
+        .ok_or_else(|| anyhow::anyhow!("physical material not recovered"))?;
         assert!(proof.proves(&fragment.model, fragment.root, None)?);
         let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
         let (id, exported) = evaluated_step_solid(&kernel, &evaluated)?
             .ok_or_else(|| anyhow::anyhow!("missing recovered solid"))?;
         assert!(
-            crate::boundary_proof::compare_analytic_boundaries(4, entities, id, &exported,)
+            crate::boundary_proof::compare_analytic_boundaries(solid_id, entities, id, &exported,)
                 .equivalent
         );
         let unscaled = ParsedStepSource::parse(authored.as_bytes())?.exchange;
         assert!(
             !crate::boundary_proof::compare_analytic_boundaries(
-                4,
+                solid_id,
                 &unscaled.data[0].entities,
                 id,
                 &exported,
@@ -1987,87 +1995,41 @@ mod tests {
         Ok(())
     }
 
-    /// Both source shapes were originally reconstructed using overlapping
-    /// extrusion-core unions. Complete analytic boundary proof and independent
-    /// OCCT comparisons establish that each is a *single* exact extrusion.
-    /// Keep the simpler editable representation rather than pinning history.
+    /// The material recognizer must prefer one full curved extrusion over
+    /// overlapping partial cores. Recover source caps geometrically and
+    /// verify the original analytic boundary, including the circular walls.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_curved_source_automatic_complete_extrusion_regressions() -> Result<()> {
+    fn synthetic_curved_material_prefers_single_complete_extrusion() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let samples: &[(&[u8], u64, [u64; 2])] = &[
+        for (source, arc_count) in [
             (
-                include_bytes!("../validation/fixtures/native_curved_extrusion_43d97bd3.step"),
-                4,
-                [89, 92],
+                include_bytes!("../validation/fixtures/synthetic_thin_bend.step").as_slice(),
+                2,
             ),
             (
-                include_bytes!("../validation/fixtures/native_curved_extrusion_b917e6ba.step"),
-                78,
-                [5, 54],
+                include_bytes!("../validation/fixtures/synthetic_tabbed_bend.step").as_slice(),
+                3,
             ),
-        ];
-        for &(source, solid_id, expected_pair) in samples {
+        ] {
+            let parsed = ParsedStepSource::parse(source)?.exchange;
+            let entities = &parsed.data[0].entities;
+            let ids = crate::brep::manifold_solid_ids(entities);
+            let &[solid_id] = ids.as_slice() else {
+                bail!("expected one authored curved extrusion");
+            };
             let recovered =
                 recover_auto_proven_extrusion_core_union_fragment(source, 0, solid_id, &kernel)?
                     .ok_or_else(|| {
-                        let exchange = ParsedStepSource::parse(source).ok();
-                        let diagnostic = exchange.as_ref().and_then(|parsed| {
-                            let section = parsed.exchange.data.first()?;
-                            let index = build_index(&section.entities);
-                            let evidence = crate::boundary_proof::analytic_boundary_diagnostic(
-                                solid_id,
-                                &section.entities,
-                                &index,
-                            );
-                            let units = monstertruck_io::step::load::units::SourceLengthUnits::new(
-                                &section.entities,
-                                &index,
-                            );
-                            let reduced = crate::reduced_brep::physical_step_solids(
-                                &section.entities,
-                                &index,
-                                &units,
-                                &[solid_id],
-                            )
-                            .next()?;
-                            let proposed =
-                        crate::solid_extrusions::detect_extrusion_core_candidates_from_reduced(
-                            &reduced,
-                        );
-                            let pairs = proposed.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
-                            let retained =
-                        crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(
-                            &reduced, proposed,
-                        );
-                            let retained =
-                                retained.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
-                            Some((evidence.reason, pairs, retained))
-                        });
-                        anyhow::anyhow!(
-                            "curved source solid #{solid_id} was not admitted: {diagnostic:?}"
-                        )
+                        anyhow::anyhow!("source-derived complete curved extrusion unavailable")
                     })?;
-            match &recovered.source {
-                CadFragmentSource::SolidExtrusion {
-                    solid_id: actual_id,
-                    cap_face_ids,
-                    ..
-                } if *actual_id == solid_id => {
-                    // The two source-cap IDs are a set for provenance; the
-                    // extrusion's signed axis may choose either as its start.
-                    let mut actual_pair = *cap_face_ids;
-                    actual_pair.sort_unstable();
-                    anyhow::ensure!(
-                        actual_pair == expected_pair,
-                        "unexpected source caps for solid #{solid_id}: {actual_pair:?}",
-                    );
-                }
-                other => bail!(
-                    "expected simpler exact source extrusion for #{solid_id}, found {other:?}",
-                ),
-            }
-            recovered.model.validate()?;
+            crate::test_fixtures::assert_authored_prism(
+                &recovered, entities, solid_id, 0.6, 8, arc_count,
+            )?;
+            let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
+            assert!(rebuilt_kernel_boundary_matches_source(
+                &kernel, &evaluated, solid_id, entities
+            )?);
         }
         Ok(())
     }

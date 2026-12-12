@@ -801,6 +801,61 @@ proc batched_tapered_reliefs {} {
     export_fixture synthetic_batched_tapered_reliefs $body
 }
 
+# A bent strip with concentric circular carriers. Its two terminal cross
+# sections lie in perpendicular planes, making independent end tools useful.
+proc bent_strap {name width thickness} {
+    set angle_pi [expr {acos(-1)}]
+    set inner [expr {1-$thickness}]
+    uplevel 1 [list polyline side0 0 0 0 0 4 0]
+    uplevel 1 [list circle outer_circle 1 4 0 0 0 1 1 0 0 1]
+    uplevel 1 [list mkedge outer_arc outer_circle [expr {$angle_pi/2}] $angle_pi]
+    uplevel 1 [list polyline side1 1 5 0 4 5 0 4 [expr {4+$inner}] 0 1 [expr {4+$inner}] 0]
+    uplevel 1 [list circle inner_circle 1 4 0 0 0 1 1 0 0 $inner]
+    uplevel 1 [list mkedge inner_arc inner_circle [expr {$angle_pi/2}] $angle_pi]
+    uplevel 1 [list polyline side2 $thickness 4 0 $thickness 0 0 0 0 0]
+    uplevel 1 [list wire strap_wire side0 outer_arc side1 inner_arc side2]
+    uplevel 1 [list mkplane strap_face strap_wire]
+    uplevel 1 [list prism $name strap_face 0 0 $width]
+}
+
+proc bent_material_solids {} {
+    bent_strap strap 0.6 0.4
+    export_fixture synthetic_thin_bend strap
+    planar_station_solid left_tip {{{0 0 0} {.4 0 0} {.4 0 .6} {0 0 .6}} {{.08 -.5 .09} {.32 -.5 .09} {.32 -.5 .51} {.08 -.5 .51}}}
+    planar_station_solid right_tip {{{4 4.6 0} {4 5 0} {4 5 .6} {4 4.6 .6}} {{4.7 4.68 .08} {4.7 4.92 .08} {4.7 4.92 .52} {4.7 4.68 .52}}}
+    bfuse body strap left_tip
+    bfuse body body right_tip
+    unifysamedom body body
+    export_fixture synthetic_ruled_bend body
+
+    # Rounded end in the original extrusion plane: the full body is still
+    # one exact extrusion, not a union of multiple partial material cores.
+    set angle_pi [expr {acos(-1)}]
+    polyline tab_lines 0 0 0 .4 0 0 .4 -1 0
+    circle nose .2 -1 0 0 0 1 1 0 0 .2
+    mkedge tab_arc nose $angle_pi [expr {2*$angle_pi}]
+    polyline tab_back 0 -1 0 0 0 0
+    wire tab_wire tab_lines tab_arc tab_back
+    mkplane tab_face tab_wire
+    prism tab tab_face 0 0 .6
+    bfuse body strap tab
+    unifysamedom body body
+    export_fixture synthetic_tabbed_bend body
+
+    # Same connection, but the semicircular end is in the transverse plane;
+    # neither original extrusion axis alone can describe the complete solid.
+    polyline tab_lower 0 0 0 0 -1 0
+    circle nose 0 -1 .3 1 0 0 0 1 0 .3
+    mkedge tab_arc nose [expr {$angle_pi/2}] [expr {3*$angle_pi/2}]
+    polyline tab_upper 0 -1 .6 0 0 .6 0 0 0
+    wire tab_wire tab_lower tab_arc tab_upper
+    mkplane tab_face tab_wire
+    prism tab tab_face .4 0 0
+    bfuse body strap tab
+    unifysamedom body body
+    export_fixture synthetic_transverse_tab_bend body
+}
+
 if {[catch {
     rational_prism
     relief
@@ -822,6 +877,7 @@ if {[catch {
     coupled_headers
     tapered_reliefs
     batched_tapered_reliefs
+    bent_material_solids
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1
