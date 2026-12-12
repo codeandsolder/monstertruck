@@ -10,9 +10,11 @@ use super::{
 use crate::{
     SourceEntity,
     brep::face_loops,
-    cad_ir::CadModel,
+    cad_ir::{BooleanOp, CadModel},
     cad_kernel::{EvaluationSeed, ReplayMode},
-    cad_recovery::SourceRecovery,
+    cad_recovery::{
+        ConstructiveStep, RationalScrewGroove, SourceRecovery, compose_constructive_sequence_model,
+    },
     kernel_source_load::{KernelTopologyId, KernelTopologyProvenance},
     kernel_topology::{KernelPatchEdgeRef, KernelPatchEdgeUse, SourceTopologyEditor},
     planar_features::apply_boundary_feature_peel_plan,
@@ -25,6 +27,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 enum ReplayStep {
     Boundary(Vec<RecoveredBoundaryFeatureFamily>),
     Treatment(Vec<treatment_layers::ReplayLayer>),
+    Screw(Vec<RationalScrewGroove>),
 }
 
 #[derive(Default)]
@@ -59,12 +62,18 @@ impl Journal {
         }
     }
 
+    pub(super) fn screw(&mut self, grooves: Vec<RationalScrewGroove>) {
+        if !grooves.is_empty() {
+            self.steps.push(ReplayStep::Screw(grooves));
+        }
+    }
+
     fn next_boundary_pass(&self) -> usize {
         self.steps
             .iter()
             .filter_map(|step| match step {
                 ReplayStep::Boundary(families) => Some(families.iter()),
-                ReplayStep::Treatment(_) => None,
+                ReplayStep::Treatment(_) | ReplayStep::Screw(_) => None,
             })
             .flatten()
             .map(|family| family.pass_index)
@@ -76,6 +85,7 @@ impl Journal {
         let passes = self.next_boundary_pass();
         let mut feature_families = 0;
         let mut feature_instances = 0;
+        let mut screw_faces = BTreeSet::new();
         host.model.provenance.clear();
         for step in self.steps.iter().rev() {
             match step {
@@ -90,11 +100,39 @@ impl Journal {
                 ReplayStep::Treatment(layers) => {
                     host = treatment_layers::replay(host, solid_id, layers.clone())?;
                 }
+                ReplayStep::Screw(grooves) => {
+                    for groove in grooves.iter().rev() {
+                        // Only the unobserved closure is extended. Intersect
+                        // with the witnessed stock before cutting the host.
+                        let (tool, tool_root) =
+                            groove.clipped_tool_model(groove.mouth_radius_mm * 0.05)?;
+                        let (model, root) = compose_constructive_sequence_model(&[
+                            ConstructiveStep {
+                                model: &host.model,
+                                root: host.root,
+                                operation: None,
+                            },
+                            ConstructiveStep {
+                                model: &tool,
+                                root: tool_root,
+                                operation: Some(BooleanOp::Difference),
+                            },
+                        ])?;
+                        host.model = model;
+                        host.root = root;
+                        screw_faces.extend(groove.strip_face_ids.iter().copied());
+                    }
+                }
             }
         }
         // A mixed composite is still a boundary-feature composite, even
         // when its outermost authored operation is an edge treatment.
-        if feature_families != 0 {
+        if !screw_faces.is_empty() {
+            host.source = CadFragmentSource::ScrewGrooveComposite {
+                solid_id,
+                screw_face_ids: screw_faces.into_iter().collect(),
+            };
+        } else if feature_families != 0 {
             host.source = CadFragmentSource::BoundaryFeatureComposite {
                 solid_id,
                 passes,

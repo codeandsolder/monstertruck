@@ -1,6 +1,6 @@
-use crate::{Faces, Invertible, Point3, PolygonMesh, PolylineCurve, Vector2, Vector3};
+use crate::{Faces, Point3, PolygonMesh, PolylineCurve, Vector2, Vector3};
 use monstertruck_core::tolerance::{DEFAULT_NUMERICAL_TOLERANCES, KERNEL_EPSILON};
-use monstertruck_mesh::StandardAttribute;
+use monstertruck_mesh::{Invertible, StandardAttribute};
 use monstertruck_topology::{
     Edge, Face, Shell, Vertex, Wire,
     compress::{CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell},

@@ -1,10 +1,9 @@
 //! Exact positive-weight affine circular arcs in homogeneous coordinates.
+//!
 //! A circle's authored center and basis determine the carrier; nearby
 //! topological endpoints must never trigger a new three-point circle fit.
 
-use monstertruck_modeling::{
-    AffinePoint, BsplineCurve, KnotVector, NurbsCurve, Point3, Vector3, Vector4,
-};
+use crate::prelude::{AffinePoint, BsplineCurve, KnotVector, NurbsCurve, Point3, Vector3, Vector4};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Construct a directed circular arc or its nonsingular affine image.
@@ -12,7 +11,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 /// The supplied radial basis vectors already include scale. Minor arcs use
 /// a smooth quadratic parameterization with interior knots; major arcs
 /// split at quarter turns to keep all rational weights strictly positive.
-pub(super) fn affine_arc(
+#[must_use = "The returned rational curve is the constructed arc."]
+pub fn affine_arc(
     origin: Point3,
     x: Vector3,
     y: Vector3,

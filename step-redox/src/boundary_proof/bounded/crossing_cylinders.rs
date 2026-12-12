@@ -4,13 +4,16 @@
 //! interval define the physical locus. The polynomial curve must be proven
 //! close to that locus over its full domain, not just at endpoint samples.
 
+use super::super::CylinderIntersectionBranch;
 use super::{
-    Arc, BoundaryChainKey, BoundaryProofContext, BoundedEdge, DIRECTION_Q, EdgeGeometry,
-    OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, decode, dequantize_scalar,
-    dequantize_vector, directed_curve_endpoints, normalize_angular_chains, point, positive_angle,
-    stable_radial_direction, support_locus_key, vector,
+    Arc, BoundaryChainKey, BoundaryProofContext, BoundedEdge, CylinderSectionChart, DIRECTION_Q,
+    EdgeGeometry, OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, analytic_support,
+    decode, dequantize_scalar, dequantize_vector, directed_curve_endpoints, ellipse_correspondence,
+    normalize_angular_chains, point, positive_angle, stable_radial_direction, support_locus_key,
+    vector,
 };
-use crate::math3::{add, dot, mul, normalize, sub};
+use crate::math3::{add, cross, distance, dot, mul, normalize, sub};
+use monstertruck_geometry::analytic_curve_incidence::certify_nurbs_curve_on_support;
 use monstertruck_geometry::{
     analytic_cylinder_intersection::{
         BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc, IntersectionBranch,
@@ -23,7 +26,7 @@ use std::f64::consts::TAU;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::boundary_proof) struct CylinderIntersectionKey {
     pub primary_is_second: bool,
-    pub positive_branch: bool,
+    pub branch: CylinderIntersectionBranch,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +91,85 @@ impl IntersectionChart {
             secondary,
             primary_is_second,
         })
+    }
+
+    /// Equal-radius cylinders with intersecting axes factor into two
+    /// planar ellipse loci. The axial root sign is not a valid invariant at
+    /// their double-root crossings, but the bisector plane is.
+    fn miter_center(&self) -> Option<[f64; 3]> {
+        if self.primary.radius.to_bits() != self.secondary.radius.to_bits() {
+            return None;
+        }
+        let a = self.primary.axis;
+        let b = self.secondary.axis;
+        let delta = sub(self.primary.origin, self.secondary.origin);
+        let cosine = dot(a, b);
+        let normal = cross(a, b);
+        let denominator = dot(normal, normal);
+        if denominator <= 16.0 * DIRECTION_Q {
+            return None;
+        }
+        let d = dot(a, delta);
+        let e = dot(b, delta);
+        let first = add(
+            self.primary.origin,
+            mul(a, cosine.mul_add(e, -d) / denominator),
+        );
+        let second = add(
+            self.secondary.origin,
+            mul(b, (-cosine).mul_add(d, e) / denominator),
+        );
+        (distance(first, second) <= 4.0 * POINT_Q_MM).then_some(first)
+    }
+
+    fn miter_section(&self, branch: CylinderIntersectionBranch) -> Option<CylinderSectionChart> {
+        let center = self.miter_center()?;
+        let sum = match branch {
+            CylinderIntersectionBranch::MiterSum => 1.0,
+            CylinderIntersectionBranch::MiterDifference => -1.0,
+            _ => return None,
+        };
+        let plane_normal = normalize(add(self.primary.axis, mul(self.secondary.axis, sum)), 0.0)?;
+        if dot(plane_normal, self.primary.axis).abs() <= 4.0 * DIRECTION_Q {
+            return None;
+        }
+        Some(CylinderSectionChart {
+            origin: self.primary.origin,
+            axis: self.primary.axis,
+            radius: self.primary.radius,
+            plane_origin: center,
+            plane_normal,
+        })
+    }
+
+    fn certify_miter(
+        &self,
+        edge: &EdgeGeometry,
+        curve: &NurbsCurve<Vector4>,
+        loci: &[SupportLocusKey; 2],
+        tolerance_mm: f64,
+    ) -> Option<BoundedEdge> {
+        let secondary = analytic_support(&loci[usize::from(!self.primary_is_second)])?;
+        certify_nurbs_curve_on_support(curve, secondary, tolerance_mm).deviation_mm()?;
+        let mut branches = [
+            CylinderIntersectionBranch::MiterSum,
+            CylinderIntersectionBranch::MiterDifference,
+        ]
+        .into_iter()
+        .filter_map(|branch| {
+            let arc = self
+                .miter_section(branch)?
+                .certify(edge, curve, tolerance_mm)?;
+            Some(BoundedEdge::CylinderIntersection(
+                CylinderIntersectionKey {
+                    primary_is_second: self.primary_is_second,
+                    branch,
+                },
+                arc,
+            ))
+        });
+        let candidate = branches.next()?;
+        branches.next().is_none().then_some(candidate)
     }
 
     fn registered_arc(
@@ -206,7 +288,11 @@ impl IntersectionChart {
         Some(BoundedEdge::CylinderIntersection(
             CylinderIntersectionKey {
                 primary_is_second: self.primary_is_second,
-                positive_branch: arc.branch() == IntersectionBranch::Positive,
+                branch: if arc.branch() == IntersectionBranch::Positive {
+                    CylinderIntersectionBranch::RegularPositive
+                } else {
+                    CylinderIntersectionBranch::RegularNegative
+                },
             },
             Arc {
                 start: ends[0],
@@ -224,7 +310,12 @@ pub(super) fn certify_crossing_cylinders(
     loci: &[SupportLocusKey; 2],
     tolerance_mm: f64,
 ) -> Option<BoundedEdge> {
-    IntersectionChart::new(loci)?.certify(edge, curve, tolerance_mm)
+    let chart = IntersectionChart::new(loci)?;
+    if chart.miter_center().is_some() {
+        chart.certify_miter(edge, curve, loci, tolerance_mm)
+    } else {
+        chart.certify(edge, curve, tolerance_mm)
+    }
 }
 
 pub(in crate::boundary_proof) fn normalize_intersections(
@@ -251,7 +342,7 @@ pub(in crate::boundary_proof) fn normalize_intersections(
                 BoundaryChainKey::CylinderIntersection {
                     supports: supports.clone(),
                     primary_is_second: key.primary_is_second,
-                    positive_branch: key.positive_branch,
+                    branch: key.branch,
                     endpoints_mm: chain.endpoints_mm,
                 },
                 chain.fit_mm,
@@ -263,11 +354,15 @@ pub(in crate::boundary_proof) fn normalize_intersections(
 
 fn chain_chart(
     key: &BoundaryChainKey,
-) -> Option<(IntersectionChart, Option<[PointKey; 2]>, IntersectionBranch)> {
+) -> Option<(
+    IntersectionChart,
+    Option<[PointKey; 2]>,
+    CylinderIntersectionBranch,
+)> {
     let BoundaryChainKey::CylinderIntersection {
         supports,
         primary_is_second,
-        positive_branch,
+        branch,
         endpoints_mm,
     } = key
     else {
@@ -277,12 +372,7 @@ fn chain_chart(
     if chart.primary_is_second != *primary_is_second {
         return None;
     }
-    let branch = if *positive_branch {
-        IntersectionBranch::Positive
-    } else {
-        IntersectionBranch::Negative
-    };
-    Some((chart, *endpoints_mm, branch))
+    Some((chart, *endpoints_mm, *branch))
 }
 
 /// Compare complete registered curves, not just the two cylinder parameters.
@@ -296,10 +386,20 @@ pub(in crate::boundary_proof) fn intersection_correspondence(
     }
     let (a, ea, ba) = chain_chart(target)?;
     let (b, eb, bb) = chain_chart(source)?;
+    if ba != bb {
+        return None;
+    }
+    let branch = match ba {
+        CylinderIntersectionBranch::MiterSum | CylinderIntersectionBranch::MiterDifference => {
+            return ellipse_correspondence(&a.miter_section(ba)?, ea, &b.miter_section(bb)?, eb);
+        }
+        CylinderIntersectionBranch::RegularPositive => IntersectionBranch::Positive,
+        CylinderIntersectionBranch::RegularNegative => IntersectionBranch::Negative,
+    };
     let reference = stable_radial_direction(a.primary.axis)?;
-    a.registered_arc(ea, reference, ba, tolerance_mm)?
+    a.registered_arc(ea, reference, branch, tolerance_mm)?
         .bound_correspondence(
-            b.registered_arc(eb, reference, bb, tolerance_mm)?,
+            b.registered_arc(eb, reference, branch, tolerance_mm)?,
             tolerance_mm,
         )
 }
@@ -364,68 +464,20 @@ mod tests {
 
     #[test]
     fn manufacturer_intersection_edges_fit_original_physical_precision() -> Result<()> {
-        use crate::boundary_proof::oriented_support_key;
-        use crate::brep;
-        use monstertruck_io::step::load::{ParsedStepSource, units::SourceLengthUnits};
-
-        let input =
-            include_bytes!("../../../validation/fixtures/native_split_ring_hollow_cylinder.step");
-        let exchange = ParsedStepSource::parse(input)?.exchange;
-        let entities = &exchange.data.first().context("DATA section")?.entities;
-        let index = crate::step_graph::build_index(entities);
-        let units = SourceLengthUnits::new(entities, &index);
-        let space = units.model_space(7849)?;
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
-        let faces =
-            brep::strict_closed_shell_faces(7849, entities, &index).map_err(anyhow::Error::msg)?;
-        let mut cells = BoundaryProofContext::new(tolerance, space);
-        let mut shared = std::collections::BTreeMap::new();
-        for face_id in faces {
-            let loops = brep::face_loops(face_id, entities, &index, space).context("face trim")?;
-            for edge in loops.into_iter().flat_map(|boundary| boundary.edges) {
-                if ![4055, 5470].contains(&edge.edge_id) {
-                    continue;
-                }
-                let support = oriented_support_key(face_id, entities, &index, &mut cells)
-                    .context("incident cylinder")?;
-                let entries: &mut Vec<_> = shared.entry(edge.edge_id).or_default();
-                entries.push((edge, support_locus_key(&support)));
-            }
-        }
-        assert_eq!(shared.len(), 2);
-        for (id, uses) in shared {
-            let [(source, a), (_, b)] = uses.as_slice() else {
-                bail!("edge #{id} needs two incident carriers");
-            };
-            let edge = EdgeGeometry {
-                points_mm: [source.start_mm, source.end_mm],
-                start: point_key(source.start_mm).context("start key")?,
-                end: point_key(source.end_mm).context("end key")?,
-                start_vertex: source.start_vertex,
-                end_vertex: source.end_vertex,
-                parameter_forward: source.parameter_forward,
-                curve_id: source.curve_id,
-                support: source.support.clone(),
-            };
-            let CurveSupport::BSpline(spline) = &source.support else {
-                bail!("edge #{id} source spline");
-            };
-            let curve = spline.rational_curve().context("positive rational curve")?;
-            let mut loci = [a.clone(), b.clone()];
-            loci.sort_unstable();
-            let Some(BoundedEdge::CylinderIntersection(_, arc)) =
-                certify_crossing_cylinders(&edge, &curve, &loci, tolerance)
-            else {
-                bail!("manufacturer edge #{id} lacks whole-locus intersection proof");
-            };
-            assert!(arc.fit_mm <= tolerance);
-            eprintln!(
-                "manufacturer cylinder intersection #{id}: certified fit {:.9} mm",
-                arc.fit_mm
-            );
-            assert!(certify_crossing_cylinders(&edge, &curve, &loci, tolerance * 0.9).is_none());
-        }
-        Ok(())
+        super::super::certify_manufacturer_intersection_edges(
+            include_bytes!("../../../validation/fixtures/native_split_ring_hollow_cylinder.step"),
+            7849,
+            &[4055, 5470],
+            |edge, curve, loci, tolerance| {
+                let Some(BoundedEdge::CylinderIntersection(_, arc)) =
+                    certify_crossing_cylinders(edge, curve, loci, tolerance)
+                else {
+                    bail!("missing whole-locus cylinder intersection proof");
+                };
+                assert!(certify_crossing_cylinders(edge, curve, loci, tolerance * 0.9).is_none());
+                Ok(arc)
+            },
+        )
     }
 
     #[test]

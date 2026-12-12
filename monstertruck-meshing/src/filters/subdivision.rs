@@ -122,11 +122,10 @@ impl Subdivision for PolygonMesh {
                 [e[0], e[1], e[2]],
             ]);
         }
-        {
-            let editor = self.editor();
-            editor.attributes.positions = positions;
-            *editor.faces = Faces::from_tri_and_quad_faces(tri_faces, Vec::new());
-        }
+        let _ = self.replace_positions_and_faces(
+            positions,
+            Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
+        );
         self
     }
 }

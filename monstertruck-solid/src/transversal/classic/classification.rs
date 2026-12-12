@@ -13,12 +13,7 @@ pub(super) struct WindingClassifier(Option<SignedRayIndex>);
 
 impl WindingClassifier {
     pub(super) fn new(poly_shell: &PolyShell) -> Self {
-        // Retain failure on any missing polygon, as in the exhaustive scan.
-        let meshes = poly_shell
-            .iter()
-            .map(|face| Some((face.surface()?, face.orientation())))
-            .collect::<Option<Vec<_>>>();
-        Self(meshes.map(SignedRayIndex::new))
+        Self(SignedRayIndex::from_shell(poly_shell))
     }
 
     /// Several deterministic ray directions avoid a single degenerate ray
