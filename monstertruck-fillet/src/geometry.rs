@@ -1,5 +1,7 @@
 use monstertruck_core::scalar::{exact_i64_to_f64, exact_usize_to_f64};
+use monstertruck_geometry::analytic_conic::{arc_through_three_points, circle_arc_transform};
 use monstertruck_geometry::prelude::*;
+#[cfg(test)]
 use std::f64::consts::PI;
 
 use super::{params::FilletProfile, types::FilletCurve};
@@ -11,14 +13,7 @@ pub fn circle_arc(
     angle: Rad<f64>,
     (w0, w1): (f64, f64),
 ) -> NurbsCurve<Vector4> {
-    let origin = origin + (axis.dot(point - origin)) * axis;
-    let diag = point - origin;
-    let axis_trsf = Matrix4::from_cols(
-        diag.extend(0.0),
-        axis.cross(diag).extend(0.0),
-        axis.extend(0.0),
-        origin.to_homogeneous(),
-    );
+    let axis_trsf = circle_arc_transform(point, origin, axis);
     let mut unit_curve = unit_circle_arc(angle, w0, w1);
     unit_curve.transform_by(axis_trsf);
     unit_curve
@@ -28,34 +23,31 @@ pub fn circle_arc_by_three_points(
     point0: Vector4,
     point1: Vector4,
     transit: Point3,
-) -> NurbsCurve<Vector4> {
+) -> Option<NurbsCurve<Vector4>> {
     let (w0, w1) = (point0.w, point1.w);
+    if ![w0, w1].into_iter().all(|w| w.is_finite() && w > 0.0) {
+        return None;
+    }
     let point0 = Point3::from_homogeneous(point0);
     let point1 = Point3::from_homogeneous(point1);
-    let origin = circum_center(point0, point1, transit);
-    let (vec0, vec1) = (point0 - transit, point1 - transit);
-    let axis = vec1.cross(vec0).normalize();
-    let angle = Rad(PI) - vec0.angle(vec1);
-    circle_arc(point0, origin, axis, angle * 2.0, (w0, w1))
-}
-
-fn circum_center(pt0: Point3, pt1: Point3, pt2: Point3) -> Point3 {
-    let (vec0, vec1) = (pt1 - pt0, pt2 - pt0);
-    let (a2, ab, b2) = (vec0.dot(vec0), vec0.dot(vec1), vec1.dot(vec1));
-    let det = ab.mul_add(-ab, a2 * b2);
-    // Solving the 2×2 Gram system for the circumcenter coefficients gives
-    // b²(a² - a·b) and a²(b² - a·b). Factoring the shared terms makes
-    // the symmetry explicit and avoids the easy-to-misread product grouping.
-    let u = (a2 - ab) * b2;
-    let v = (b2 - ab) * a2;
-    pt0 + u / (2.0 * det) * vec0 + v / (2.0 * det) * vec1
+    let arc = arc_through_three_points(point0, point1, transit)?;
+    let curve = circle_arc(point0, arc.center, arc.axis, Rad(arc.sweep), (w0, w1));
+    curve
+        .control_points()
+        .iter()
+        .all(|point| {
+            [point.x, point.y, point.z, point.w]
+                .into_iter()
+                .all(f64::is_finite)
+        })
+        .then_some(curve)
 }
 
 fn unit_circle_arc(angle: Rad<f64>, w0: f64, w1: f64) -> NurbsCurve<Vector4> {
     let p0 = Vector3::new(w0, 0.0, w0);
     let p1 = Vector3::new(Rad::cos(angle), Rad::sin(angle), 1.0) * w1;
     let (sin_half, cos_half) = (angle / 2.0).sin_cos();
-    let middle_weight = f64::sqrt(w0 * w1);
+    let middle_weight = w0.sqrt() * w1.sqrt();
     let c = Vector3::new(
         middle_weight * cos_half,
         middle_weight * sin_half,
@@ -81,6 +73,14 @@ pub fn unit_circle_knot_vec() -> KnotVector { KnotVector::uniform_knot(2, 4) }
 
 #[inline]
 pub const fn number_of_cpts_of_unit_circle() -> usize { 6 }
+
+#[test]
+fn round_section_rejects_degenerate_contacts() {
+    let start = Point3::new(0.0, 0.0, 0.0).to_homogeneous();
+    let end = Point3::new(2.0, 0.0, 0.0).to_homogeneous();
+    assert!(circle_arc_by_three_points(start, end, Point3::new(1.0, 0.0, 0.0)).is_none());
+    assert!(circle_arc_by_three_points(start, end, Point3::new(1.0, 1.0, 0.0)).is_some());
+}
 
 #[test]
 fn unit_circle_info() {
@@ -344,7 +344,7 @@ fn expand_profile_segments(
     surface1: &NurbsSurface<Vector4>,
     cross_section_knots: KnotVector,
     cross_section_points: usize,
-    section: impl Fn(&Vector4, &Vector4, Point3) -> BsplineCurve<Vector4>,
+    section: impl Fn(&Vector4, &Vector4, Point3) -> Option<BsplineCurve<Vector4>>,
 ) -> Option<NurbsSurface<Vector4>> {
     if relay_spheres.len() < 2 || cross_section_points == 0 {
         return None;
@@ -378,7 +378,7 @@ fn expand_profile_segments(
             .enumerate()
             .map(|(i, (p0, p1))| {
                 let t = exact_usize_to_f64(i)? / denominator;
-                Some(section(p0, p1, transit_line.evaluate(t)).destruct().1)
+                Some(section(p0, p1, transit_line.evaluate(t))?.destruct().1)
             })
             .collect::<Option<_>>()?;
         let homo_surface = BsplineSurface::new_unchecked(
@@ -418,7 +418,7 @@ fn expand_fillet(
         surface1,
         unit_circle_knot_vec(),
         number_of_cpts_of_unit_circle(),
-        |p0, p1, transit| BsplineCurve::from(circle_arc_by_three_points(*p0, *p1, transit)),
+        |p0, p1, transit| circle_arc_by_three_points(*p0, *p1, transit).map(BsplineCurve::from),
     )
 }
 
@@ -471,7 +471,12 @@ fn expand_chamfer(
         surface1,
         KnotVector::bezier_knot(1),
         2,
-        |p0, p1, _| BsplineCurve::new_unchecked(KnotVector::bezier_knot(1), vec![*p0, *p1]),
+        |p0, p1, _| {
+            Some(BsplineCurve::new_unchecked(
+                KnotVector::bezier_knot(1),
+                vec![*p0, *p1],
+            ))
+        },
     )
 }
 
@@ -487,10 +492,10 @@ fn expand_ridge(
         KnotVector::uniform_knot(1, 2),
         3,
         |p0, p1, transit| {
-            BsplineCurve::new_unchecked(
+            Some(BsplineCurve::new_unchecked(
                 KnotVector::uniform_knot(1, 2),
                 vec![*p0, transit.to_homogeneous(), *p1],
-            )
+            ))
         },
     )
 }
@@ -531,7 +536,7 @@ fn expand_custom(
         surface1,
         profile.knot_vector().clone(),
         profile.control_points().len(),
-        |p0, p1, transit| map_profile_to_3d(p0, p1, transit, profile),
+        |p0, p1, transit| Some(map_profile_to_3d(p0, p1, transit, profile)),
     )
 }
 
