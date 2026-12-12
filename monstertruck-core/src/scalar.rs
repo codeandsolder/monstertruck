@@ -199,6 +199,83 @@ pub fn lift_periodic_parameter(value: f64, reference: f64, period: f64) -> f64 {
         .mul_add(period, value)
 }
 
+/// Shortest signed displacement from one periodic coordinate to another.
+///
+/// The result lies in the half-open interval `[-period/2, period/2)`;
+/// exact half-period ties choose the negative displacement. Unlike a
+/// lift followed by subtraction, this retains small residuals at the seam.
+/// Invalid inputs or an overflowing difference produce NaN.
+#[must_use = "Use the signed periodic displacement."]
+pub fn signed_periodic_delta(from: f64, to: f64, period: f64) -> f64 {
+    if !period.is_finite() || period <= 0.0 {
+        return f64::NAN;
+    }
+    let delta = (to - from) % period;
+    if delta > 0.0 && delta >= period - delta {
+        delta - period
+    } else if delta < 0.0 && -delta > period + delta {
+        delta + period
+    } else {
+        delta
+    }
+}
+
+/// Positive angular travel from one direction to another, in radians.
+///
+/// Coincident directions give zero; a full revolution must be specified
+/// separately using the topology of the curve. Floating-point rounding
+/// can produce a value equal to one period immediately below the seam.
+#[must_use = "Use the positive angular displacement."]
+pub fn positive_angle_delta(from: f64, to: f64) -> f64 {
+    (to - from).rem_euclid(std::f64::consts::TAU)
+}
+
+/// Signed circular sweep determined by orientation and explicit closure.
+///
+/// A closed edge traverses a complete revolution, not a zero-length arc.
+/// Nonfinite angles produce NaN.
+#[must_use = "Use the directed angular sweep."]
+pub fn directional_sweep(start: f64, end: f64, increasing: bool, closed: bool) -> f64 {
+    use std::f64::consts::TAU;
+    if !start.is_finite() || !end.is_finite() {
+        return f64::NAN;
+    }
+    if closed {
+        return if increasing { TAU } else { -TAU };
+    }
+    if increasing {
+        positive_angle_delta(start, end)
+    } else {
+        -positive_angle_delta(end, start)
+    }
+}
+
+/// Test membership of an angle in a directed, unwrapped circular interval.
+///
+/// Tolerance is angular and extends *both* endpoints equally, including
+/// across the periodic seam. A zero sweep is a single direction, while
+/// any interval of at least one full revolution covers all directions.
+/// Invalid inputs are not members.
+#[must_use = "Observe the angular interval membership result."]
+pub fn angle_on_arc(angle: f64, start: f64, end: f64, tolerance: f64) -> bool {
+    use std::f64::consts::TAU;
+    let sweep = end - start;
+    if !angle.is_finite() || !sweep.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {
+        return false;
+    }
+    let extent = sweep.abs();
+    if extent >= TAU {
+        return true;
+    }
+    let (from, to) = if sweep >= 0.0 {
+        (start, angle)
+    } else {
+        (angle, start)
+    };
+    positive_angle_delta(from, to) <= extent + tolerance
+        || (tolerance > 0.0 && positive_angle_delta(to, from) <= tolerance)
+}
+
 #[cfg(test)]
 mod periodic_lift_tests {
     use super::lift_periodic_parameter;
@@ -216,5 +293,67 @@ mod periodic_lift_tests {
                 expected.to_bits()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod angular_interval_tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn directed_arc_membership_covers_both_ends_and_periodic_images() {
+        for (start, end) in [(0.2, 1.2), (1.2, 0.2), (TAU + 0.2, TAU + 1.2)] {
+            assert!(angle_on_arc(0.7, start, end, 0.0));
+            assert!(angle_on_arc(0.199, start, end, 0.002));
+            assert!(angle_on_arc(1.201, start, end, 0.002));
+            assert!(!angle_on_arc(0.19, start, end, 0.002));
+            assert!(!angle_on_arc(1.21, start, end, 0.002));
+            assert!(!angle_on_arc(PI, start, end, 0.002));
+        }
+        assert!(angle_on_arc(0.0, -0.5, 0.5, 0.0));
+        assert!(angle_on_arc(TAU - 0.001, 0.0, 0.5, 0.002));
+        assert!(!angle_on_arc(-1.0e-20, 0.0, 0.5, 0.0));
+    }
+
+    #[test]
+    fn closure_and_zero_sweep_are_distinct() {
+        assert!(angle_on_arc(PI, 0.0, TAU, 0.0));
+        assert!(angle_on_arc(PI, 0.0, -TAU, 0.0));
+        assert!(!angle_on_arc(PI, 0.0, 0.0, 0.0));
+        assert!(angle_on_arc(TAU, 0.0, 0.0, 0.0));
+        assert_eq!(
+            directional_sweep(0.0, 0.0, true, true).to_bits(),
+            TAU.to_bits()
+        );
+        assert_eq!(
+            directional_sweep(0.0, 0.0, false, true).to_bits(),
+            (-TAU).to_bits()
+        );
+        assert_eq!(
+            directional_sweep(0.0, 0.0, true, false).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert!(!angle_on_arc(f64::NAN, 0.0, TAU, 0.0));
+        assert!(!angle_on_arc(0.0, 0.0, TAU, -1.0));
+        assert!(!angle_on_arc(0.0, f64::INFINITY, 0.0, 0.0));
+    }
+
+    #[test]
+    fn signed_periodic_displacement_preserves_small_residuals_and_tie_policy() {
+        for (from, to, expected) in [
+            (1.0, 31.0, 0.0),
+            (1.0, 6.0, -5.0),
+            (6.0, 1.0, -5.0),
+            (1.0, -10.0, -1.0),
+            (9.0, 1.0, 2.0),
+        ] {
+            assert!((signed_periodic_delta(from, to, 10.0) - expected).abs() < 1.0e-14);
+        }
+        assert_eq!(
+            signed_periodic_delta(0.0, -1.0e-20, TAU).to_bits(),
+            (-1.0e-20_f64).to_bits()
+        );
+        assert!(signed_periodic_delta(0.0, 1.0, 0.0).is_nan());
     }
 }

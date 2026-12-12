@@ -3,9 +3,10 @@ use super::{
     patch_linear_index,
 };
 use crate::brep::{CurveSupport, OrientedEdgeUse};
-use crate::circular_edges::{circle_edge_sweep, directional_sweep, normalize_circular_edge};
+use crate::circular_edges::{circle_edge_sweep, normalize_circular_edge};
 use crate::math3::{add, cross, distance, dot, mul, norm, sub};
 use crate::reduced_brep::ReducedSolid;
+use monstertruck_core::scalar::directional_sweep;
 use monstertruck_geometry::{
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
     prelude::{BoundedCurve, Point3, Vector3},

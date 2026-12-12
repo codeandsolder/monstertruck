@@ -1,5 +1,6 @@
 use crate::math2::{cross, distance, dot, sub};
 use crate::profile_curves::RecoveredProfileCurve;
+use monstertruck_core::scalar::angle_on_arc;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_planar::curved::{AnalyticEdge, analytic_area_twice};
 
@@ -332,18 +333,6 @@ pub(super) fn angle(point: [f64; 2], center: [f64; 2], radius: f64, tolerance: f
         return None;
     }
     Some((point[1] - center[1]).atan2(point[0] - center[0]))
-}
-
-pub(super) fn positive_angle_delta(start: f64, end: f64) -> f64 {
-    (end - start).rem_euclid(std::f64::consts::TAU)
-}
-
-pub(super) fn angle_on_arc(angle: f64, start: f64, end: f64, tolerance: f64) -> bool {
-    if end >= start {
-        positive_angle_delta(start, angle) <= end - start + tolerance
-    } else {
-        positive_angle_delta(angle, start) <= start - end + tolerance
-    }
 }
 
 fn intern_point(nodes: &mut Vec<[f64; 2]>, point: [f64; 2], tolerance: f64) -> usize {

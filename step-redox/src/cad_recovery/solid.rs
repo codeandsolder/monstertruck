@@ -14,6 +14,7 @@ use crate::solid_sweeps::{
     RecoveredRoundSweep, RecoveredSweepSegment,
 };
 use anyhow::{Result, bail};
+use monstertruck_core::scalar::angle_on_arc;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 
 /// Build the *proposal* from one source cap and an observed axial station.
@@ -1390,21 +1391,15 @@ fn circle_arc_min_radius(center_radius: f64, radius: f64, start_angle: f64, end_
     let mut minimum = radius
         .mul_add(start_angle.cos(), center_radius)
         .min(radius.mul_add(end_angle.cos(), center_radius));
-    if angle_on_sweep(std::f64::consts::PI, start_angle, end_angle) {
+    if angle_on_arc(
+        std::f64::consts::PI,
+        start_angle,
+        end_angle,
+        DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad,
+    ) {
         minimum = minimum.min(center_radius - radius);
     }
     minimum
-}
-
-fn angle_on_sweep(angle: f64, start: f64, end: f64) -> bool {
-    let sweep = end - start;
-    if sweep >= 0.0 {
-        (angle - start).rem_euclid(std::f64::consts::TAU)
-            <= sweep + DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad
-    } else {
-        (start - angle).rem_euclid(std::f64::consts::TAU)
-            <= -sweep + DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad
-    }
 }
 
 pub(super) const fn local_frame_transform(

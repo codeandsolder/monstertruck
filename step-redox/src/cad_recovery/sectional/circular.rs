@@ -11,7 +11,8 @@ use crate::math2::{distance as distance2, sub as sub2};
 use crate::math3::{cross, dot, norm, normalize, point_to_unit_line_distance};
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedFace;
-use crate::solid_extrusions::{angle_on_arc, recovered_profile_curve};
+use crate::solid_extrusions::recovered_profile_curve;
+use monstertruck_core::scalar::angle_on_arc;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
