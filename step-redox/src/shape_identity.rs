@@ -3,7 +3,7 @@ use crate::numeric::{exact_usize_to_f64, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, closure_from, named_entity_parameters, nth_entity_ref, number,
 };
-use crate::step_graph::{entity_ref_value, simple_record};
+use crate::step_graph::{entity_ref_value, indexed_entity, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -48,8 +48,7 @@ pub fn solid_identity(
     let mut edge_geometry_ids = Vec::new();
 
     for &id in &closure {
-        let &idx = index.get(&id)?;
-        let Some(record) = simple_record(&entities[idx]) else {
+        let Some(record) = simple_record(indexed_entity(id, entities, index)?) else {
             continue;
         };
         match record.name.as_str() {
@@ -162,7 +161,7 @@ pub fn semantic_solid_closure(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<HashSet<u64>> {
-    let root_record = simple_record(&entities[*index.get(&root)?])?;
+    let root_record = simple_record(indexed_entity(root, entities, index)?)?;
     if root_record.name != "MANIFOLD_SOLID_BREP" {
         return None;
     }
@@ -183,12 +182,12 @@ pub fn manifold_solid_face_ids(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
-    let root_record = simple_record(&entities[*index.get(&root)?])?;
+    let root_record = simple_record(indexed_entity(root, entities, index)?)?;
     if root_record.name != "MANIFOLD_SOLID_BREP" {
         return None;
     }
     let shell_id = nth_entity_ref(&root_record.parameter, 1)?;
-    let shell_record = simple_record(&entities[*index.get(&shell_id)?])?;
+    let shell_record = simple_record(indexed_entity(shell_id, entities, index)?)?;
     if shell_record.name != "CLOSED_SHELL" {
         return None;
     }
@@ -202,7 +201,7 @@ pub fn manifold_solid_face_ids(
     let mut faces = Vec::new();
     for member_ref in member_refs {
         let id = entity_ref_value(member_ref)?;
-        let record = simple_record(&entities[*index.get(&id)?])?;
+        let record = simple_record(indexed_entity(id, entities, index)?)?;
         if matches!(record.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
             faces.push(id);
         }
@@ -236,7 +235,7 @@ pub fn face_topology_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(&entities[*index.get(&face_id)?])?;
+    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
     if record.name != "ADVANCED_FACE" {
         return None;
     }
@@ -281,7 +280,7 @@ fn bound_topology_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(&entities[*index.get(&bound_id)?])?;
+    let record = simple_record(indexed_entity(bound_id, entities, index)?)?;
     if record.name != "FACE_OUTER_BOUND" && record.name != "FACE_BOUND" {
         return None;
     }
@@ -301,7 +300,7 @@ fn edge_loop_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(&entities[*index.get(&loop_id)?])?;
+    let record = simple_record(indexed_entity(loop_id, entities, index)?)?;
     if record.name != "EDGE_LOOP" {
         return None;
     }
@@ -342,7 +341,7 @@ pub fn resolve_edge_curve_use(
         if !seen.insert(current) {
             return None;
         }
-        let record = simple_record(&entities[*index.get(&current)?])?;
+        let record = simple_record(indexed_entity(current, entities, index)?)?;
         match record.name.as_str() {
             "EDGE_CURVE" => return Some((current, forward)),
             "ORIENTED_EDGE" => {
@@ -416,7 +415,7 @@ fn vertex_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(&entities[*index.get(&vertex_id)?])?;
+    let record = simple_record(indexed_entity(vertex_id, entities, index)?)?;
     if record.name != "VERTEX_POINT" {
         return None;
     }
@@ -438,7 +437,7 @@ pub fn support_entity_signature(
     if depth > 48 || !visiting.insert(id) {
         return None;
     }
-    let entity = &entities[*index.get(&id)?];
+    let entity = indexed_entity(id, entities, index)?;
 
     let result = match entity {
         EntityInstance::Simple { record, .. } => match record.name.as_str() {
@@ -540,7 +539,7 @@ fn curve_replica_support_signature(
     }
     let parent = entity_ref_value(params.get(1)?)?;
     let transform_id = entity_ref_value(params.get(2)?)?;
-    let transform = simple_record(&entities[*index.get(&transform_id)?])?;
+    let transform = simple_record(indexed_entity(transform_id, entities, index)?)?;
     if transform.name != "CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
         return None;
     }
@@ -599,7 +598,7 @@ fn line_support_signature(
     let vector_params = named_entity_parameters(vector_id, "VECTOR", entities, index)?;
     let direction_id = entity_ref_value(vector_params.get(1)?)?;
     let magnitude = number(vector_params.get(2)?)?;
-    let direction_record = simple_record(&entities[*index.get(&direction_id)?])?;
+    let direction_record = simple_record(indexed_entity(direction_id, entities, index)?)?;
     let direction = direction_components(direction_record)?;
 
     let offset = canonical_axis_offset(point, direction, center, quarter)?;

@@ -9,7 +9,7 @@ use crate::step_entities::{
     integer_value as integer, normalized_expanded_knots, number, positive_integer_list,
 };
 use crate::step_graph::{
-    build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
+    build_index, entity_id, entity_ref_value, indexed_entity, simple_record, visit_entity_refs,
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_geometry::analytic_affine_sweep::{
@@ -135,7 +135,9 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
     let mut last_id = entities.iter().map(entity_id).max().unwrap_or(0);
     let mut old_points = HashSet::new();
     for candidate in candidates {
-        let Some(&surface_idx) = index.get(&candidate.surface_id) else {
+        let Some(surface_idx) =
+            crate::step_graph::indexed_entity_ordinal(candidate.surface_id, entities, &index)
+        else {
             continue;
         };
         let Some([replacement, profile, direction, vector]) =
@@ -222,7 +224,7 @@ fn parse_surface(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<ParsedSurface> {
-    match &entities[*index.get(&id)?] {
+    match indexed_entity(id, entities, index)? {
         EntityInstance::Simple { record, .. } if record.name == "B_SPLINE_SURFACE_WITH_KNOTS" => {
             parse_simple_bspline_surface(record)
         }
@@ -889,10 +891,8 @@ fn surface_is_face_support_only(
     };
     !parent_ids.is_empty()
         && parent_ids.iter().all(|parent_id| {
-            let Some(&parent_index) = index.get(parent_id) else {
-                return false;
-            };
-            let Some(record) = simple_record(&entities[parent_index]) else {
+            let Some(record) = indexed_entity(*parent_id, entities, index).and_then(simple_record)
+            else {
                 return false;
             };
             if record.name != "ADVANCED_FACE" {

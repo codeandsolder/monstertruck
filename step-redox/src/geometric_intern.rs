@@ -7,7 +7,8 @@ use crate::step_entities::{
     vertex_point,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, rewrite_entity_refs,
+    simple_record,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
@@ -149,7 +150,7 @@ fn support_key(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<SupportKey> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     match record.name.as_str() {
         "PLANE" => {
             let axis = nth_ref(&record.parameter, 1)?;
@@ -216,10 +217,7 @@ fn line_alias_is_safe(
     };
 
     for &edge_id in parents {
-        let Some(&edge_idx) = index.get(&edge_id) else {
-            return false;
-        };
-        let Some(record) = simple_record(&entities[edge_idx]) else {
+        let Some(record) = indexed_entity(edge_id, entities, index).and_then(simple_record) else {
             return false;
         };
         if record.name != "EDGE_CURVE" {
@@ -265,14 +263,14 @@ fn line_geometry(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<([f64; 3], [f64; 3], f64)> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     if record.name != "LINE" {
         return None;
     }
     let point_id = nth_ref(&record.parameter, 1)?;
     let vector_id = nth_ref(&record.parameter, 2)?;
     let origin = space.position(cartesian_point(point_id, entities, index)?)?;
-    let vector = simple_record(&entities[*index.get(&vector_id)?])?;
+    let vector = simple_record(indexed_entity(vector_id, entities, index)?)?;
     if vector.name != "VECTOR" {
         return None;
     }
@@ -289,7 +287,7 @@ fn axis3(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     if record.name != "AXIS2_PLACEMENT_3D" {
         return None;
     }

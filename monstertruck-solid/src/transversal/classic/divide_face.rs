@@ -411,19 +411,7 @@ fn same_edge_set<C>(lhs: &BoundaryWire<Point3, C>, rhs: &BoundaryWire<Point3, C>
 }
 
 fn polyline_signed_area(poly: &PolylineCurve<Point2>) -> f64 {
-    let Some(origin) = poly.first().copied() else {
-        return 0.0;
-    };
-    if poly.len() < 3 {
-        return 0.0;
-    }
-    (1..poly.len() - 1)
-        .map(|index| {
-            let lhs = poly[index] - origin;
-            let rhs = poly[index + 1] - origin;
-            lhs.y.mul_add(-rhs.x, lhs.x * rhs.y)
-        })
-        .sum::<f64>()
+    monstertruck_planar::domain::polygon_area_twice(poly.iter().map(|point| [point.x, point.y]))
         * 0.5
 }
 

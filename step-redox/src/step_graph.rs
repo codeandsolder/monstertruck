@@ -1,6 +1,7 @@
 pub use monstertruck_io::step::load::source::{
-    build_index, entity_id, entity_ref_value, rewrite_entity_refs, set_entity_id, simple_record,
-    simple_record_mut, visit_entity_refs,
+    build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    indexed_entity_ordinal, rewrite_entity_refs, set_entity_id, simple_record, simple_record_mut,
+    visit_entity_refs,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -103,10 +104,7 @@ impl ReferenceGraph {
         self.inbound.get(&id).is_some_and(|parents| {
             !parents.is_empty()
                 && parents.iter().all(|parent| {
-                    let Some(entity) = index
-                        .get(parent)
-                        .and_then(|&position| entities.get(position))
-                    else {
+                    let Some(entity) = indexed_entity(*parent, entities, index) else {
                         return false;
                     };
                     let Some(record) = simple_record(entity) else {

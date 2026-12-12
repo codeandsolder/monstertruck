@@ -1,4 +1,6 @@
-use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut, visit_entity_refs};
+use crate::step_graph::{
+    entity_ref_value, indexed_entity, simple_record, simple_record_mut, visit_entity_refs,
+};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
 pub use monstertruck_io::step::load::source::{number, representation_items_and_context};
@@ -6,17 +8,6 @@ use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
-
-/// Resolve a STEP reference only when the index still names the requested entity.
-/// An in-bounds but stale index must not silently substitute another entity.
-fn indexed_entity<'a>(
-    id: u64,
-    entities: &'a [EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<&'a EntityInstance> {
-    let entity = entities.get(*index.get(&id)?)?;
-    (crate::step_graph::entity_id(entity) == id).then_some(entity)
-}
 
 /// Fetch the positional parameters of a simple STEP entity of the requested type.
 /// Complex entities, malformed parameter lists, and stale IDs fail closed.
@@ -44,17 +35,12 @@ pub fn simple_parameters_mut<'a>(
     id: u64,
     expected: &str,
 ) -> Result<&'a mut [Parameter]> {
-    let position = *index
-        .get(&id)
-        .ok_or_else(|| anyhow!("missing source entity #{id}"))?;
-    let entity = section
-        .entities
-        .get_mut(position)
-        .ok_or_else(|| anyhow!("invalid source entity index for #{id}"))?;
-    let EntityInstance::Simple { id: actual, record } = entity else {
+    let entity = crate::step_graph::indexed_entity_mut(id, &mut section.entities, index)
+        .ok_or_else(|| anyhow!("missing or stale source entity #{id}"))?;
+    let EntityInstance::Simple { record, .. } = entity else {
         bail!("source entity #{id} is complex, expected simple {expected}");
     };
-    if *actual != id || record.name != expected {
+    if record.name != expected {
         bail!("source entity #{id} has unexpected type or stale ID");
     }
     let Parameter::List(parameters) = &mut record.parameter else {
