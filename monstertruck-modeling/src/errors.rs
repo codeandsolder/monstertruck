@@ -57,6 +57,12 @@ pub enum Error {
     /// An internally generated sweep segment did not have the expected single-shell, capped topology.
     #[error("composite sweep produced unexpected intermediate topology.")]
     UnexpectedCompositeSweepTopology,
+    /// A rational screw sweep needs an oriented positive-radius meridian profile.
+    #[error("rational screw sweep requires an oriented positive-radius meridian profile")]
+    InvalidRationalScrewProfile,
+    /// The complete profile height does not certify separation of successive turns.
+    #[error("rational screw sweep cannot certify separation of successive turns")]
+    OverlappingRationalScrewTurns,
     /// A closed composite sweep does not return its final section to the starting section.
     #[error("closed composite sweep does not return to its starting section.")]
     CompositeSweepNotClosed,
