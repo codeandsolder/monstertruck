@@ -15,7 +15,9 @@ use step_p21::ast::EntityInstance;
 
 mod discovery;
 pub(crate) mod resize_proof;
-use discovery::{gap_membership, intrinsic_groups, proposed_axes, translation_rows};
+use discovery::{
+    ShapeAgreementCache, gap_membership, intrinsic_groups, proposed_axes, translation_rows,
+};
 mod translation;
 pub use resize_proof::PeriodicResizeBoundaryProof;
 pub use translation::PeriodicRepeatBoundaryProof;
@@ -184,19 +186,26 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
     let missing = face_ids.len().saturating_sub(geoms.len());
     let mut diagnostic = None;
     let closed = solid.validate_closed_topology().is_some();
+    let mut shape_cache = ShapeAgreementCache::default();
     // Try the most strongly supported proposals before enumerating weaker
     // alternatives. The second tier is not a weaker geometric proof.
     let preferred = infer_lattices(
         &geoms,
         solid.recovery_tolerance_mm(),
         EvidenceFloor::PREFERRED,
+        &mut shape_cache,
     );
     for floor in [EvidenceFloor::PREFERRED, EvidenceFloor::MINIMAL] {
         let alternatives;
         let candidates = if floor.instances == EvidenceFloor::PREFERRED.instances {
             &preferred
         } else {
-            alternatives = infer_lattices(&geoms, solid.recovery_tolerance_mm(), floor);
+            alternatives = infer_lattices(
+                &geoms,
+                solid.recovery_tolerance_mm(),
+                floor,
+                &mut shape_cache,
+            );
             &alternatives
         };
         for candidate in candidates {
@@ -210,7 +219,7 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
             let projected =
                 noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
             let geometry = projected.as_ref().unwrap_or(&geoms);
-            let Some(partition) = choose_partition(geometry, candidate) else {
+            let Some(partition) = choose_partition(geometry, candidate, &mut shape_cache) else {
                 continue;
             };
             let Some(mut pattern) = build_pattern(
@@ -234,6 +243,13 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
                 pattern.read_only_proven = false;
             }
             if diagnostic.is_none() {
+                // Missing face geometry or an open source makes a complete
+                // repeat proof impossible for every partition. Preserve the
+                // same first diagnostic without exhaustively ranking further
+                // proposals that cannot be promoted.
+                if missing != 0 || !closed {
+                    return Some(pattern);
+                }
                 diagnostic = Some(pattern);
             }
         }
@@ -427,14 +443,25 @@ fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
 
 #[cfg(test)]
 fn infer_lattice(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Option<LatticeCandidate> {
-    infer_lattices(geoms, tolerance_mm, EvidenceFloor::PREFERRED)
+    let mut shape_cache = ShapeAgreementCache::default();
+    infer_lattices(
+        geoms,
+        tolerance_mm,
+        EvidenceFloor::PREFERRED,
+        &mut shape_cache,
+    )
+    .into_iter()
+    .next()
+    .or_else(|| {
+        infer_lattices(
+            geoms,
+            tolerance_mm,
+            EvidenceFloor::MINIMAL,
+            &mut shape_cache,
+        )
         .into_iter()
         .next()
-        .or_else(|| {
-            infer_lattices(geoms, tolerance_mm, EvidenceFloor::MINIMAL)
-                .into_iter()
-                .next()
-        })
+    })
 }
 
 /// Try the precise and source-accuracy proposal scales independently. A
@@ -444,10 +471,16 @@ fn infer_lattices(
     geoms: &HashMap<u64, FaceGeom>,
     tolerance_mm: f64,
     floor: EvidenceFloor,
+    shape_cache: &mut ShapeAgreementCache,
 ) -> Vec<LatticeCandidate> {
     let mut candidates = Vec::new();
     for grouping_tolerance in [NUMERICAL_GEOMETRY_TOL_MM.min(tolerance_mm), tolerance_mm] {
-        let groups = intrinsic_groups(geoms.values(), grouping_tolerance, floor.instances);
+        let groups = intrinsic_groups(
+            geoms.values(),
+            grouping_tolerance,
+            floor.instances,
+            shape_cache,
+        );
         let mut scale_candidates = Vec::new();
         for (axis_index, axis) in CARTESIAN_AXES.into_iter().enumerate() {
             infer_axis_lattice(
@@ -587,6 +620,7 @@ fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
 fn choose_partition(
     geoms: &HashMap<u64, FaceGeom>,
     candidate: &LatticeCandidate,
+    shape_cache: &mut ShapeAgreementCache,
 ) -> Option<Partition> {
     let axis = candidate.axis_index;
     let pitch = candidate.pitch_mm;
@@ -600,7 +634,7 @@ fn choose_partition(
     let mut starts = observations.clone();
     starts.dedup_by(|a, b| (*a - *b).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM);
     let mut best: Option<Partition> = None;
-    let overlay_rows = overlay_rows(geoms, candidate);
+    let mut overlays = None;
     for start in starts {
         let centers = (0..candidate.sites)
             .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
@@ -613,14 +647,12 @@ fn choose_partition(
         }
         let observation_score = observations
             .iter()
-            .filter(|&&value| {
-                centers
-                    .iter()
-                    .any(|&center| (center - value).abs() <= tolerance)
-            })
+            .filter(|&&value| has_station(&centers, value, tolerance))
             .count();
         let mut partition = classify_faces(geoms, &centers, axis, pitch, candidate)?;
-        promote_periodic_overlays(&overlay_rows, candidate, &mut partition);
+        let overlay_rows =
+            overlays.get_or_insert_with(|| overlay_rows(geoms, candidate, shape_cache));
+        promote_periodic_overlays(overlay_rows, candidate, &mut partition);
         partition.score = partition_score(
             geoms,
             &partition,
@@ -649,7 +681,11 @@ fn has_station(sorted: &[f64], target: f64, tolerance: f64) -> bool {
             .is_some_and(|&x| (x - target).abs() <= tolerance)
 }
 
-fn overlay_rows(geoms: &HashMap<u64, FaceGeom>, candidate: &LatticeCandidate) -> Vec<Row> {
+fn overlay_rows(
+    geoms: &HashMap<u64, FaceGeom>,
+    candidate: &LatticeCandidate,
+    shape_cache: &mut ShapeAgreementCache,
+) -> Vec<Row> {
     let axis = candidate.axis_index;
     let tolerance = candidate.tolerance_mm;
     let assigned = candidate
@@ -666,6 +702,7 @@ fn overlay_rows(geoms: &HashMap<u64, FaceGeom>, candidate: &LatticeCandidate) ->
             }),
             grouping_tolerance,
             2,
+            shape_cache,
         );
         rows.extend(translation_rows(
             geoms,
@@ -757,19 +794,22 @@ fn periodic_runs(row: &[(f64, u64)], pitch: f64, tolerance: f64) -> Vec<Row> {
 
 fn closest_station(row: &[(f64, u64)], target: f64, tolerance: f64) -> Option<usize> {
     let pos = row.partition_point(|&(x, _)| x < target);
-    let mut candidates = [pos.checked_sub(1), Some(pos)]
-        .into_iter()
-        .flatten()
-        .filter_map(|i| Some((i, (row.get(i)?.0 - target).abs())))
-        .filter(|(_, error)| *error <= tolerance)
-        .collect::<Vec<_>>();
-    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let &(index, error) = candidates.first()?;
-    if candidates.get(1).is_some_and(|(_, other)| {
-        (other - error).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM
-    }) {
-        return None;
-    }
+    let candidate = |i: usize| {
+        let error = (row.get(i)?.0 - target).abs();
+        (error <= tolerance).then_some((i, error))
+    };
+    let left = pos.checked_sub(1).and_then(candidate);
+    let right = candidate(pos);
+    let (index, _) = match (left, right) {
+        (Some(a), Some(b)) => {
+            if (a.1 - b.1).abs() <= NUMERICAL_GEOMETRY_TOL_MM {
+                return None;
+            }
+            if a.1.total_cmp(&b.1).is_le() { a } else { b }
+        }
+        (Some(item), None) | (None, Some(item)) => item,
+        (None, None) => return None,
+    };
     if row.get(index + 1).is_some_and(|next| {
         (next.0 - row[index].0).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM
     }) {
@@ -1831,6 +1871,18 @@ mod tests {
     }
 
     #[test]
+    fn closest_station_requires_unambiguous_observation() {
+        let row = [(0.0, 1), (2.0, 2), (4.0, 3)];
+        assert_eq!(closest_station(&row, -0.1, 0.2), Some(0));
+        assert_eq!(closest_station(&row, 4.1, 0.2), Some(2));
+        assert_eq!(closest_station(&row, 2.1, 0.2), Some(1));
+        assert_eq!(closest_station(&row, 1.0, 1.1), None);
+        assert_eq!(closest_station(&row, 1.0, 0.9), None);
+        assert_eq!(closest_station(&[], 0.0, 1.0), None);
+        assert_eq!(closest_station(&[(1.0, 1), (1.0, 2)], 1.0, 0.1), None);
+    }
+
+    #[test]
     fn row_groups_do_not_bridge_a_chain_of_nearby_faces() -> anyhow::Result<()> {
         let mut geoms = HashMap::new();
         for row in 0..3_u32 {
@@ -1842,7 +1894,12 @@ mod tests {
                 );
             }
         }
-        let groups = intrinsic_groups(geoms.values(), GEOM_TOL_MM, 2);
+        let groups = intrinsic_groups(
+            geoms.values(),
+            GEOM_TOL_MM,
+            2,
+            &mut ShapeAgreementCache::default(),
+        );
         let rows = translation_rows(&geoms, &groups, cartesian_frame(0), GEOM_TOL_MM, 2);
         assert!(rows.iter().all(|row| row.len() <= 8));
         assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 12);
@@ -1901,7 +1958,7 @@ mod tests {
             score: [0; 8],
         };
         promote_periodic_overlays(
-            &overlay_rows(&geoms, &candidate),
+            &overlay_rows(&geoms, &candidate, &mut ShapeAgreementCache::default()),
             &candidate,
             &mut partition,
         );
