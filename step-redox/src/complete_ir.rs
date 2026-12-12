@@ -4792,17 +4792,137 @@ END-ISO-10303-21;
         native_relief_on_boolean_host_is_source_verified => "native_relief_boolean_host_22bfe2fc.step",
         synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
         synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
-        native_relief_limiting_hollow_analytic_loft_is_source_verified => "native_relief_mixed_cda28227.step",
         native_relief_mixed_sectional_host_is_source_verified => "native_relief_mixed_65712a81.step",
-        native_relief_tapered_4eef029b_is_source_verified => "native_relief_tapered_4eef029b.step",
-        native_relief_tapered_a9bc1938_is_source_verified => "native_relief_tapered_a9bc1938.step",
-        native_relief_tapered_6a408847_is_source_verified => "native_relief_tapered_6a408847.step",
-        native_relief_tapered_e43d7cca_is_source_verified => "native_relief_tapered_e43d7cca.step",
         native_turning_spline_relief_is_source_verified => "native_relief_turning_09b26184.step",
         native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
         synthetic_relief_is_source_verified => "synthetic_relief.step",
         native_relief_partitioned_63d50d37_is_source_verified => "native_relief_partitioned_63d50d37.step",
         native_relief_partitioned_67cf7259_is_source_verified => "native_relief_partitioned_67cf7259.step",
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn tapered_reliefs_preserve_editable_loft_hosts_and_tools() -> Result<()> {
+        use crate::cad_ir::BooleanOp;
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for (bytes, families, instances, loft_count, positive) in [
+            (
+                include_bytes!("../validation/fixtures/synthetic_tapered_spline_reliefs.step")
+                    .as_slice(),
+                2,
+                2,
+                1,
+                true,
+            ),
+            (
+                include_bytes!("../validation/fixtures/synthetic_hollow_tapered_reliefs.step")
+                    .as_slice(),
+                3,
+                3,
+                2,
+                true,
+            ),
+            (
+                include_bytes!("../validation/fixtures/synthetic_batched_tapered_reliefs.step")
+                    .as_slice(),
+                9,
+                13,
+                1,
+                false,
+            ),
+        ] {
+            let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+            assert_eq!(report.body_count, 1);
+            assert_eq!(report.constructively_recovered_solid_count, 1);
+            assert_eq!(report.unrecovered_solid_count, 0);
+            assert_eq!(
+                report.source_boundary_verified_solids,
+                [report.body_scan.solids[0].source]
+            );
+            let [body] = report.boundary_feature_composites.as_slice() else {
+                bail!("tapered host must recover a boundary feature composite");
+            };
+            assert!(matches!(body.fragment.source,
+                CadFragmentSource::BoundaryFeatureComposite { passes: 1, feature_families, feature_instances, .. }
+                    if feature_families == families && feature_instances == instances
+            ));
+            let nodes = &body.fragment.model.nodes;
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|node| matches!(node, CadNode::Loft { .. }))
+                    .count(),
+                loft_count
+            );
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 4))
+            );
+            assert!(nodes.iter().any(|node| matches!(
+                node,
+                CadNode::Boolean {
+                    op: BooleanOp::Difference,
+                    ..
+                }
+            )));
+            assert_eq!(
+                nodes.iter().any(|node| matches!(
+                    node,
+                    CadNode::Boolean {
+                        op: BooleanOp::Union,
+                        ..
+                    }
+                )),
+                positive
+            );
+            assert!(kernel_replay_is_single_solid(&kernel, &body.fragment)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn limiting_hollow_loft_preserves_collapsed_corner_and_circular_bore() -> Result<()> {
+        use crate::cad_ir::Curve2d;
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let bytes = include_bytes!("../validation/fixtures/synthetic_limiting_hollow_loft.step");
+        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(report.unrecovered_solid_count, 0);
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source]
+        );
+        let fragments = report.selected_fragments().collect::<Vec<_>>();
+        let [body] = fragments.as_slice() else {
+            bail!("expected a single recovered hollow loft");
+        };
+        let lofts = body
+            .fragment
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if let CadNode::Loft { sections } = node {
+                    Some(sections)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let [sections] = lofts.as_slice() else {
+            bail!("limiting hollow solid must contain one editable loft");
+        };
+        assert_eq!(sections.len(), 2);
+        for section in *sections {
+            assert_eq!(section.profile.loops.len(), 2);
+            assert!(section.profile.loops.iter().any(|ring| matches!(ring.curves.as_slice(), [Curve2d::CircleArc { radius_mm, .. }] if (radius_mm - 0.3).abs() <= 1e-8)));
+        }
+        assert!(sections.iter().flat_map(|section| &section.profile.loops).flat_map(|ring| &ring.curves).any(|curve| matches!(curve, Curve2d::Line { start_mm, end_mm } if crate::math2::distance(*start_mm, *end_mm) <= 1e-9)));
+        assert!(kernel_replay_is_single_solid(&kernel, &body.fragment)?);
+        Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]

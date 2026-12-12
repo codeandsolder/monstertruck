@@ -709,6 +709,98 @@ proc coupled_headers {} {
     }
 }
 
+# Construct actual planar side facets, including a triangular wall where
+# consecutive corners meet at a limiting section. Unlike thrusections,
+# this does not encode geometrically planar walls as generic spline surfaces.
+proc planar_station_solid {name sections} {
+    set faces {}
+    for {set j 0} {$j<[llength $sections]} {incr j} {
+        set pts [lindex $sections $j]
+        if {$j==0 || $j==[llength $sections]-1} {
+            set cap {}
+            foreach point $pts {
+                if {![llength $cap] || $point ne [lindex $cap end]} {lappend cap $point}
+            }
+            if {[lindex $cap 0] eq [lindex $cap end]} {set cap [lrange $cap 0 end-1]}
+            uplevel 1 [list polyline capwire {*}[concat {*}$cap [lindex $cap 0]]]
+            set face cap_$j
+            uplevel 1 [list mkplane $face capwire]
+            lappend faces $face
+        }
+        if {$j>0} {
+            if {[llength $prev] != [llength $pts]} {error "incompatible authored sections"}
+            for {set i 0} {$i<[llength $pts]} {incr i} {
+                set k [expr {($i+1)%[llength $pts]}]
+                set corners {}
+                foreach point [list [lindex $prev $i] [lindex $prev $k] [lindex $pts $k] [lindex $pts $i]] {
+                    if {![llength $corners] || $point ne [lindex $corners end]} {lappend corners $point}
+                }
+                if {[lindex $corners 0] eq [lindex $corners end]} {set corners [lrange $corners 0 end-1]}
+                if {[llength $corners]<3} {error "collapsed authored wall"}
+                uplevel 1 [list polyline sw {*}[concat {*}$corners [lindex $corners 0]]]
+                set face side_${j}_${i}
+                uplevel 1 [list mkplane $face sw]
+                lappend faces $face
+            }
+        }
+        set prev $pts
+    }
+    uplevel 1 [list mkvolume $name {*}$faces]
+}
+
+proc rectangular_stations {dimensions} {
+    set sections {}
+    foreach spec $dimensions {
+        lassign $spec x y z
+        lappend sections [list [list -$x -$y $z] [list $x -$y $z] [list $x $y $z] [list -$x $y $z]]
+    }
+    return $sections
+}
+
+proc tapered_reliefs {} {
+    planar_station_solid host [rectangular_stations {{5 4 0} {5 4 1.2} {4.5 3.7 2.5} {4 3.2 4}}]
+    export_fixture synthetic_multistation_taper host
+    spline_relief_tool recess -2.5 -1.6 3.8 0.2
+    bcut body host recess
+    spline_relief_tool boss 0.5 0.5 4 0.25
+    bfuse body body boss
+    unifysamedom body body
+    export_fixture synthetic_tapered_spline_reliefs body
+
+    planar_station_solid bore [rectangular_stations {{1.4 1.2 0} {1 0.8 4}}]
+    bcut hollow host bore
+    spline_relief_tool recess -3.4 -2.5 3.8 0.2
+    bcut body hollow recess
+    spline_relief_tool boss 1.7 1.3 4 0.25
+    bfuse body body boss
+    unifysamedom body body
+    export_fixture synthetic_hollow_tapered_reliefs body
+
+    planar_station_solid limiting {{{0 0 0} {4 0 0} {3 2 0} {1 2 0}} {{0 0 3} {4 0 3} {2 4 3} {2 4 3}}}
+    pcylinder bore 0.3 3
+    ttranslate bore 2 0.8 0
+    bcut body limiting bore
+    unifysamedom body body
+    export_fixture synthetic_limiting_hollow_loft body
+}
+
+# Keep the batched-feature recovery case on a genuinely non-prismatic host.
+proc batched_tapered_reliefs {} {
+    planar_station_solid host [rectangular_stations {{10 8 0} {10 8 1.2} {9.5 7.7 2.5} {9 7.2 4}}]
+    set body host
+    set i 0
+    foreach depth {0.05 0.075 0.1 0.125 0.15 0.2 0.225 0.25 0.3 0.05 0.1 0.15 0.3} {
+        set x [expr {-7+4*($i%4)}]
+        set y [expr {-5+3*($i/4)}]
+        spline_relief_tool tool $x $y [expr {4-$depth}] $depth
+        bcut edited $body tool
+        unifysamedom edited edited
+        set body edited
+        incr i
+    }
+    export_fixture synthetic_batched_tapered_reliefs $body
+}
+
 if {[catch {
     rational_prism
     relief
@@ -728,6 +820,8 @@ if {[catch {
     batched_spline_reliefs
     periodic_rails
     coupled_headers
+    tapered_reliefs
+    batched_tapered_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

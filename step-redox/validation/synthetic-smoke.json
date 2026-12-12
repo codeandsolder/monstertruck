@@ -186,6 +186,36 @@
       "local_step": "fixtures/synthetic_coupled_header_8.step",
       "sha256": "f15f3e86fdaf129dff0eaa413fe6ae1d61f3a7cb25d988f5adbe09c94ad1bffa",
       "source_note": "Independent perforated housing with two explicitly authored styled mapped pin rows."
+    },
+    "multistation_taper": {
+      "filename": "synthetic_multistation_taper.step",
+      "local_step": "fixtures/synthetic_multistation_taper.step",
+      "sha256": "d1b89d9a5f1eff969976f6c08a8dfc5ccdf5a3fe60fec1db723c07d3c22f19ee",
+      "source_note": "Independent planar four-station loft with changing rectangular sections."
+    },
+    "tapered_spline_reliefs": {
+      "filename": "synthetic_tapered_spline_reliefs.step",
+      "local_step": "fixtures/synthetic_tapered_spline_reliefs.step",
+      "sha256": "731548a44558a6adb450ac36883cfa616830be8d0d235321b07cfe3c85eb36e6",
+      "source_note": "Independent four-station tapered host with one exact cubic recess and one cubic boss."
+    },
+    "hollow_tapered_reliefs": {
+      "filename": "synthetic_hollow_tapered_reliefs.step",
+      "local_step": "fixtures/synthetic_hollow_tapered_reliefs.step",
+      "sha256": "856208978abb5573966df247167e417bbfa6ce6e39700f0ec30734213b682305",
+      "source_note": "Independent four-station tapered host with tapered bore and signed cubic reliefs."
+    },
+    "limiting_hollow_loft": {
+      "filename": "synthetic_limiting_hollow_loft.step",
+      "local_step": "fixtures/synthetic_limiting_hollow_loft.step",
+      "sha256": "8af5238182b1f0440bd3327a0a37deb681ba89222b55c28b6a8d424e12aaf29e",
+      "source_note": "Independent planar loft with a collapsed corner and invariant circular through-bore."
+    },
+    "batched_tapered_reliefs": {
+      "filename": "synthetic_batched_tapered_reliefs.step",
+      "local_step": "fixtures/synthetic_batched_tapered_reliefs.step",
+      "sha256": "7085d32f2946cbeb4193054996b1e0957f2c0c89865e94bea748985ac07f1338",
+      "source_note": "Independent four-station tapered host with thirteen exact cubic recesses in nine depth families."
     }
   },
   "cases": [
