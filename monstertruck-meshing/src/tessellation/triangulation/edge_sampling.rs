@@ -427,18 +427,18 @@ pub(super) fn project_live_boundaries<C: PolylineableCurve, S: PreMeshableSurfac
                     .absolute_boundaries()
                     .iter()
                     .map(|wire| {
-                        let mut samples = BoundarySamples::default();
+                        let mut wire_points = BoundarySamples::default();
                         for edge in wire {
                             if let Some(sample) = sampled.get(&edge.id()) {
                                 sample.with_geometry(|curve| {
-                                    samples.push(&OrientedSamples::borrowed(
+                                    wire_points.push(&OrientedSamples::borrowed(
                                         curve,
                                         edge.orientation(),
                                     ));
                                 });
                             }
                         }
-                        PolyBoundaryPiece::try_new(surface, samples, sp, tolerance)
+                        PolyBoundaryPiece::try_new(surface, wire_points, sp, tolerance)
                     })
                     .collect::<Option<Vec<_>>>();
                 ProjectedBoundary::new(pieces, surface)
