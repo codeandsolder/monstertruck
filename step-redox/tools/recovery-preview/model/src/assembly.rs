@@ -199,7 +199,7 @@ impl AssemblyIndex {
             return None;
         }
         let root = product.key.as_str();
-        let mut matrix = Some(Matrix4::identity());
+        let mut matrix = Some(Matrix4::<f64>::identity());
         let mut names = vec![first_name(&[
             &product.name,
             &product.identifier,
