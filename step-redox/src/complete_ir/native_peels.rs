@@ -490,8 +490,7 @@ mod tests {
 
     #[test]
     fn drafted_round_host_peels_nonconvex_planar_recesses() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
+        let bytes = crate::test_fixtures::DRAFTED_ROUND_RELIEFS;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -505,9 +504,10 @@ mod tests {
                 stop,
             },
         ) = peel_single_source(&kernel, &document)?;
-        assert_eq!(layers.len(), 2);
+        assert_eq!(layers.len(), 1);
         assert!(stop.is_none(), "{stop:?}");
         kernel.normalize_edited_source(&mut edited)?;
+        assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 41);
         // Independently prove the materialized tool witnesses against
         // evaluated CAD, without treating the unsupported source solid as
         // a successful recovery.
@@ -541,18 +541,14 @@ mod tests {
             proven.len(),
             families.len()
         );
+        assert_eq!(proven.len(), 5, "all authored L-pocket tools must prove");
+        assert_eq!(families.len(), 5, "five independent pocket depths");
+        assert_eq!(faces, 6, "all original planar carrier faces survive");
         assert!(
-            proven.len() >= 2,
-            "expected strictly proven materialized tools"
-        );
-        assert!(
-            families.len() >= 5,
-            "families={}, faces={faces}",
-            families.len()
-        );
-        assert!(
-            faces < 136,
-            "the previously unrecognized planar tools must be removed"
+            kernel
+                .edited_source_reduced_brep(&edited)?
+                .validate_closed_topology()
+                .is_some()
         );
         // The remaining topology must still be exportable, even though
         // full-source reconstruction is not established.

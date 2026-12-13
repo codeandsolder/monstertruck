@@ -372,6 +372,12 @@
       "local_step": "fixtures/synthetic_offset_strap_tip.step",
       "sha256": "a61e28208643cdc7e91752895a2d2a1d92a70dd209c137bb56663c53c3f64d90",
       "source_note": "Independently authored constant thickness S-bend with unequal radii, 3:4 oblique web and transverse beveled end. Four material-core cap pairs and simpler two-extrusion union."
+    },
+    "drafted_round_reliefs": {
+      "filename": "synthetic_drafted_round_reliefs.step",
+      "local_step": "fixtures/synthetic_drafted_round_reliefs.step",
+      "sha256": "7b15849cde09ee202bb81104fbd3a1af8610d18965b7b9e961720cd6fdf3e0bb",
+      "source_note": "Independent drafted rectangular host, eight rolling-ball rails, four spherical junctions, five nonconvex L-pocket tools, deliberately unsafe spherical charts. Direct topology and tool proof specimen; whole-source recovery not asserted."
     }
   },
   "cases": [

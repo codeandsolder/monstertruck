@@ -1409,6 +1409,66 @@ proc offset_strap_tip {} {
     encode_3d_carriers synthetic_offset_strap_tip.step
 }
 
+# A drafted four-sided host. The side rails are not perpendicular to
+# the lower cap, so their inverse endpoints require actual three-plane
+# intersections rather than an axial midpoint of the tangent contacts.
+# The eight rolling-ball rails meet four spherical top junctions.
+proc drafted_round_reliefs {} {
+    planar_station_solid host [rectangular_stations {{10 7 0} {9.5 6.5 4}}]
+    set selected {}
+    foreach edge [explode host E] {
+        bounding $edge -optimal -noTriangulation -save xmin ymin zmin xmax ymax zmax
+        if {[dval zmax]>1e-6} {lappend selected $edge}
+    }
+    if {[llength $selected]!=8} {error "expected four upper rails and four drafted side rails"}
+    compound {*}$selected rails
+    fillet body host .35 rails
+    # Five independently modeled nonconvex planar tools, with distinct
+    # depths and alternating locations on the surviving upper cap.
+    for {set i 0} {$i<5} {incr i} {
+        set depth [expr {.12+.04*$i}]
+        polyline profile 0 0 0 2 0 0 2 .55 0 .7 .55 0 .7 1.7 0 0 1.7 0 0 0 0
+        mkplane f profile
+        prism tool f 0 0 $depth
+        ttranslate tool [expr {-8+3.1*$i}] [expr {-2+($i%2)*3}] [expr {4-$depth}]
+        bcut body body tool
+    }
+    unifysamedom body body
+    set name synthetic_drafted_round_reliefs
+    export_fixture $name body
+    set path $name.step
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+
+    # All four convex spherical junctions have one triangular outer
+    # wire. Give them a deliberately unsafe azimuth reference (downward
+    # while the material triangle is on the upper side of its sphere).
+    # No 3-D trim edge, sphere center or radius is changed.
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set axis [push_authored_record records next "DIRECTION('',(1.,0.,0.))"]
+    set reference [push_authored_record records next "DIRECTION('',(0.,0.,-1.))"]
+    set count 0
+    dict for {id record} $records {
+        if {![string match "ADVANCED_FACE(*" $record]} {continue}
+        set refs [record_refs $record]
+        set surface [lindex $refs end]
+        if {![regexp {^SPHERICAL_SURFACE\('',#([0-9]+),([^,]+)\)$} [dict get $records $surface] -> placement radius]} {continue}
+        if {[llength $refs]!=2} {error "expected one spherical triangular outer wire"}
+        set bound [lindex $refs 0]
+        set bound_record [dict get $records $bound]
+        if {![regsub {^FACE_BOUND\(} $bound_record {FACE_OUTER_BOUND(} bound_record]} {
+            error "unexpected authored spherical bound"
+        }
+        dict set records $bound $bound_record
+        set center [lindex [record_refs [dict get $records $placement]] 0]
+        set chart [push_authored_record records next "AXIS2_PLACEMENT_3D('',#$center,#$axis,#$reference)"]
+        dict set records $surface "SPHERICAL_SURFACE('',#$chart,$radius)"
+        incr count
+    }
+    if {$count!=4} {error "expected four authored spherical junctions"}
+    write_authored_step $path $text $records
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1446,6 +1506,7 @@ if {[catch {
     tapered_relief_array
     polynomial_relief_crossings
     offset_strap_tip
+    drafted_round_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -631,17 +631,54 @@ mod tests {
 mod geodesic_regressions {
     use super::*;
 
-    const DRAFTED_ROUND: &[u8] =
-        include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
+    use crate::test_fixtures::{DRAFTED_ROUND_RELIEFS, authored_solid_id};
+
+    fn authored_spherical_face(
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Result<(u64, u64)> {
+        let faces = strict_closed_shell_faces(authored_solid_id(entities)?, entities, index)
+            .map_err(anyhow::Error::msg)?;
+        faces
+            .into_iter()
+            .find_map(|face| {
+                let surface = brep::face_surface(face, entities, index)?;
+                named_entity_parameters(surface, "SPHERICAL_SURFACE", entities, index)?;
+                Some((face, surface))
+            })
+            .context("missing authored spherical corner")
+    }
+
+    fn reverse_source_sense(
+        entities: &mut [EntityInstance],
+        index: &HashMap<u64, usize>,
+        id: u64,
+        slot: usize,
+    ) -> Result<()> {
+        let record =
+            simple_record_mut(&mut entities[index[&id]]).context("missing orientation record")?;
+        let Parameter::List(params) = &mut record.parameter else {
+            anyhow::bail!("missing orientation parameters");
+        };
+        let Some(Parameter::Enumeration(sense)) = params.get_mut(slot) else {
+            anyhow::bail!("missing orientation flag");
+        };
+        *sense = match sense.as_str() {
+            "T" => "F".to_owned(),
+            "F" => "T".to_owned(),
+            _ => anyhow::bail!("unexpected source orientation"),
+        };
+        Ok(())
+    }
 
     #[test]
     fn authored_spherical_corner_triangles_have_safe_private_hemisphere_charts() -> Result<()> {
-        let source = ParsedStepSource::parse(DRAFTED_ROUND)?.exchange;
+        let source = ParsedStepSource::parse(DRAFTED_ROUND_RELIEFS)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
         let graph = ReferenceGraph::new(entities);
-        let faces =
-            strict_closed_shell_faces(3877, entities, &index).map_err(anyhow::Error::msg)?;
+        let faces = strict_closed_shell_faces(authored_solid_id(entities)?, entities, &index)
+            .map_err(anyhow::Error::msg)?;
         let mut eligible = 0;
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("face surface")?;
@@ -707,51 +744,10 @@ mod geodesic_regressions {
 
     #[test]
     fn great_circle_chart_requires_convex_material_winding() -> Result<()> {
-        let source = ParsedStepSource::parse(DRAFTED_ROUND)?.exchange;
+        let source = ParsedStepSource::parse(DRAFTED_ROUND_RELIEFS)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
-        let SurfaceSupport::Sphere(sphere) = brep::surface_support(
-            2999,
-            entities,
-            &index,
-            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
-            StepModelSpace::AUTHORED,
-        ) else {
-            anyhow::bail!("source sphere missing");
-        };
-        let face = 2316;
-        let circles =
-            circles_for_faces(&[face], entities, &index).context("source geodesic circles")?;
-        let mut changed = entities.clone();
-        let set_false = |entities: &mut [EntityInstance], id, slot| -> Result<()> {
-            let record = simple_record_mut(&mut entities[index[&id]])
-                .context("missing orientation record")?;
-            let Parameter::List(params) = &mut record.parameter else {
-                anyhow::bail!("missing orientation parameters");
-            };
-            params[slot] = Parameter::Enumeration("F".to_owned());
-            Ok(())
-        };
-        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_some());
-        // Same circle geometry and endpoints, but opposite face sense selects
-        // the complement of the hemisphere-safe triangle.
-        set_false(&mut changed, face, 3)?;
-        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_none());
-        // Reversing both the face and bound keeps the convex material side.
-        let bound = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
-            .and_then(|loops| loops.first().map(|wire| wire.bound_id))
-            .context("missing source bound")?;
-        set_false(&mut changed, bound, 2)?;
-        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn great_circle_chart_rejects_long_arcs_and_broken_face_vertex_links() -> Result<()> {
-        let source = ParsedStepSource::parse(DRAFTED_ROUND)?.exchange;
-        let entities = &source.data[0].entities;
-        let index = build_index(entities);
-        let surface = 2999;
+        let (face, surface) = authored_spherical_face(entities, &index)?;
         let SurfaceSupport::Sphere(sphere) = brep::surface_support(
             surface,
             entities,
@@ -762,38 +758,60 @@ mod geodesic_regressions {
             anyhow::bail!("source sphere missing");
         };
         let circles =
-            circles_for_faces(&[2316], entities, &index).context("source geodesic circles")?;
-        assert!(great_circle_triangle_chart(sphere, &[2316], entities, &index, &circles).is_some());
+            circles_for_faces(&[face], entities, &index).context("source geodesic circles")?;
+        let mut changed = entities.clone();
+        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_some());
+        // Same circle geometry and endpoints, but opposite face sense selects
+        // the complement of the hemisphere-safe triangle.
+        reverse_source_sense(&mut changed, &index, face, 3)?;
+        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_none());
+        // Reversing both the face and bound keeps the convex material side.
+        let bound = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
+            .and_then(|loops| loops.first().map(|wire| wire.bound_id))
+            .context("missing source bound")?;
+        reverse_source_sense(&mut changed, &index, bound, 2)?;
+        assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn great_circle_chart_rejects_long_arcs_and_broken_face_vertex_links() -> Result<()> {
+        let source = ParsedStepSource::parse(DRAFTED_ROUND_RELIEFS)?.exchange;
+        let entities = &source.data[0].entities;
+        let index = build_index(entities);
+        let (face, surface) = authored_spherical_face(entities, &index)?;
+        let SurfaceSupport::Sphere(sphere) = brep::surface_support(
+            surface,
+            entities,
+            &index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
+            anyhow::bail!("source sphere missing");
+        };
+        let circles =
+            circles_for_faces(&[face], entities, &index).context("source geodesic circles")?;
+        assert!(great_circle_triangle_chart(sphere, &[face], entities, &index, &circles).is_some());
         // Swapping only EDGE_CURVE.same_sense selects the complementary
         // >180-degree arc without changing endpoints or 3-D circle carrier.
         // Such a long arc cannot be justified by the vertex convex hull.
-        let source_edges = brep::face_loops(2316, entities, &index, StepModelSpace::AUTHORED)
+        let source_edges = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
             .context("source face loops")?;
         let before = source_edges[0].edges[0].parameter_forward;
         let edge_id = source_edges[0].edges[0].edge_id;
         let mut long_arc = entities.clone();
-        let curve =
-            simple_record_mut(&mut long_arc[index[&edge_id]]).context("source EDGE_CURVE")?;
-        let Parameter::List(params) = &mut curve.parameter else {
-            anyhow::bail!("source curve params")
-        };
-        let prior = params[4].clone();
-        params[4] = match prior {
-            Parameter::Enumeration(v) if v == "T" => Parameter::Enumeration("F".to_string()),
-            Parameter::Enumeration(v) if v == "F" => Parameter::Enumeration("T".to_string()),
-            _ => anyhow::bail!("unexpected EDGE_CURVE orientation"),
-        };
-        let altered = brep::face_loops(2316, &long_arc, &index, StepModelSpace::AUTHORED)
+        reverse_source_sense(&mut long_arc, &index, edge_id, 4)?;
+        let altered = brep::face_loops(face, &long_arc, &index, StepModelSpace::AUTHORED)
             .context("altered loops")?;
         assert_ne!(altered[0].edges[0].parameter_forward, before);
         assert!(
-            great_circle_triangle_chart(sphere, &[2316], &long_arc, &index, &circles).is_none()
+            great_circle_triangle_chart(sphere, &[face], &long_arc, &index, &circles).is_none()
         );
         let mut modified = entities.clone();
-        let selected = [2316];
+        let selected = [face];
         // Only a full triangular loop is eligible; adding a second boundary
         // changes the authored trimmed face and must be rejected.
-        let face_index = *index.get(&2316).context("source face")?;
+        let face_index = *index.get(&face).context("source face")?;
         let record = simple_record_mut(&mut modified[face_index]).context("simple face")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("face params")

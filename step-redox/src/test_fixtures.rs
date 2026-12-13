@@ -6,6 +6,9 @@ use step_p21::ast::{Exchange, Parameter};
 pub const BATCHED_SPLINE_RELIEFS: &[u8] =
     include_bytes!("../validation/fixtures/synthetic_batched_spline_reliefs.step");
 
+pub const DRAFTED_ROUND_RELIEFS: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_drafted_round_reliefs.step");
+
 pub const SPHERICAL_RELIEFS: &[u8] =
     include_bytes!("../validation/fixtures/synthetic_split_spherical_reliefs.step");
 
