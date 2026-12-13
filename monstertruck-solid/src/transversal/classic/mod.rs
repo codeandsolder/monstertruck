@@ -1319,7 +1319,7 @@ mod structural_classification_tests {
     }
 
     #[test]
-    fn parallel_region_labels_preserve_order_and_distinct_material() -> ClassicResult<()> {
+    fn parallel_region_labels_preserve_order_and_distinct_material() -> anyhow::Result<()> {
         let solid = unit_cube();
         let tol = 1.0e-5;
         let poly = solid.boundaries()[0].triangulation(BooleanTolerance::new(tol).mesh_seed);
@@ -1331,7 +1331,9 @@ mod structural_classification_tests {
             })
             .collect::<Vec<_>>();
         let mut labels = PreparedLabels::default();
-        let result = prepare_unknown_labels(&winding, &regions, tol, 0, &mut labels)?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        let result =
+            pool.install(|| prepare_unknown_labels(&winding, &regions, tol, 0, &mut labels))?;
         assert_eq!(result.len(), regions.len());
         assert_eq!(labels.len(), regions.len());
         for (index, (region, relation)) in result.into_iter().enumerate() {
