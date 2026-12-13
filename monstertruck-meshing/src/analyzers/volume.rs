@@ -1,6 +1,7 @@
-use super::{EuclideanSpace, Point3, PolygonMesh, PolylineCurve, Vector4};
+use super::{Point3, PolygonMesh, PolylineCurve, Vector4};
 use array_macro::array;
 use itertools::Either;
+use monstertruck_core::polyhedral_volume::{PolyhedralVolume, VolumeIntegral};
 use monstertruck_topology::{GeometryAccess, Shell};
 
 /// Calculate the volume and the center of gravity of mesh.
@@ -128,7 +129,13 @@ pub trait CalcVolume {
 }
 
 impl CalcVolume for PolygonMesh {
-    fn volume(&self) -> f64 { point_triangles(self).fold(0.0, volume_integral) / 6.0 }
+    fn volume(&self) -> f64 {
+        let mut volume = PolyhedralVolume::new(Point3::new(0.0, 0.0, 0.0), VolumeIntegral::XFlux);
+        for triangle in point_triangles(self) {
+            volume.add_triangle(triangle);
+        }
+        volume.volume().unwrap_or(f64::NAN)
+    }
     fn center_of_gravity(&self) -> Vector4 {
         let arr = point_triangles(self).fold([0.0; 4], |sum, [p, q, r]| {
             let det = array![i => {
@@ -153,49 +160,25 @@ fn point_triangles(poly: &PolygonMesh) -> impl Iterator<Item = [Point3; 3]> + '_
         .map(|faces| array![i => poly.positions()[faces[i].pos]; 3])
 }
 
-fn volume_integral(sum: f64, [p, q, r]: [Point3; 3]) -> f64 {
-    f64::mul_add(
-        p.x + q.x + r.x,
-        f64::mul_add(r.y - p.y, -(q.z - p.z), (q.y - p.y) * (r.z - p.z)),
-        sum,
-    )
-}
-
-// Traverse exactly the same fan as an oriented mesh, including reversed
-// n-gons: simply negating the forward fan could change a nonplanar quad's
-// triangulation. Translate each point without building a translated mesh.
+// Preserve the oriented mesh fan, including reversed nonplanar n-gons.
+// Borrow source positions directly instead of materializing oriented meshes.
 fn accumulate_oriented_volume(
     mesh: &PolygonMesh,
-    origin: Point3,
     forward: bool,
-    mut sum: f64,
-) -> Option<f64> {
+    sum: &mut PolyhedralVolume,
+) -> Option<()> {
     for face in mesh.face_iter() {
+        if face.len() < 3 {
+            continue;
+        }
         let corners = if forward {
             Either::Left(face.iter())
         } else {
             Either::Right(face.iter().rev())
         };
-        let mut points = corners.map(|vertex| {
-            mesh.positions()
-                .get(vertex.pos)
-                .map(|point| *point - origin.to_vec())
-        });
-        let Some(first) = points.next() else {
-            continue;
-        };
-        let Some(previous) = points.next() else {
-            continue;
-        };
-        let first = first?;
-        let mut previous = previous?;
-        for next in points {
-            let next = next?;
-            sum = volume_integral(sum, [first, previous, next]);
-            previous = next;
-        }
+        sum.add_polygon(corners.map(|vertex| mesh.positions().get(vertex.pos).copied()))?;
     }
-    Some(sum)
+    Some(())
 }
 
 /// Signed volume integral of a complete tessellated shell in a local coordinate
@@ -206,21 +189,23 @@ fn accumulate_oriented_volume(
 /// only for a closed shell.
 #[must_use = "the signed shell volume or missing-mesh indication must be observed"]
 pub fn signed_shell_volume<C>(shell: &Shell<Point3, C, Option<PolygonMesh>>) -> Option<f64> {
-    let mut origin = None;
-    let mut sum = 0.0;
+    let mut volume = None;
     for face in shell {
-        sum = face.with_geometry(|mesh| {
+        face.with_geometry(|mesh| {
             let mesh = mesh.as_ref()?;
-            if origin.is_none() {
-                origin = mesh.positions().first().copied();
+            if volume.is_none() {
+                volume = mesh
+                    .positions()
+                    .first()
+                    .map(|&origin| PolyhedralVolume::new(origin, VolumeIntegral::XFlux));
             }
-            origin.map_or_else(
-                || mesh.faces().is_empty().then_some(sum),
-                |origin| accumulate_oriented_volume(mesh, origin, face.orientation(), sum),
+            volume.as_mut().map_or_else(
+                || mesh.faces().is_empty().then_some(()),
+                |sum| accumulate_oriented_volume(mesh, face.orientation(), sum),
             )
         })?;
     }
-    origin.map(|_| sum / 6.0)
+    volume?.volume()
 }
 
 impl CalcVolume for monstertruck_topology::Solid<Point3, PolylineCurve<Point3>, PolygonMesh> {

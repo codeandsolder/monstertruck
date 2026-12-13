@@ -46,6 +46,8 @@ pub mod geometry_policy;
 /// Outward-rounded interval arithmetic for numerical certificates.
 pub mod interval;
 pub mod newton;
+/// Signed polyhedral surface integrals.
+pub mod polyhedral_volume;
 /// Scalar trait hierarchy for scalar-generic kernel infrastructure.
 pub mod scalar;
 /// Setting Tolerance
