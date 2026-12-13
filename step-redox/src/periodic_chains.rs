@@ -2371,6 +2371,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gap_census_matches_shared_classes_across_missing_and_extra_faces() {
+        let mut geoms = FxHashMap::default();
+        for (id, center, kind) in [
+            (1, [0., 0., 0.], "cylinder"),
+            (2, [0., 1., 0.], "plane"),
+            (3, [5., 0., 0.], "cone"),
+            (4, [5., 1., 0.], "plane"),
+            (5, [5., 2., 0.], "torus"),
+            (6, [10., 0., 0.], "cylinder"),
+            (7, [10., 1., 0.], "plane"),
+            (8, [5., 0., 0.], "cylinder"),
+        ] {
+            let mut face = test_face(id, center);
+            face.surface_type = kind;
+            geoms.insert(id, face);
+        }
+        let mut census = GapCensus::new(&geoms, geoms.keys().copied(), 0);
+        // Gaps 0 and 2 support the same two-class reference. Neither
+        // unrelated curved face in gap 1 may substitute for its missing cylinder.
+        let before = vec![vec![2, 1], vec![5, 4, 3], vec![7, 6]];
+        assert_eq!(
+            census.membership(&before, None, 0, 5., GEOM_TOL_MM),
+            [vec![1, 2], vec![4], vec![6, 7]]
+        );
+        let changed = vec![vec![2, 1], vec![8, 5, 4, 3], vec![7, 6]];
+        assert_eq!(
+            census.membership(&changed, Some(&before), 0, 5., GEOM_TOL_MM),
+            [vec![1, 2], vec![4, 8], vec![6, 7]]
+        );
+    }
+
     fn overlay_partition(offsets: &[f64]) -> (Partition, FxHashSet<u64>) {
         let pitch = 2.54;
         let centers = (0_i32..6).map(|i| f64::from(i) * pitch).collect::<Vec<_>>();
