@@ -16,11 +16,9 @@ use crate::{
     math2::distance,
     math3::{cross, dot, mul, norm, normalize, sub},
     numeric::NUMERICAL_GEOMETRY_TOL_MM,
-    profile_curves::RecoveredProfileCurve,
+    profile_curves::{RecoveredProfileCurve, signed_area_curves},
     reduced_brep::{ReducedFace, ReducedSolid},
-    solid_extrusions::{
-        recovered_profile_curve, signed_area_curves, unlabelled_planar_outer_bound,
-    },
+    solid_extrusions::{recovered_profile_curve, unlabelled_planar_outer_bound},
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
