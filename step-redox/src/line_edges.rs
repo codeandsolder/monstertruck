@@ -1,6 +1,6 @@
 //! Shared geometric proof of complete straight edge chains.
 use crate::brep::{CurveSupport, OrientedEdgeUse};
-use crate::math3::{cross, distance, dot, norm, normalize, sub};
+use crate::math3::{distance, dot, normalize, point_to_unit_line_distance, sub};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 
 const IDENTITY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
@@ -31,8 +31,9 @@ pub fn line_chain(edges: &[&OrientedEdgeUse], tolerance_mm: f64) -> Option<f64> 
             return None;
         }
         for point in [edge.start_mm, edge.end_mm] {
-            let deviation = norm(cross(sub(point, start), direction))
-                .max(norm(cross(sub(point, line.origin_mm), support_axis)));
+            let deviation = point_to_unit_line_distance(point, start, direction).max(
+                point_to_unit_line_distance(point, line.origin_mm, support_axis),
+            );
             if deviation > tolerance_mm {
                 return None;
             }

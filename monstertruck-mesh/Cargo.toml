@@ -12,6 +12,7 @@ categories = ["graphics"]
 exclude = ["examples/**/*.obj"]
 
 [dependencies]
+monstertruck-planar = { workspace = true }
 array-macro = { workspace = true }
 bytemuck = { workspace = true }
 itertools = { workspace = true }

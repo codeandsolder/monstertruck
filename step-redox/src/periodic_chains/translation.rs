@@ -6,7 +6,9 @@
 use crate::brep::{
     BSplineSupport, CurveSupport, FaceLoop, LinearExtrusionSupport, OrientedEdgeUse, SurfaceSupport,
 };
-use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::math3::{
+    add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
+};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use serde::Serialize;
@@ -201,7 +203,7 @@ fn line_incidence(edge: &OrientedEdgeUse, origin: [f64; 3], direction: [f64; 3])
     Some(
         [edge.start_mm, edge.end_mm]
             .into_iter()
-            .map(|p| norm(cross(sub(p, origin), axis)))
+            .map(|p| point_to_unit_line_distance(p, origin, axis))
             .fold(0., f64::max),
     )
 }

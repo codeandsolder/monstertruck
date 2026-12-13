@@ -187,7 +187,7 @@ impl PolyBoundaryPiece {
     fn clamp_near_range(value: f64, range: (f64, f64)) -> f64 {
         let Some(slack) = native_boundary_slack(
             range,
-            DEFAULT_NUMERICAL_TOLERANCES.mesh_projection_parameter_relative,
+            DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative,
         ) else {
             return value;
         };

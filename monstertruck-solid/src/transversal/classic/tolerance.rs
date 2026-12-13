@@ -41,11 +41,11 @@ impl BooleanTolerance {
             return None;
         }
         let policy = DEFAULT_NUMERICAL_TOLERANCES;
-        let slack = (policy.boolean_iso_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-            lo.abs().max(hi.abs()),
-            policy.boolean_iso_parameter_relative * span,
-        );
-        (slack.is_finite() && slack > 0.0).then_some(slack)
+        monstertruck_core::tolerance::parameter_interval_slack(
+            (lo, hi),
+            policy.native_parameter_relative,
+        )
+        .filter(|&slack| slack > 0.0)
     }
 
     /// Maximum allowed separation between independently corrected points on

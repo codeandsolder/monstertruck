@@ -78,14 +78,12 @@ pub fn reconcile_strip_face_senses(
     repairs.sort_unstable_by_key(|r| r.face_id);
     let mut reconciled = entities.to_vec();
     for repair in &repairs {
-        let EntityInstance::Simple { id, record } =
-            reconciled.get_mut(*index.get(&repair.face_id)?)?
+        let EntityInstance::Simple { record, .. } =
+            crate::step_graph::indexed_entity_mut(repair.face_id, &mut reconciled, index)?
         else {
             return None;
         };
-        if *id != repair.face_id
-            || !matches!(record.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE")
-        {
+        if !matches!(record.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
             return None;
         }
         let Parameter::List(params) = &mut record.parameter else {

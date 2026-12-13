@@ -64,7 +64,7 @@ impl RegionBoundaryIndex<'_> {
         keys.sort_unstable();
         let mut contacts = Vec::new();
         let mut ambiguous_edges = Vec::new();
-        let mut junctions = vec![Junction::default(); self.evidence.positions.len()];
+        let mut junctions = vec![Junction::default(); self.evidence.source.positions.len()];
         for key in keys {
             let uses = self
                 .incidence

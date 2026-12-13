@@ -63,20 +63,12 @@ impl Segment {
     /// The exact same half-open crossing convention as the linear scan.
     /// None means the query lies on the boundary.
     fn winding(self, point: Point2) -> Option<i64> {
-        let coord = |p: Point2| robust::Coord { x: p.x, y: p.y };
-        let determinant = robust::orient2d(coord(self.front), coord(self.back), coord(point));
-        if determinant == 0.0 && point.x >= self.bounds.low[0] && point.x <= self.bounds.high[0] {
-            return None;
-        }
-        Some(
-            if self.front.y <= point.y && point.y < self.back.y && determinant > 0.0 {
-                1
-            } else if self.back.y <= point.y && point.y < self.front.y && determinant < 0.0 {
-                -1
-            } else {
-                0
-            },
-        )
+        let result = monstertruck_planar::domain::edge_winding(
+            [self.front.x, self.front.y],
+            [self.back.x, self.back.y],
+            [point.x, point.y],
+        )?;
+        (!result.on_boundary).then_some(result.crossings)
     }
 
     fn clear(self, point: Point2, slack: Point2) -> bool {

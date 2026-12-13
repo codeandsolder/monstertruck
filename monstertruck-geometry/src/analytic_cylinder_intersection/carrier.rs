@@ -249,10 +249,10 @@ pub fn certified_circular_cylinder(
         coefficient_eps,
     };
     let mut remaining = profile;
-    let knot_slack = (policy.boolean_iso_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-        lo.abs().max(hi.abs()),
-        policy.boolean_cylinder_knot_relative * (hi - lo).abs(),
-    );
+    let knot_slack = monstertruck_core::tolerance::parameter_interval_slack(
+        (lo, hi),
+        policy.boolean_cylinder_knot_relative,
+    )?;
     let mut interior = knots
         .iter()
         .copied()

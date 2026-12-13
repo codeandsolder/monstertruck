@@ -216,15 +216,8 @@ impl v2::ParametricSurface3D for Torus {}
 
 #[inline]
 fn periodic_parameter_distance2((u, v): (f64, f64), hint: (f64, f64)) -> f64 {
-    fn delta(a: f64, b: f64) -> f64 {
-        let mut d = (a - b).rem_euclid(2.0 * PI);
-        if d > PI {
-            d = 2.0f64.mul_add(-PI, d);
-        }
-        d
-    }
-    let du = delta(u, hint.0);
-    let dv = delta(v, hint.1);
+    let du = monstertruck_core::scalar::signed_periodic_delta(hint.0, u, 2.0 * PI);
+    let dv = monstertruck_core::scalar::signed_periodic_delta(hint.1, v, 2.0 * PI);
     du.mul_add(du, dv * dv)
 }
 

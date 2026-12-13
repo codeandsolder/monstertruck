@@ -21,6 +21,7 @@ csv = "1.4"
 rayon = { workspace = true }
 rustc-hash = { workspace = true }
 monstertruck-geometry = { workspace = true }
+monstertruck-planar = { workspace = true }
 monstertruck-modeling = { workspace = true, features = ["fillet"], optional = true }
 monstertruck-io = { workspace = true, features = ["step"] }
 monstertruck-solid = { workspace = true, optional = true }

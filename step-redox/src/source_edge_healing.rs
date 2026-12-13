@@ -77,9 +77,7 @@ pub(crate) fn require_source_repair_scope(
         if !visited.insert(id) {
             continue;
         }
-        if let Some(record) = index
-            .get(&id)
-            .and_then(|&position| entities.get(position))
+        if let Some(record) = crate::step_graph::indexed_entity(id, entities, index)
             .and_then(crate::step_graph::simple_record)
         {
             let outside = match record.name.as_str() {

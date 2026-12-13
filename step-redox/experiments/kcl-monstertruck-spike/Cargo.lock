@@ -2595,6 +2595,7 @@ dependencies = [
  "bytemuck",
  "itertools 0.15.0",
  "monstertruck-core",
+ "monstertruck-planar",
  "monstertruck-traits",
  "num-traits",
  "rayon",
@@ -2663,6 +2664,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-meshing",
+ "monstertruck-planar",
  "monstertruck-topology",
  "monstertruck-traits",
  "num-traits",
@@ -4193,7 +4195,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c#b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
 dependencies = [
  "Inflector",
  "derive_more",
@@ -4208,7 +4210,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c#b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
@@ -4230,6 +4232,7 @@ dependencies = [
  "monstertruck-geometry",
  "monstertruck-io",
  "monstertruck-modeling",
+ "monstertruck-planar",
  "monstertruck-solid",
  "monstertruck-topology",
  "num-traits",

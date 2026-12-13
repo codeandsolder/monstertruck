@@ -12,7 +12,8 @@ use super::{
     KernelTopologyPatch, OrientedEdgeUse, ReducedFace, ReducedSolid, SurfaceSupport,
     TreatmentTopology, add, carrier_run_neighbors, cross, distance, dot, edge_face_users, face,
     global_edge_endpoints, mul, norm, normalize, plan_terminal_splices,
-    segment_contraction::finish, sub, topology_edges, topology_face, unique_face_edges,
+    point_to_unit_line_distance, segment_contraction::finish, sub, topology_edges, topology_face,
+    unique_face_edges,
 };
 use crate::brep::{BSplineSupport, CylinderSupport, PlaneSupport};
 use anyhow::{Context, Result, bail, ensure};
@@ -235,9 +236,9 @@ fn retained_line_intersection(
     let direction =
         normalize(line.direction, DIR_TOL).context("retained line has degenerate direction")?;
     ensure!(
-        [edge.start_mm, edge.end_mm]
-            .iter()
-            .all(|point| { norm(cross(sub(*point, line.origin_mm), direction)) <= GEOM_TOL_MM }),
+        [edge.start_mm, edge.end_mm].iter().all(|point| {
+            point_to_unit_line_distance(*point, line.origin_mm, direction) <= GEOM_TOL_MM
+        }),
         "retained straight edge #{} does not lie on its imported line support",
         edge.edge_id
     );
@@ -252,8 +253,8 @@ fn retained_line_intersection(
         let parameter = dot(cross(displacement, virtual_direction), crossing) / denominator;
         add(line.origin_mm, mul(direction, parameter))
     };
-    let residual = norm(cross(sub(snapped, virtual_endpoint), virtual_direction));
-    let line_residual = norm(cross(sub(snapped, line.origin_mm), direction));
+    let residual = point_to_unit_line_distance(snapped, virtual_endpoint, virtual_direction);
+    let line_residual = point_to_unit_line_distance(snapped, line.origin_mm, direction);
     ensure!(
         residual <= GEOM_TOL_MM && line_residual <= GEOM_TOL_MM,
         "retained straight edge #{} and recovered virtual line do not intersect",

@@ -14,7 +14,18 @@ impl<P, C, S> Face<P, C, S> {
     /// otherwise non-simple boundaries.
     #[inline]
     pub fn new(boundaries: Vec<Wire<P, C>>, surface: S) -> Result<Self> {
-        for wire in &boundaries {
+        Self::validate_boundaries(&boundaries)?;
+        Ok(Self::new_unchecked(boundaries, surface))
+    }
+
+    /// Check the topological regularity required by the face constructor
+    /// without copying boundary wires or allocating a geometry owner.
+    ///
+    /// # Errors
+    /// Returns an error for empty, open, non-simple or intersecting wires.
+    #[inline]
+    pub fn validate_boundaries(boundaries: &[Wire<P, C>]) -> Result<()> {
+        for wire in boundaries {
             if wire.is_empty() {
                 return Err(Error::EmptyWire);
             } else if !wire.is_closed() {
@@ -23,8 +34,8 @@ impl<P, C, S> Face<P, C, S> {
                 return Err(Error::NotSimpleWire);
             }
         }
-        if Wire::disjoint_wires(&boundaries) {
-            Ok(Self::new_unchecked(boundaries, surface))
+        if Wire::disjoint_wires(boundaries) {
+            Ok(())
         } else {
             Err(Error::NotSimpleWire)
         }

@@ -1351,12 +1351,17 @@ mod tests {
         let (evidence, partition, _, sphere) = spherical_fixture()?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let policy = options(10, 128).refinement;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, policy.trim)?;
-        let mut native =
-            index.construct_native_trims(&partition, &trims, &evidence.positions, policy.strict)?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, policy.trim)?;
+        let mut native = index.construct_native_trims(
+            &partition,
+            &trims,
+            &evidence.source.positions,
+            policy.strict,
+        )?;
         let reconciled = ReconciledPartition {
             partition,
-            positions: evidence.positions.clone(),
+            positions: evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,
