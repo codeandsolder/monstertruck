@@ -9,7 +9,7 @@ use monstertruck_geometry::{
     prelude::{NurbsCurve, ParametricCurve, TryIntoHomogeneousBsplineCurve},
 };
 use monstertruck_meshing::prelude::*;
-use monstertruck_modeling::{Solid, Wire, builder};
+use monstertruck_modeling::{Curve, Solid, Wire, builder};
 use monstertruck_solid::{GeometryPolicy, difference};
 
 const HOST_RADIUS: f64 = 2.;
@@ -99,8 +99,15 @@ fn certify_crossings(result: &Solid, cut_center: Point3) -> Result<()> {
         if !on_both(curve.evaluate(lo.midpoint(hi))) {
             continue;
         }
+        // A projected intersection is not itself a rational spline. Its
+        // spatial leader, however, must independently satisfy both
+        // carriers over the entire bounded interval.
+        let leader = match &curve {
+            Curve::Intersection(intersection) => intersection.leader().as_ref(),
+            other => other,
+        };
         let rational = NurbsCurve::new(
-            curve
+            leader
                 .try_into_homogeneous_bspline_curve()
                 .context("crossing edge must expose a bounded spatial leader")?,
         );

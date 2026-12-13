@@ -164,7 +164,17 @@ fn stl_to_polymesh_welds_shared_positions_and_preserves_winding() -> anyhow::Res
     let faces: Vec<StlFace> = mesh.into_iter().collect();
     assert_eq!(faces.len(), TETRAHEDRON.len());
     for (actual, expected) in faces.iter().zip(TETRAHEDRON) {
-        assert_eq!(actual.vertices, expected.vertices);
+        // The polygon mesh welds onto a sub-micrometre grid. Unlike the
+        // raw facet reader, its round trip is not bit-exact for positions.
+        // Compare corresponding vertices in order, preserving winding.
+        for (a, b) in actual
+            .vertices
+            .iter()
+            .flatten()
+            .zip(expected.vertices.iter().flatten())
+        {
+            assert!((a - b).abs() <= 1e-6, "weld displaced vertex: {actual:?}");
+        }
         for (a, b) in actual.normal.into_iter().zip(expected.normal) {
             assert!((a - b).abs() < 2e-6, "face normal changed: {actual:?}");
         }
