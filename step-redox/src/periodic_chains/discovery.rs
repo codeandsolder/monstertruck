@@ -291,7 +291,7 @@ struct GapClass {
 /// by the census. Every trial then sorts only compact indices, not whole
 /// geometry records or independently allocated class maps.
 struct CensusFace {
-    class: GapClass,
+    class: usize,
     span: f64,
     id: u64,
     center: [f64; 3],
@@ -309,26 +309,42 @@ impl GapCensus {
         ids: impl Iterator<Item = u64>,
         axis: usize,
     ) -> Self {
-        let mut faces = ids
+        let mut ordered = ids
             .map(|id| {
                 let face = &geoms[&id];
-                CensusFace {
-                    class: GapClass {
+                (
+                    GapClass {
                         surface: face.surface_type,
                         edges: face.edges.len(),
                     },
-                    span: face.span[axis],
+                    face.span[axis],
                     id,
-                    center: face.center,
-                }
+                    face.center,
+                )
             })
             .collect::<Vec<_>>();
-        faces.sort_unstable_by(|a, b| {
-            a.class
-                .cmp(&b.class)
-                .then_with(|| a.span.total_cmp(&b.span))
-                .then_with(|| a.id.cmp(&b.id))
+        ordered.sort_unstable_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
         });
+        // Intern the ordered class key once. All subsequent vote and
+        // membership comparisons use integer ranks, not surface strings.
+        let mut faces = Vec::with_capacity(ordered.len());
+        let mut previous = None;
+        let mut class = 0usize;
+        for (key, span, id, center) in ordered {
+            if previous.as_ref().is_some_and(|old| *old != key) {
+                class += 1;
+            }
+            previous = Some(key);
+            faces.push(CensusFace {
+                class,
+                span,
+                id,
+                center,
+            });
+        }
         let by_id = faces
             .iter()
             .enumerate()
@@ -421,13 +437,24 @@ impl GapCensus {
                 let mut shift = [0.; 3];
                 shift[axis] = steps * pitch;
                 let mut selected = Vec::new();
+                let mut target_start = 0;
                 for source in
                     reference.chunk_by(|&a, &b| self.faces[a].class == self.faces[b].class)
                 {
-                    let class = &self.faces[source[0]].class;
-                    let start = target.partition_point(|&index| self.faces[index].class < *class);
-                    let end = target.partition_point(|&index| self.faces[index].class <= *class);
-                    let row = &target[start..end];
+                    let class = self.faces[source[0]].class;
+                    // Both sequences are ordered by class rank. Advance
+                    // the target cursor monotonically through class groups.
+                    while target_start < target.len()
+                        && self.faces[target[target_start]].class < class
+                    {
+                        target_start += 1;
+                    }
+                    let mut end = target_start;
+                    while end < target.len() && self.faces[target[end]].class == class {
+                        end += 1;
+                    }
+                    let row = &target[target_start..end];
+                    target_start = end;
                     if row.is_empty() {
                         continue;
                     }
