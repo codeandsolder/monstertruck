@@ -1,15 +1,16 @@
-//! Shared exact-grid seed search for polynomial and rational tensor-product surfaces.
+//! Shared exact-grid seed search for polynomial and rational splines.
 //!
 //! Basis windows are evaluated once per axis, and immutable spatial samples
 //! are cached by complete geometric value, mapping kind and parameter range.
 //! This changes neither the sampled grid nor the subsequent Newton solver.
 use super::{
-    Bounded, BsplineSurface, ControlPoint, MetricSpace, ParametricSurface, SurfaceParameterRange,
-    Zero, algo, presearch_trace, seed_index::SeedSpatialIndex,
+    Bounded, BsplineSurface, ControlPoint, MetricSpace, ParametricCurve, ParametricSurface,
+    SurfaceParameterRange, Zero, algo, presearch_trace, seed_index::SeedSpatialIndex,
 };
 use std::{
     any::Any,
     cell::{Cell, RefCell},
+    thread::LocalKey,
 };
 
 /// Immutable surface samples that can be shared across inverse searches.
@@ -30,8 +31,89 @@ pub(super) const MAX_PRESEARCH_GRIDS_PER_THREAD: usize = 8;
 /// Defer building the index until its cost is likely to be recovered by reuse.
 pub(super) const SPATIAL_INDEX_MIN_QUERIES: usize = 128;
 
+type GridCache = LocalKey<RefCell<Vec<Box<dyn Any>>>>;
+
 thread_local! {
     pub(super) static PRESEARCH_GRIDS: RefCell<Vec<Box<dyn Any>>> = const { RefCell::new(Vec::new()) };
+    // Small 1D grids must not displace the much more expensive 2D grids.
+    static CURVE_GRIDS: RefCell<Vec<Box<dyn Any>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Use identical bounded, typed value-cache lookup and eviction for both
+/// dimensions. The cache owns geometry snapshots; no borrowed geometry
+/// address or mutable generation can make stale samples appear valid.
+fn cached_grid<T: 'static, R>(
+    cache: &'static GridCache,
+    select: impl FnMut(&T) -> Option<R>,
+) -> Option<R> {
+    cache.with(|grids| {
+        grids
+            .borrow()
+            .iter()
+            .rev()
+            .filter_map(|entry| entry.downcast_ref::<T>())
+            .find_map(select)
+    })
+}
+
+fn remember_grid<T: 'static>(cache: &'static GridCache, entry: T) {
+    cache.with(|grids| {
+        let mut grids = grids.borrow_mut();
+        if grids.len() == MAX_PRESEARCH_GRIDS_PER_THREAD {
+            grids.remove(0);
+        }
+        grids.push(Box::new(entry));
+    });
+}
+
+struct CachedCurveGrid<C, P> {
+    curve: C,
+    range: (f64, f64),
+    division: usize,
+    samples: Vec<(f64, P)>,
+}
+
+/// Reuse the exact discrete sample positions for repeated inverse queries.
+/// The parameter grid, scan order, metric and first-minimum policy remain
+/// those of the generic uniform curve sampler.
+pub(super) fn curve_presearch<C>(
+    curve: &C,
+    point: C::Point,
+    range: (f64, f64),
+    division: usize,
+) -> f64
+where
+    C: ParametricCurve + PartialEq + 'static,
+    C::Point: MetricSpace<Metric = f64> + Copy + 'static,
+{
+    let nearest = |samples: &[(f64, C::Point)]| {
+        algo::minimum_finite_sample(samples.iter().copied(), |sample| sample.1.distance2(point))
+            .map_or(range.0, |sample| sample.0)
+    };
+    if let Some(result) = cached_grid::<CachedCurveGrid<C, C::Point>, _>(&CURVE_GRIDS, |entry| {
+        (entry.division == division && identical_range(entry.range, range) && entry.curve == *curve)
+            .then(|| nearest(&entry.samples))
+    }) {
+        return result;
+    }
+    let samples = algo::axis_samples(range, division)
+        .map(|parameter| (parameter, curve.evaluate(parameter)))
+        .collect::<Vec<_>>();
+    let result = nearest(&samples);
+    remember_grid(
+        &CURVE_GRIDS,
+        CachedCurveGrid {
+            curve: curve.clone(),
+            range,
+            division,
+            samples,
+        },
+    );
+    result
+}
+
+const fn identical_range(lhs: (f64, f64), rhs: (f64, f64)) -> bool {
+    lhs.0.to_bits() == rhs.0.to_bits() && lhs.1.to_bits() == rhs.1.to_bits()
 }
 #[cfg(test)]
 thread_local! {
@@ -42,10 +124,7 @@ const fn identical_parameter_ranges(
     lhs: SurfaceParameterRange,
     rhs: SurfaceParameterRange,
 ) -> bool {
-    lhs.0.0.to_bits() == rhs.0.0.to_bits()
-        && lhs.0.1.to_bits() == rhs.0.1.to_bits()
-        && lhs.1.0.to_bits() == rhs.1.0.to_bits()
-        && lhs.1.1.to_bits() == rhs.1.1.to_bits()
+    identical_range(lhs.0, rhs.0) && identical_range(lhs.1, rhs.1)
 }
 
 /// Return the same discrete seed as the uniform generic scan. The const
@@ -89,9 +168,8 @@ where
                 (first, second)
             })
     };
-    if let Some((result, indexed, built)) = PRESEARCH_GRIDS.with(|grids| {
-        grids.borrow().iter().rev().find_map(|entry| {
-            let entry = entry.downcast_ref::<CachedPresearchGrid<C, S::Point, RATIONAL>>()?;
+    if let Some((result, indexed, built)) =
+        cached_grid::<CachedPresearchGrid<C, S::Point, RATIONAL>, _>(&PRESEARCH_GRIDS, |entry| {
             (entry.division == division
                 && identical_parameter_ranges(entry.range, (profile_range, cross_range))
                 && entry.surface == *bsp)
@@ -115,7 +193,7 @@ where
                     (result, indexed, built)
                 })
         })
-    }) {
+    {
         presearch_trace::seed(true, indexed, built, started);
         return result;
     }
@@ -140,20 +218,17 @@ where
     let result = nearest(&samples);
     #[cfg(test)]
     PRESEARCH_BUILDS.with(|count| count.set(count.get() + 1));
-    PRESEARCH_GRIDS.with(|grids| {
-        let mut grids = grids.borrow_mut();
-        if grids.len() == MAX_PRESEARCH_GRIDS_PER_THREAD {
-            grids.remove(0);
-        }
-        grids.push(Box::new(CachedPresearchGrid::<C, S::Point, RATIONAL> {
+    remember_grid(
+        &PRESEARCH_GRIDS,
+        CachedPresearchGrid::<C, S::Point, RATIONAL> {
             surface: bsp.clone(),
             range: (profile_range, cross_range),
             division,
             samples,
             seen: Cell::new(1),
             index: RefCell::new(None),
-        }));
-    });
+        },
+    );
     presearch_trace::seed(false, false, false, started);
     result
 }

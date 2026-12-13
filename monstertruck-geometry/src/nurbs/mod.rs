@@ -262,12 +262,12 @@ pub mod offset;
 #[inline]
 fn resolve_curve_search_hint<C, H>(curve: &C, point: C::Point, hint: H) -> f64
 where
-    C: BoundedCurve,
-    C::Point: MetricSpace<Metric = f64> + Copy,
+    C: BoundedCurve + PartialEq + 'static,
+    C::Point: MetricSpace<Metric = f64> + Copy + 'static,
     H: Into<monstertruck_traits::SearchParameterHint1D>, {
     hint.into().resolve(
         || curve.range_tuple(),
-        |range| algo::curve::presearch(curve, point, range, PRESEARCH_DIVISION),
+        |range| presearch_grid::curve_presearch(curve, point, range, PRESEARCH_DIVISION),
     )
 }
 
@@ -283,8 +283,8 @@ fn search_curve_with_hint<C, H>(
     solver: fn(&C, C::Point, f64, usize) -> Option<f64>,
 ) -> Option<f64>
 where
-    C: BoundedCurve,
-    C::Point: MetricSpace<Metric = f64> + Copy,
+    C: BoundedCurve + PartialEq + 'static,
+    C::Point: MetricSpace<Metric = f64> + Copy + 'static,
     H: Into<monstertruck_traits::SearchParameterHint1D>,
 {
     let seed = resolve_curve_search_hint(curve, point, hint);

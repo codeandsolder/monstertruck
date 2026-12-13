@@ -456,7 +456,8 @@ where V::Point: MetricSpace<Metric = f64> + HashGen<f64>
 impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>>
     SearchNearestParameter<CurveParameter> for NurbsCurve<V>
 where
-    V::Point: MetricSpace<Metric = f64>,
+    V: 'static,
+    V::Point: MetricSpace<Metric = f64> + 'static,
     <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
 {
     type Point = V::Point;
@@ -518,7 +519,8 @@ where
 impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> SearchParameter<CurveParameter>
     for NurbsCurve<V>
 where
-    V::Point: MetricSpace<Metric = f64>,
+    V: 'static,
+    V::Point: MetricSpace<Metric = f64> + 'static,
     <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
 {
     type Point = V::Point;

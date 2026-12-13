@@ -8,6 +8,8 @@ use monstertruck_traits::{
 
 fn verify_search_hints<C>(curve: &C)
 where C: BoundedCurve<Point = Point2>
+        + PartialEq
+        + 'static
         + SearchParameter<CurveParameter, Point = Point2>
         + SearchNearestParameter<CurveParameter, Point = Point2> {
     let parameter = 0.35;
@@ -83,4 +85,53 @@ fn nurbs_curve_search_hints_are_shared_across_exact_and_nearest_searches() {
         vec![Vector3::new(0.0, 0.0, 1.0), Vector3::new(2.0, 0.0, 2.0)],
     ));
     verify_search_hints(&curve);
+}
+
+#[test]
+fn cached_curve_seed_preserves_discrete_minimum_after_geometry_and_range_changes() {
+    let mut curve = BsplineCurve::new_unchecked(
+        KnotVector::bezier_knot(3),
+        vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 2.0),
+            Point2::new(2.0, -1.0),
+            Point2::new(3.0, 0.0),
+        ],
+    );
+    let verify = |curve: &BsplineCurve<Point2>| {
+        for range in [(0.0, 1.0), (0.2, 0.6), (0.6, 0.2)] {
+            for point in [
+                Point2::new(0.7, 0.2),
+                Point2::new(2.1, 0.5),
+                Point2::new(f64::NAN, 0.0),
+            ] {
+                let actual =
+                    super::presearch_grid::curve_presearch(curve, point, range, PRESEARCH_DIVISION);
+                let expected = algo::curve::presearch(curve, point, range, PRESEARCH_DIVISION);
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+    };
+    verify(&curve);
+    *curve.control_point_mut(1) = Point2::new(0.0, -4.0);
+    verify(&curve);
+    let rational = NurbsCurve::new(BsplineCurve::new_unchecked(
+        KnotVector::bezier_knot(2),
+        vec![
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 2.0, 0.3),
+            Vector3::new(2.0, 0.0, 1.0),
+        ],
+    ));
+    for point in [
+        Point2::new(0.7, 0.2),
+        Point2::new(2.1, 0.5),
+        Point2::new(f64::NAN, 0.0),
+    ] {
+        let range = (0.0, 1.0);
+        let actual =
+            super::presearch_grid::curve_presearch(&rational, point, range, PRESEARCH_DIVISION);
+        let expected = algo::curve::presearch(&rational, point, range, PRESEARCH_DIVISION);
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
 }
