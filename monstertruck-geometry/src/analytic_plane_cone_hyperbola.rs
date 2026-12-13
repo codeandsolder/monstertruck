@@ -476,7 +476,8 @@ mod tests {
         let points = [-0.5, -0.25, 0.0, 0.25, 0.5]
             .into_iter()
             .map(|t| {
-                hyperbola.evaluate(t).unwrap() + Vector3::new(0.0, 0.003 * (1.0 - 4.0 * t * t), 0.0)
+                hyperbola.evaluate(t).unwrap()
+                    + Vector3::new(0.0, 0.003 * (4.0 * t).mul_add(-t, 1.0), 0.0)
             })
             .collect::<Vec<_>>();
         let source = NurbsCurve::<Vector4>::from(BsplineCurve::new_unchecked(

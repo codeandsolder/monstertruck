@@ -620,7 +620,7 @@ mod tests {
             25.4,
         )
         .unwrap();
-        assert!((0.0254..0.025400001).contains(&error), "{error}");
+        assert!((0.0254..0.025_400_001).contains(&error), "{error}");
         let bad_weights = [3., 0., 3.];
         assert!(
             bound_cartesian_spline_roundtrip(

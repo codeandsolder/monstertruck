@@ -338,8 +338,8 @@ mod tests {
         let model = bilinear_patch();
         let uv = [
             Point2::new(0.3, 0.3),
-            Point2::new(0.3000001, 0.3),
-            Point2::new(0.3, 0.3000001),
+            Point2::new(0.300_000_1, 0.3),
+            Point2::new(0.3, 0.300_000_1),
         ];
         let points = uv.map(|p| Point3::new(p.x, p.y, p.x * p.y));
         let certificate = model

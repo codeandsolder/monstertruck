@@ -624,7 +624,7 @@ mod tests {
         ))
     }
     fn on_branch(y: f64) -> Point3 {
-        let x = (4.0 - y * y).sqrt();
+        let x = y.mul_add(-y, 4.0).sqrt();
         Point3::new(x, y, x * 0.5)
     }
     fn options() -> ExtrusionCylinderOptions {
@@ -656,7 +656,7 @@ mod tests {
                 let p = leader.curve.evaluate(f64::from(i) / 1000.0);
                 assert!(p.y >= start.min(end) - 1e-8 && p.y <= start.max(end) + 1e-8);
                 assert!((p - on_branch(p.y)).magnitude() <= leader.maximum_error + 1e-12);
-                assert!((p.z - 0.5 * p.x).abs() <= leader.profile_error + 1e-12);
+                assert!(0.5_f64.mul_add(-p.x, p.z).abs() <= leader.profile_error + 1e-12);
             }
         }
     }

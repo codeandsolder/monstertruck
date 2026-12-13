@@ -95,7 +95,7 @@ struct Carrier {
 }
 
 impl Carrier {
-    fn from_support(support: SurfaceSupport) -> Result<Self> {
+    fn from_support(support: &SurfaceSupport) -> Result<Self> {
         Ok(match support {
             SurfaceSupport::Cylinder(c) => Self {
                 origin: Point3::from(c.axis_origin_mm),
@@ -137,8 +137,10 @@ impl Carrier {
         );
         let scale = span.max(a[0]).max(b[0]).max(delta.magnitude()).max(1.0);
         ensure!(
-            self.axis.cross(motion.axis()).magnitude() * scale
-                + delta.cross(motion.axis()).magnitude()
+            self.axis
+                .cross(motion.axis())
+                .magnitude()
+                .mul_add(scale, delta.cross(motion.axis()).magnitude())
                 <= tolerance,
             "source carrier is not coaxial with screw strip within repair budget"
         );
@@ -301,7 +303,7 @@ fn apply(
         space,
     )
     .context("no bounded rational screw chart for original strip")?;
-    let carrier = Carrier::from_support(brep::surface_support(
+    let carrier = Carrier::from_support(&brep::surface_support(
         surfaces[1],
         entities,
         &index,
