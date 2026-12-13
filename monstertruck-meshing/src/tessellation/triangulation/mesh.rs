@@ -39,8 +39,8 @@ fn add_constraint_through_existing_vertices(
     }
     let handles = split_vertices.chain(front, back);
     handles.windows(2).for_each(|window| {
-        if window[0] != window[1] && triangulation.can_add_constraint(window[0], window[1]) {
-            triangulation.add_constraint(window[0], window[1]);
+        if window[0] != window[1] {
+            let _ = triangulation.try_add_constraint(window[0], window[1]);
         }
     });
 }

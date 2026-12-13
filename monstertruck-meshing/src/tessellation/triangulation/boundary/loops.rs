@@ -150,19 +150,69 @@ fn add_direct_cdt_constraint(
     front: FixedVertexHandle,
     back: FixedVertexHandle,
 ) -> bool {
-    if front == back || !triangulation.can_add_constraint(front, back) {
+    // The transactional Spade path gathers conflicts once and refuses an
+    // intersecting constraint without mutating the triangulation. We never
+    // wanted to split an existing transverse constraint in this caller.
+    let constraints = triangulation.try_add_constraint(front, back);
+    if constraints.is_empty() {
         *skipped_constraints += 1;
         false
     } else {
-        let constraints = triangulation.add_constraint_and_split(front, back, |point| point);
-        if constraints.is_empty() {
-            *skipped_constraints += 1;
-            false
-        } else {
-            *added_constraints += constraints.len();
-            true
-        }
+        *added_constraints += constraints.len();
+        true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn transactional_constraints_preserve_existing_edges_and_split_at_collinear_vertices()
+-> anyhow::Result<()> {
+    let mut cdt = Cdt::new();
+    let start = cdt.insert(SPoint2::new(0.0, 0.0))?;
+    let middle = cdt.insert(SPoint2::new(1.0, 0.0))?;
+    let end = cdt.insert(SPoint2::new(3.0, 0.0))?;
+    let below = cdt.insert(SPoint2::new(2.0, -1.0))?;
+    let above = cdt.insert(SPoint2::new(2.0, 1.0))?;
+    let (mut added, mut skipped) = (0, 0);
+    assert!(add_direct_cdt_constraint(
+        &mut cdt,
+        &mut added,
+        &mut skipped,
+        start,
+        end
+    ));
+    assert!(cdt.exists_constraint(start, middle));
+    assert!(cdt.exists_constraint(middle, end));
+    assert_eq!(cdt.num_constraints(), 2);
+    assert_eq!((added, skipped), (2, 0));
+    let vertices = cdt.num_vertices();
+    assert!(!add_direct_cdt_constraint(
+        &mut cdt,
+        &mut added,
+        &mut skipped,
+        below,
+        above
+    ));
+    assert!(!cdt.exists_constraint(below, above));
+    assert_eq!(cdt.num_vertices(), vertices);
+    assert_eq!(cdt.num_constraints(), 2);
+    assert_eq!((added, skipped), (2, 1));
+    assert!(add_direct_cdt_constraint(
+        &mut cdt,
+        &mut added,
+        &mut skipped,
+        end,
+        start
+    ));
+    assert_eq!(cdt.num_constraints(), 2);
+    assert!(!add_direct_cdt_constraint(
+        &mut cdt,
+        &mut added,
+        &mut skipped,
+        start,
+        start
+    ));
+    Ok(())
 }
 
 // A cyclic rotation and period lift can produce two roundoff-distinct
