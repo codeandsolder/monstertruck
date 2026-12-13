@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(audit.strip_faces, 13);
         assert_eq!(audit.fully_certified_strip_faces, 13);
         assert_eq!(audit.cap_witnesses.len(), 26);
-        assert!(audit.unresolved_strip_faces.is_empty());
+        assert_eq!(audit.unresolved_strip_faces.len(), 0);
         assert!(
             audit
                 .cap_witnesses
