@@ -324,6 +324,18 @@
       "local_step": "fixtures/synthetic_mixed_carrier_chamfers.step",
       "sha256": "95803148b2627cd1e639972b8c046a1db8d1f31721e90e32a20b00f0454f644a",
       "source_note": "Independent box with four unequal corner chamfers, mixed original carrier senses, and a circular through bore."
+    },
+    "nested_cubic_box": {
+      "filename": "synthetic_nested_cubic_box.step",
+      "local_step": "fixtures/synthetic_nested_cubic_box.step",
+      "sha256": "bedb36ede767430969a7e4766cbd04d429f4be70978c3c104a648443e11d9963",
+      "source_note": "Independent blind cubic pocket with a square internal material island on a box."
+    },
+    "nested_cubic_union": {
+      "filename": "synthetic_nested_cubic_union.step",
+      "local_step": "fixtures/synthetic_nested_cubic_union.step",
+      "sha256": "5ee41e02cbddde82f0e74aa2833521fc5876ac6d5301e2388f47922696e683d4",
+      "source_note": "Independent closed two-loop cubic cutter and separate blind cubic recess on a stepped union host."
     }
   },
   "cases": [

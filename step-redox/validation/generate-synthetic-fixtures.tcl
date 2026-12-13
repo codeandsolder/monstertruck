@@ -1133,6 +1133,30 @@ proc mixed_carrier_chamfers {} {
     export_fixture synthetic_mixed_carrier_chamfers body
 }
 
+# A closed cubic pocket cutter with an inner square wire leaves a
+# material island. On the second host it coexists with another pocket
+# and a non-prismatic three-slab sectional transition.
+proc nested_cubic_reliefs {} {
+    foreach mode {box union} {
+        box host 12 8 3
+        if {$mode eq "union"} {
+            box upper 2 -2 0 7 12 2
+            bfuse host host upper
+            unifysamedom host host
+        }
+        spline_relief_tool tool 2 2 2.8 .2
+        box island 2.4 2.25 2.8 .35 .35 .2
+        bcut tool tool island
+        bcut body host tool
+        if {$mode eq "union"} {
+            spline_relief_tool tool 7 4 2.8 .2
+            bcut body body tool
+        }
+        unifysamedom body body
+        export_fixture synthetic_nested_cubic_$mode body
+    }
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1165,6 +1189,7 @@ if {[catch {
     large_stepped_reliefs
     contracting_chamfer
     mixed_carrier_chamfers
+    nested_cubic_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

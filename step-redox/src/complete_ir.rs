@@ -4507,24 +4507,26 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    /// Relief-bearing manufacturer parts have hole boundaries that may also be
+    /// Closed relief tools with inner wires have hole boundaries that may also be
     /// recognized as subordinate feature hypotheses. A closed extrusion tool
     /// already accounts for these boundaries; do not strand the parent.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_shallow_relief_cohort_peels_complete_tools() -> Result<()> {
+    fn shallow_relief_cohort_peels_complete_tools() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let fixtures: &[(&[u8], usize, usize)] = &[
-            (crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 71, 6),
+        let fixtures: &[(&[u8], usize, usize, bool)] = &[
+            (crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 71, 6, false),
             (
-                include_bytes!("../validation/fixtures/native_relief_housing_0036d9d5.step"),
-                263,
-                30,
+                include_bytes!("../validation/fixtures/synthetic_nested_cubic_box.step"),
+                16,
+                6,
+                true,
             ),
             (
-                include_bytes!("../validation/fixtures/native_relief_housing_0112d499.step"),
-                264,
-                40,
+                include_bytes!("../validation/fixtures/synthetic_nested_cubic_union.step"),
+                29,
+                14,
+                true,
             ),
             (
                 // The correctly oriented subtractive tools now remove 55
@@ -4532,9 +4534,10 @@ END-ISO-10303-21;
                 include_bytes!("../validation/fixtures/native_relief_housing_0914dda4.step"),
                 385,
                 90,
+                false,
             ),
         ];
-        for &(bytes, original_faces, healed_faces) in fixtures {
+        for &(bytes, original_faces, healed_faces, nested) in fixtures {
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
             )?;
@@ -4570,6 +4573,19 @@ END-ISO-10303-21;
                 &(0..report.families.len()).collect::<Vec<_>>(),
                 0,
             )?;
+            if nested {
+                assert!(
+                    prepared.steps.iter().any(|(_, step)| {
+                        let LocalReductionStep::BoundaryFeature(feature) = step;
+                        feature.polarity == FeaturePolarity::Subtractive
+                            && feature.tool.model.nodes.iter().any(|node| {
+                                matches!(node,
+                            CadNode::Extrude { profile, .. } if profile.loops.len() == 2)
+                            })
+                    }),
+                    "the closed cutter must own the complete inner wire"
+                );
+            }
             let (patch, plan) = plan_source_boundary_feature_peel_from_entities(
                 loaded.source,
                 &section.entities,
@@ -5227,19 +5243,19 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn healed_host_can_use_proven_material_core_union() -> Result<()> {
-        let bytes =
-            include_bytes!("../validation/fixtures/native_relief_healed_host_0036d9d5.step");
+        let bytes = crate::test_fixtures::HOOKED_TUBE;
+        let (solid_id, _, _) = crate::test_fixtures::authored_hooked_tube_faces()?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let host = recognize_single_healed_host(&exchange, &kernel, None, ReplayMode::General)?
             .context("no constructive healed union host")?;
         assert!(is_constructive_source(&host.source), "{:?}", host.source);
-        assert_eq!(source_solid_id(&host.source), 16);
+        assert_eq!(source_solid_id(&host.source), solid_id);
         let evaluated = kernel.evaluate(&host.model, host.root)?;
         assert!(crate::cad_recovery::rebuilt_kernel_boundary_matches_source(
             &kernel,
             &evaluated,
-            16,
+            solid_id,
             &exchange.data[0].entities
         )?);
         Ok(())
