@@ -703,40 +703,74 @@ fn choose_partition(
     let mut overlays = None;
     let mut seed = None;
     let mut gap_memo = None;
+    let mut promotions = Vec::new();
+    let stations = (0..candidate.sites)
+        .map(crate::numeric::exact_usize_to_f64)
+        .collect::<Option<Vec<_>>>()?;
+    let &last_station = stations.last()?;
+    let mut centers = Vec::with_capacity(stations.len());
+    let mut gap_candidates = vec![Vec::new(); stations.len().saturating_sub(1)];
     for start in starts {
-        let centers = (0..candidate.sites)
-            .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
-            .collect::<Option<Vec<_>>>()?;
+        if !has_station(&observations, pitch.mul_add(last_station, start), tolerance) {
+            continue;
+        }
+        centers.clear();
+        centers.extend(stations.iter().map(|&site| pitch.mul_add(site, start)));
         if centers
             .iter()
             .any(|&center| !has_station(&observations, center, tolerance))
         {
             continue;
         }
-        let observation_score = count_station_observations(&observations, &centers, tolerance);
+        let observation_score = i64::try_from(count_station_observations(
+            &observations,
+            &centers,
+            tolerance,
+        ))
+        .ok()?;
         if seed.is_none() {
             seed = Some(PartitionSeed::new(geoms, candidate)?);
         }
         let seed = seed.as_ref()?;
-        let mut partition = classify_faces(geoms, centers, candidate, seed, &mut gap_memo)?;
+        let memo = classify_gaps(
+            geoms,
+            &centers,
+            candidate,
+            seed,
+            &mut gap_candidates,
+            &mut gap_memo,
+        )?;
         let overlay_rows =
             overlays.get_or_insert_with(|| overlay_rows(geoms, candidate, shape_cache));
-        let memo = gap_memo.as_mut()?;
         let runs = memo
             .overlay_runs
             .get_or_init(|| eligible_overlay_runs(overlay_rows, candidate, &memo.fixed));
-        promote_periodic_overlays(runs, candidate, &mut partition);
-        partition.score = partition_score(
+        overlay_promotions(runs, candidate, &centers, &mut promotions);
+        promotions.retain(|(face, _)| memo.fixed.contains(face));
+        let score = phase_score(
             geoms,
-            &partition,
-            axis,
-            i64::try_from(observation_score).ok()?,
-            tolerance,
+            seed,
+            memo,
+            &centers,
+            &promotions,
+            candidate,
+            observation_score,
         );
         if best.as_ref().is_none_or(|old| {
-            partition.score > old.score
-                || partition.score == old.score && partition.centers[0] > old.centers[0]
+            score > old.score || score == old.score && centers[0] > old.centers[0]
         }) {
+            // Only a new winner needs its complete provenance materialized.
+            let mut partition = Partition {
+                centers: centers.clone(),
+                site_of: seed.site_of.clone(),
+                sites: seed.sites.clone(),
+                gap_of: memo.gap_of.clone(),
+                gaps: memo.gaps.clone(),
+                stretch: seed.stretch.clone(),
+                fixed: memo.fixed.clone(),
+                score,
+            };
+            apply_promotions(&mut partition, &promotions);
             best = Some(partition);
         }
     }
@@ -845,19 +879,17 @@ fn eligible_overlay_runs(
     runs
 }
 
-fn promote_periodic_overlays(
+fn overlay_promotions(
     runs: &[Row],
     candidate: &LatticeCandidate,
-    partition: &mut Partition,
+    centers: &[f64],
+    promote: &mut Vec<(u64, usize)>,
 ) {
-    let mut promote = Vec::<(u64, usize)>::new();
+    promote.clear();
     for run in runs {
-        if let Some(site_start) = overlay_site_alignment(
-            run,
-            &partition.centers,
-            candidate.pitch_mm,
-            candidate.tolerance_mm,
-        ) {
+        if let Some(site_start) =
+            overlay_site_alignment(run, centers, candidate.pitch_mm, candidate.tolerance_mm)
+        {
             promote.extend(
                 run.iter()
                     .enumerate()
@@ -868,14 +900,16 @@ fn promote_periodic_overlays(
     promote.sort_unstable();
     promote.dedup();
     if promote.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return;
+        promote.clear();
     }
-    for (face, site) in promote {
-        if !partition.fixed.remove(&face) {
-            continue;
+}
+
+fn apply_promotions(partition: &mut Partition, promote: &[(u64, usize)]) {
+    for &(face, site) in promote {
+        if partition.fixed.remove(&face) {
+            partition.site_of.insert(face, site);
+            partition.sites[site].push(face);
         }
-        partition.site_of.insert(face, site);
-        partition.sites[site].push(face);
     }
     for site in &mut partition.sites {
         site.sort_unstable();
@@ -969,11 +1003,22 @@ fn overlay_site_alignment(
 
 /// The proven family assignment and stretch classification depend on the
 /// candidate pitch, not on the trial phase. Build them once per candidate.
+/// Contiguous, candidate-invariant evidence for the hot gap loop. The
+/// source FaceGeom map is only needed to construct it once, not once per
+/// face and phase. Retain the original remaining-set traversal order.
+struct AxialFace {
+    id: u64,
+    center: f64,
+    lo: f64,
+    hi: f64,
+}
+
 struct PartitionSeed {
     site_of: FxHashMap<u64, usize>,
     sites: Vec<Vec<u64>>,
     stretch: FxHashSet<u64>,
     remaining: FxHashSet<u64>,
+    axial: Vec<AxialFace>,
 }
 
 impl PartitionSeed {
@@ -1013,11 +1058,24 @@ impl PartitionSeed {
         for site in &mut sites {
             site.sort_unstable();
         }
+        let axial = remaining
+            .iter()
+            .map(|&id| {
+                let geom = &geoms[&id];
+                AxialFace {
+                    id,
+                    center: geom.center[axis],
+                    lo: geom.lo[axis],
+                    hi: geom.hi[axis],
+                }
+            })
+            .collect();
         Some(Self {
             site_of,
             sites,
             stretch,
             remaining,
+            axial,
         })
     }
 }
@@ -1050,45 +1108,67 @@ struct GapMemo {
     gaps: Vec<Vec<u64>>,
     gap_of: FxHashMap<u64, usize>,
     fixed: FxHashSet<u64>,
+    fixed_centers: Vec<f64>,
+    gap_mode: i64,
+    gap_symmetry: i64,
     overlay_runs: std::cell::OnceCell<Vec<Row>>,
 }
 
-fn classify_faces(
+fn classify_gaps<'a>(
     geoms: &FxHashMap<u64, FaceGeom>,
-    centers: Vec<f64>,
+    centers: &[f64],
     candidate: &LatticeCandidate,
     seed: &PartitionSeed,
-    gap_memo: &mut Option<GapMemo>,
-) -> Option<Partition> {
+    gap_candidates: &mut [Vec<u64>],
+    gap_memo: &'a mut Option<GapMemo>,
+) -> Option<&'a mut GapMemo> {
     let axis = candidate.axis_index;
     let pitch = candidate.pitch_mm;
     let tolerance = candidate.tolerance_mm;
     let mids = centers
         .windows(2)
         .map(|pair| f64::midpoint(pair[0], pair[1]))
-        .collect::<Vec<_>>();
-    let mut gap_candidates = vec![Vec::<u64>::new(); mids.len()];
-
-    for &face in &seed.remaining {
-        let geom = &geoms[&face];
-        let (gap_index, distance) = nearest_gap(&mids, geom.center[axis])?;
-        if distance > pitch {
-            continue;
+        .collect::<smallvec::SmallVec<[f64; 16]>>();
+    for gap in gap_candidates.iter_mut() {
+        gap.clear();
+    }
+    // A single gap needs no nearest-neighbor search at all. The interval
+    // tests still use exactly the same midpoint and rounding operations.
+    if let [mid] = mids.as_slice() {
+        let mid_hi = *mid + tolerance;
+        let mid_lo = *mid - tolerance;
+        let lo = centers[0] - tolerance;
+        let hi = centers[1] + tolerance;
+        for face in &seed.axial {
+            if (face.center - mid).abs().partial_cmp(&pitch) != Some(std::cmp::Ordering::Greater)
+                && face.lo < mid_hi
+                && face.hi > mid_lo
+                && face.lo >= lo
+                && face.hi <= hi
+            {
+                gap_candidates[0].push(face.id);
+            }
         }
-        if geom.lo[axis] < mids[gap_index] + tolerance
-            && geom.hi[axis] > mids[gap_index] - tolerance
-            && geom.lo[axis] >= centers[gap_index] - tolerance
-            && geom.hi[axis] <= centers[gap_index + 1] + tolerance
-        {
-            gap_candidates[gap_index].push(face);
+    } else {
+        for face in &seed.axial {
+            let (gap_index, distance) = nearest_gap(&mids, face.center)?;
+            if distance > pitch {
+                continue;
+            }
+            if face.lo < mids[gap_index] + tolerance
+                && face.hi > mids[gap_index] - tolerance
+                && face.lo >= centers[gap_index] - tolerance
+                && face.hi <= centers[gap_index + 1] + tolerance
+            {
+                gap_candidates[gap_index].push(face.id);
+            }
         }
     }
-
     if gap_memo
         .as_ref()
-        .is_none_or(|memo| memo.candidates != gap_candidates)
+        .is_none_or(|memo| memo.candidates.as_slice() != &*gap_candidates)
     {
-        let mut gaps = gap_membership(geoms, &gap_candidates, axis, pitch, tolerance);
+        let mut gaps = gap_membership(geoms, gap_candidates, axis, pitch, tolerance);
         let mut gap_of = FxHashMap::<u64, usize>::default();
         let mut fixed = seed.remaining.clone();
         for (index, faces) in gaps.iter_mut().enumerate() {
@@ -1098,68 +1178,76 @@ fn classify_faces(
             }
             faces.sort_unstable();
         }
+        // No sort: the score only needs counts on each side of the midpoint.
+        // Build this evidence only when the actual gap correspondence changes.
+        let fixed_centers = seed
+            .axial
+            .iter()
+            .filter(|face| fixed.contains(&face.id))
+            .map(|face| face.center)
+            .collect();
+        let gap_counts = gaps
+            .iter()
+            .map(Vec::len)
+            .collect::<smallvec::SmallVec<[usize; 16]>>();
         *gap_memo = Some(GapMemo {
-            candidates: gap_candidates,
+            candidates: gap_candidates.to_vec(),
             gaps,
             gap_of,
             fixed,
+            fixed_centers,
+            gap_mode: i64::try_from(mode_frequency(&gap_counts)).unwrap_or(i64::MAX),
+            gap_symmetry: i64::try_from(symmetric_abs_difference(&gap_counts)).unwrap_or(i64::MAX),
             overlay_runs: std::cell::OnceCell::new(),
         });
     }
-    let memo = gap_memo.as_ref()?;
-
-    Some(Partition {
-        centers,
-        site_of: seed.site_of.clone(),
-        sites: seed.sites.clone(),
-        gap_of: memo.gap_of.clone(),
-        gaps: memo.gaps.clone(),
-        stretch: seed.stretch.clone(),
-        fixed: memo.fixed.clone(),
-        score: [0; 8],
-    })
+    gap_memo.as_mut()
 }
 
-fn partition_score(
+fn phase_score(
     geoms: &FxHashMap<u64, FaceGeom>,
-    partition: &Partition,
-    axis: usize,
+    seed: &PartitionSeed,
+    memo: &GapMemo,
+    centers: &[f64],
+    promotions: &[(u64, usize)],
+    candidate: &LatticeCandidate,
     observation_score: i64,
-    tolerance: f64,
 ) -> [i64; 8] {
-    let site_counts = partition.sites.iter().map(Vec::len).collect::<Vec<_>>();
-    let gap_counts = partition.gaps.iter().map(Vec::len).collect::<Vec<_>>();
-
-    let site_mode_n = i64::try_from(mode_frequency(&site_counts)).unwrap_or(i64::MAX);
-    let gap_mode_n = i64::try_from(mode_frequency(&gap_counts)).unwrap_or(i64::MAX);
-    let site_sym = i64::try_from(symmetric_abs_difference(&site_counts)).unwrap_or(i64::MAX);
-    let gap_sym = i64::try_from(symmetric_abs_difference(&gap_counts)).unwrap_or(i64::MAX);
-
-    let midpoint = f64::midpoint(
-        partition.centers[0],
-        partition.centers[partition.centers.len() - 1],
-    );
+    let mut site_counts = seed
+        .sites
+        .iter()
+        .map(Vec::len)
+        .collect::<smallvec::SmallVec<[usize; 16]>>();
+    let midpoint = f64::midpoint(centers[0], centers[centers.len() - 1]);
+    let lower = midpoint - candidate.tolerance_mm;
+    let upper = midpoint + candidate.tolerance_mm;
     let mut negative = 0usize;
     let mut positive = 0usize;
-    let mut middle = 0usize;
-    for face in &partition.fixed {
-        let x = geoms[face].center[axis];
-        if x < midpoint - tolerance {
+    for &center in &memo.fixed_centers {
+        if center < lower {
             negative += 1;
-        } else if x > midpoint + tolerance {
+        } else if center > upper {
             positive += 1;
-        } else {
-            middle += 1;
         }
     }
-
+    for &(face, site) in promotions {
+        site_counts[site] += 1;
+        let center = geoms[&face].center[candidate.axis_index];
+        if center < lower {
+            negative -= 1;
+        } else if center > upper {
+            positive -= 1;
+        }
+    }
+    let fixed = memo.fixed.len() - promotions.len();
+    let middle = fixed - negative - positive;
     [
         -i64::try_from(negative.abs_diff(positive)).unwrap_or(i64::MAX),
-        -site_sym,
-        -gap_sym,
-        gap_mode_n,
-        site_mode_n,
-        -i64::try_from(partition.fixed.len()).unwrap_or(i64::MAX),
+        -i64::try_from(symmetric_abs_difference(&site_counts)).unwrap_or(i64::MAX),
+        -memo.gap_symmetry,
+        memo.gap_mode,
+        i64::try_from(mode_frequency(&site_counts)).unwrap_or(i64::MAX),
+        -i64::try_from(fixed).unwrap_or(i64::MAX),
         -i64::try_from(middle).unwrap_or(i64::MAX),
         observation_score,
     ]
@@ -2235,8 +2323,46 @@ mod tests {
         };
         let rows = overlay_rows(&geoms, &candidate, &mut ShapeAgreementCache::default());
         let runs = eligible_overlay_runs(&rows, &candidate, &partition.fixed);
-        promote_periodic_overlays(&runs, &candidate, &mut partition);
+        let mut promotions = Vec::new();
+        overlay_promotions(&runs, &candidate, &partition.centers, &mut promotions);
+        apply_promotions(&mut partition, &promotions);
         (partition, fixed)
+    }
+
+    #[test]
+    fn phase_search_prefers_balanced_fixed_ends_and_retains_site_membership() -> anyhow::Result<()>
+    {
+        let mut geoms = FxHashMap::default();
+        // Two sites with a transverse overlay and isolated fixed end faces.
+        for (id, center) in [
+            (1, [0., 0., 0.]),
+            (2, [5., 0., 0.]),
+            (3, [0.3, 1., 0.]),
+            (4, [5.3, 1., 0.]),
+            (5, [-5., 3., 0.]),
+            (6, [10., 4., 0.]),
+        ] {
+            geoms.insert(id, test_face(id, center));
+        }
+        let candidate = LatticeCandidate {
+            axis_index: 0,
+            axis: CARTESIAN_AXES[0],
+            pitch_mm: 5.,
+            tolerance_mm: GEOM_TOL_MM,
+            residual_mm: 0.,
+            sites: 2,
+            votes: 1,
+            site_family_rows: vec![vec![(0., 1), (5., 2)]],
+        };
+        let partition = choose_partition(&geoms, &candidate, &mut ShapeAgreementCache::default())
+            .ok_or_else(|| anyhow::anyhow!("two exact repeat stations"))?;
+        assert_eq!(partition.sites, [vec![1, 3], vec![2, 4]]);
+        assert_eq!(partition.fixed, FxHashSet::from_iter([5, 6]));
+        assert!(partition.gaps.iter().all(Vec::is_empty));
+        // Both actual station phases have the same material evidence;
+        // the deterministic existing tie preference is the later phase.
+        assert!((partition.centers[0] - 0.3).abs() <= GEOM_TOL_MM);
+        Ok(())
     }
 
     #[test]
