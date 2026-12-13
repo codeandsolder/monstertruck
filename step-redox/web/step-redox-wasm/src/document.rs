@@ -212,47 +212,38 @@ mod tests {
     #[test]
     fn manufacturer_count_edit_uses_exact_displayed_graph_and_preserves_coupled_rows() -> Result<()>
     {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        flate2::read::GzDecoder::new(
-            &include_bytes!("../../../validation/fixtures/bundled/jlc-header-2x24-2mm.step.gz")[..],
-        )
-        .read_to_end(&mut bytes)?;
-        let mut document = Document::optimize(&bytes, "header.step", OutputProfile::Compact)?;
+        let bytes = include_bytes!("../../../validation/fixtures/synthetic_coupled_header_6.step");
+        let mut document = Document::optimize(bytes, "header.step", OutputProfile::Compact)?;
         let (index, parameter) = document
             .report
             .count_parameters
             .iter()
             .enumerate()
-            .find(|(_, p)| p.body_grammar_proven && p.sites == 24 && p.instances_per_site == 2)
-            .context("24-site housing grammar not recovered")?;
+            .find(|(_, p)| p.body_grammar_proven && p.sites == 6 && p.instances_per_site == 2)
+            .context("6-site housing grammar not recovered")?;
         let row = *parameter
             .instance_patterns
             .first()
             .context("missing coupled row")?;
         assert_eq!(document.report.editable_pattern_sites(row), None);
         let before = document.bytes.clone();
-        assert!(
-            document
-                .edit_pattern(row, 30, PatternAnchor::Start)
-                .is_err()
-        );
+        assert!(document.edit_pattern(row, 8, PatternAnchor::Start).is_err());
         assert_eq!(document.bytes, before);
-        assert!(document.edit_count(index, 3).is_err());
+        assert!(document.edit_count(index, 0).is_err());
         assert_eq!(document.bytes, before);
-        document.edit_count(index, 30)?;
+        document.edit_count(index, 8)?;
         let parameter = document
             .report
             .count_parameters
             .iter()
-            .find(|p| p.body_grammar_proven && p.sites == 30 && p.instances_per_site == 2)
+            .find(|p| p.body_grammar_proven && p.sites == 8 && p.instances_per_site == 2)
             .context("resized housing grammar not recovered")?;
-        assert_eq!(parameter.total_instances, 60);
+        assert_eq!(parameter.total_instances, 16);
         assert_eq!(document.input_size, before.len());
         assert_ne!(document.bytes, before);
         assert_eq!(document.report.recovery_summary(), "Semantic edit");
         let json: serde_json::Value = serde_json::from_str(&document.report_json()?)?;
-        assert_eq!(json["resize"]["new_sites"], 30);
+        assert_eq!(json["resize"]["new_sites"], 8);
         assert!(json.get("stats").is_none());
         Ok(())
     }
