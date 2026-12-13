@@ -44,6 +44,9 @@ fn number(value: usize) -> f64 { f64::from(u32::try_from(value).unwrap_or(u32::M
 
 #[expect(
     clippy::cast_possible_truncation,
+    reason = "The value is checked to be a whole nonnegative u32 before conversion"
+)]
+#[expect(
     clippy::cast_sign_loss,
     reason = "The value is checked to be a whole nonnegative u32 before conversion"
 )]

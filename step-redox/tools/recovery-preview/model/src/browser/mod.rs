@@ -43,3 +43,19 @@ pub fn svg(doc: &Document, tag: &str, attributes: &[(&str, &str)]) -> Result<Ele
     }
     Ok(node)
 }
+
+/// Read the fractional DOM scroll offset consistently across web-sys feature configurations.
+pub fn scroll_top(element: &web_sys::Element) -> Result<f64, wasm_bindgen::JsValue> {
+    js_sys::Reflect::get(element.as_ref(), &"scrollTop".into())?
+        .as_f64()
+        .ok_or_else(|| error("Expected numeric scrollTop"))
+}
+
+/// Set only the vertical scroll offset, preserving horizontal scrolling.
+pub fn set_scroll_top(element: &web_sys::Element, value: f64) -> Result<(), wasm_bindgen::JsValue> {
+    if js_sys::Reflect::set(element.as_ref(), &"scrollTop".into(), &value.into())? {
+        Ok(())
+    } else {
+        Err(error("Unable to set scrollTop"))
+    }
+}

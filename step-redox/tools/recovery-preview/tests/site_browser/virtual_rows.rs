@@ -58,7 +58,7 @@ async fn virtual_rows_retain_identity_at_distant_scroll() -> Result<()> {
         host.query_selector_all("button")?.length() < 50,
         "entire dataset mounted"
     );
-    host.set_scroll_top(75_000 * 28);
+    monstertruck_inspection_model::browser::set_scroll_top(host.as_ref(), 75_000.0 * 28.0)?;
     sleep(100).await?;
     let target: HtmlElement = host
         .query_selector("button[data-row-index='75000']")?
@@ -92,7 +92,11 @@ async fn virtual_rows_retain_identity_at_distant_scroll() -> Result<()> {
         2,
         "filtered list did not shrink"
     );
-    assert_eq!(host.scroll_top(), 0, "filtered list retained stale scroll");
+    assert_eq!(
+        monstertruck_inspection_model::browser::scroll_top(host.as_ref())?,
+        0.0,
+        "filtered list retained stale scroll"
+    );
     host.remove();
     css.remove();
     drop(view);

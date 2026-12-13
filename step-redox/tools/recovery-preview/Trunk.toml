@@ -1,5 +1,5 @@
 [build]
-target = "workers.html"
+target = "web/workers.html"
 public_url = "./"
 locked = true
 filehash = false
