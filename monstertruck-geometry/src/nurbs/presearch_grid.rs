@@ -56,14 +56,29 @@ fn cached_grid<T: 'static, R>(
     })
 }
 
-fn remember_grid<T: 'static>(cache: &'static GridCache, entry: T) {
+/// Prepare a new entry outside the thread-local borrow. Recycle the oldest
+/// entry of the same type when full, so a miss need not allocate fresh
+/// geometry/sample storage. Nested evaluations never hold the cache borrow.
+fn remember_grid<T: 'static, R>(
+    cache: &'static GridCache,
+    prepare: impl FnOnce(Option<Box<T>>) -> (Box<T>, R),
+) -> R {
+    let reusable = cache.with(|grids| {
+        let mut grids = grids.borrow_mut();
+        (grids.len() == MAX_PRESEARCH_GRIDS_PER_THREAD)
+            .then(|| grids.remove(0))
+            .and_then(|entry| entry.downcast::<T>().ok())
+    });
+    let (entry, result) = prepare(reusable);
     cache.with(|grids| {
         let mut grids = grids.borrow_mut();
+        // A nested query may have filled the vacated slot.
         if grids.len() == MAX_PRESEARCH_GRIDS_PER_THREAD {
             grids.remove(0);
         }
-        grids.push(Box::new(entry));
+        grids.push(entry);
     });
+    result
 }
 
 /// Compare the complete numerical representation of a spline, including
@@ -71,6 +86,7 @@ fn remember_grid<T: 'static>(cache: &'static GridCache, entry: T) {
 /// control-point types or conflating rational and polynomial mappings.
 pub(super) trait CurveGridGeometry: ParametricCurve {
     fn same_grid_geometry(&self, other: &Self) -> bool;
+    fn refresh_grid_geometry(&mut self, other: &Self);
 }
 
 impl<P: ControlPoint<f64>> CurveGridGeometry for super::BsplineCurve<P> {
@@ -88,12 +104,17 @@ impl<P: ControlPoint<f64>> CurveGridGeometry for super::BsplineCurve<P> {
                 .zip(&other.control_points)
                 .all(|(a, b)| (0..P::DIM).all(|axis| a[axis].to_bits() == b[axis].to_bits()))
     }
+    fn refresh_grid_geometry(&mut self, other: &Self) {
+        self.knot_vec.0.clone_from(&other.knot_vec.0);
+        self.control_points.clone_from(&other.control_points);
+    }
 }
 
 impl<V: super::Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> CurveGridGeometry
     for super::NurbsCurve<V>
 {
     fn same_grid_geometry(&self, other: &Self) -> bool { self.0.same_grid_geometry(&other.0) }
+    fn refresh_grid_geometry(&mut self, other: &Self) { self.0.refresh_grid_geometry(&other.0); }
 }
 
 struct CachedCurveGrid<C, P> {
@@ -128,20 +149,39 @@ where
     }) {
         return result;
     }
-    let samples = algo::axis_samples(range, division)
-        .map(|parameter| (parameter, curve.evaluate(parameter)))
-        .collect::<Vec<_>>();
-    let result = nearest(&samples);
     remember_grid(
         &CURVE_GRIDS,
-        CachedCurveGrid {
-            curve: curve.clone(),
-            range,
-            division,
-            samples,
+        |reusable: Option<Box<CachedCurveGrid<C, C::Point>>>| {
+            let mut entry = reusable.map_or_else(
+                || {
+                    Box::new(CachedCurveGrid {
+                        curve: curve.clone(),
+                        range,
+                        division,
+                        samples: Vec::new(),
+                    })
+                },
+                |mut entry| {
+                    entry.curve.refresh_grid_geometry(curve);
+                    entry.range = range;
+                    entry.division = division;
+                    entry.samples.clear();
+                    entry
+                },
+            );
+            // On a miss, select the seed during sample generation instead of
+            // making a separate traversal. Preserve the shared finite-distance
+            // comparator and original sample order.
+            let result = algo::minimum_finite_sample(
+                algo::axis_samples(range, division)
+                    .map(|parameter| (parameter, curve.evaluate(parameter)))
+                    .inspect(|sample| entry.samples.push(*sample)),
+                |sample| sample.1.distance2(point),
+            )
+            .map_or(range.0, |sample| sample.0);
+            (entry, result)
         },
-    );
-    result
+    )
 }
 
 const fn identical_range(lhs: (f64, f64), rhs: (f64, f64)) -> bool {
@@ -250,17 +290,19 @@ where
     let result = nearest(&samples);
     #[cfg(test)]
     PRESEARCH_BUILDS.with(|count| count.set(count.get() + 1));
-    remember_grid(
-        &PRESEARCH_GRIDS,
-        CachedPresearchGrid::<C, S::Point, RATIONAL> {
-            surface: bsp.clone(),
-            range: (profile_range, cross_range),
-            division,
-            samples,
-            seen: Cell::new(1),
-            index: RefCell::new(None),
-        },
-    );
+    remember_grid(&PRESEARCH_GRIDS, |_| {
+        (
+            Box::new(CachedPresearchGrid::<C, S::Point, RATIONAL> {
+                surface: bsp.clone(),
+                range: (profile_range, cross_range),
+                division,
+                samples,
+                seen: Cell::new(1),
+                index: RefCell::new(None),
+            }),
+            (),
+        )
+    });
     presearch_trace::seed(false, false, false, started);
     result
 }
