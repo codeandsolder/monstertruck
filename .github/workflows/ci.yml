@@ -43,6 +43,7 @@ jobs:
       rustflags: '--cfg=web_sys_unstable_apis --cfg=getrandom_backend="wasm_js" -D warnings'
       command: |
         cargo build --locked --target=wasm32-unknown-unknown --features monstertruck-modeling/font
+        cargo build --locked -p monstertruck-wasm --bin mesh-viewer --features browser-example --target=wasm32-unknown-unknown
         cargo build --locked --manifest-path step-redox/web/step-redox-wasm/Cargo.toml --target=wasm32-unknown-unknown
       changed-commands: |
         [{"name":"rust-browser-regression","paths":["Cargo.toml","Cargo.lock","rust-toolchain.toml","step-redox","monstertruck-wasm","monstertruck-assembly","monstertruck-core","monstertruck-derive","monstertruck-fillet","monstertruck-geometry","monstertruck-healing","monstertruck-io","monstertruck-mesh","monstertruck-meshing","monstertruck-modeling","monstertruck-planar","monstertruck-solid","monstertruck-topology","monstertruck-traits"],"command":"bash step-redox/web/test-browser.sh"}]
