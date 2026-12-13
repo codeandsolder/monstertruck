@@ -5620,6 +5620,54 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn assert_native_sectional_face_roles(
+        name: &str,
+        fragment: &CadFragment,
+        original_faces: &[u64],
+    ) -> Result<()> {
+        match &fragment.source {
+            CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
+            | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. }
+            | CadFragmentSource::SectionalLoftUnion { face_ids, .. } => {
+                assert_eq!(
+                    face_ids.iter().copied().collect::<BTreeSet<_>>(),
+                    original_faces.iter().copied().collect::<BTreeSet<_>>()
+                );
+            }
+            CadFragmentSource::SolidLoft {
+                cap_face_groups,
+                side_face_ids,
+                ..
+            } if name == "tapered" => {
+                // The four authored stations may be one exact loft
+                // instead of a Boolean union of sectional slabs.
+                assert_eq!(
+                    cap_face_groups
+                        .iter()
+                        .flatten()
+                        .chain(side_face_ids)
+                        .copied()
+                        .collect::<BTreeSet<_>>(),
+                    original_faces.iter().copied().collect::<BTreeSet<_>>()
+                );
+                assert!(fragment.model.nodes.iter().any(|node| matches!(
+                    node, CadNode::Loft { sections } if sections.len() == 4
+                )));
+            }
+            CadFragmentSource::NativeConstructive { native_source, .. } => {
+                assert!(matches!(
+                    native_source.as_ref(),
+                    CadFragmentSource::SectionalExtrusionUnion { .. }
+                        | CadFragmentSource::SectionalExtrusionTransitions { .. }
+                        | CadFragmentSource::SectionalLoftUnion { .. }
+                ));
+            }
+            other => bail!("{name}: unexpected native sectional source {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn native_journal_certifies_sectional_hosts_without_intermediate_step() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
@@ -5666,45 +5714,7 @@ END-ISO-10303-21;
             ));
             let original_faces = crate::brep::solid_face_ids(solid.source.id, entities, &index)
                 .context("missing authored solid faces")?;
-            match &direct.fragment.source {
-                CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
-                | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. }
-                | CadFragmentSource::SectionalLoftUnion { face_ids, .. } => {
-                    assert_eq!(
-                        face_ids.iter().copied().collect::<BTreeSet<_>>(),
-                        original_faces.into_iter().collect::<BTreeSet<_>>()
-                    );
-                }
-                CadFragmentSource::SolidLoft {
-                    cap_face_groups,
-                    side_face_ids,
-                    ..
-                } if name == "tapered" => {
-                    // The four authored stations may be one exact loft
-                    // instead of a Boolean union of sectional slabs.
-                    assert_eq!(
-                        cap_face_groups
-                            .iter()
-                            .flatten()
-                            .chain(side_face_ids)
-                            .copied()
-                            .collect::<BTreeSet<_>>(),
-                        original_faces.into_iter().collect::<BTreeSet<_>>()
-                    );
-                    assert!(direct.fragment.model.nodes.iter().any(|node| matches!(
-                        node, CadNode::Loft { sections } if sections.len() == 4
-                    )));
-                }
-                CadFragmentSource::NativeConstructive { native_source, .. } => {
-                    assert!(matches!(
-                        native_source.as_ref(),
-                        CadFragmentSource::SectionalExtrusionUnion { .. }
-                            | CadFragmentSource::SectionalExtrusionTransitions { .. }
-                            | CadFragmentSource::SectionalLoftUnion { .. }
-                    ));
-                }
-                other => bail!("{name}: unexpected native sectional source {other:?}"),
-            }
+            assert_native_sectional_face_roles(name, &direct.fragment, &original_faces)?;
             let recovered = native_peels::Journal::default()
                 .finish(
                     &kernel,
