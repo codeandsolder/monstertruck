@@ -407,7 +407,7 @@ impl KnotVector {
             .partition_point(|&knot| knot <= t)
             .checked_sub(1)
             .unwrap_or_else(|| {
-                self.partition_point(|&knot| knot == self[0])
+                self.partition_point(|&knot| knot <= self[0])
                     .saturating_sub(1)
             });
         if span == last {
@@ -419,7 +419,6 @@ impl KnotVector {
     }
 
     #[inline]
-
     fn basis_seed(degree: usize, span: usize, start: usize) -> BasisValues {
         // A trailing sentinel permits the same recurrence at the final span.
         let mut eval = smallvec::smallvec![0.0; degree + 2];
@@ -428,7 +427,6 @@ impl KnotVector {
     }
 
     #[inline]
-
     fn basis_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize, t: f64) {
         let base = span.saturating_sub(order);
         let delta = self[base + order] - self[base];
@@ -443,7 +441,6 @@ impl KnotVector {
     }
 
     #[inline]
-
     fn basis_derivative_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize) {
         let base = span.saturating_sub(order);
         let delta = self[base + order] - self[base];
@@ -459,7 +456,6 @@ impl KnotVector {
     }
 
     #[inline]
-
     fn finish_basis(&self, degree: usize, start: usize, mut eval: BasisValues) -> BasisWindow {
         let total = self.len() - 1 - degree;
         eval.truncate(usize::min(degree + 1, total - start));
