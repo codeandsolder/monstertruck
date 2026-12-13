@@ -1,23 +1,51 @@
 //! CAD-specific authored representation access.
-
 use step_p21::{
     ast::{EntityInstance, Parameter},
-    graph::{entity_ref_value, simple_record},
+    graph::entity_ref_value,
 };
+use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::representation};
 
-/// Read the item IDs and context of a simple representation record.
+/// Read the item IDs and context of a structurally identified representation,
+/// including inherited attributes and externally mapped representation facets.
 #[must_use = "The returned source value carries the requested information."]
 pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<u64>, u64)> {
-    let record = simple_record(entity)?;
-    let Parameter::List(params) = &record.parameter else {
+    let Parameter::List(items) = CAD_WIRE.attribute(entity, representation::ITEMS)? else {
         return None;
     };
-    if params.len() != 3 {
-        return None;
-    }
-    let Parameter::List(items) = &params[1] else {
-        return None;
-    };
+    let context = entity_ref_value(CAD_WIRE.attribute(entity, representation::CONTEXT_OF_ITEMS)?)?;
     let item_ids: Option<Vec<u64>> = items.iter().map(entity_ref_value).collect();
-    Some((item_ids?, entity_ref_value(&params[2])?))
+    Some((item_ids?, context))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    #[test]
+    fn representations_use_schema_identity_and_inherited_slots() -> Result<()> {
+        for source in [
+            "#1=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#2,#3),#4);",
+            "#1=(ADVANCED_BREP_SHAPE_REPRESENTATION() REPRESENTATION('',(#2,#3),#4) SHAPE_REPRESENTATION());",
+        ] {
+            let entity: EntityInstance = source.parse()?;
+            assert_eq!(
+                representation_items_and_context(&entity),
+                Some((vec![2, 3], 4))
+            );
+        }
+        for source in [
+            "#1=UNKNOWN_REPRESENTATION('',(#2,#3),#4);",
+            "#1=REPRESENTATION('',(#2,#3),#4,$);",
+            "#1=(REPRESENTATION('',(#2,#3),#4) REPRESENTATION('',(#5),#6));",
+            "#1=REPRESENTATION('',(4),#5);",
+        ] {
+            let entity: EntityInstance = source.parse()?;
+            assert!(
+                representation_items_and_context(&entity).is_none(),
+                "{source}"
+            );
+        }
+        Ok(())
+    }
 }

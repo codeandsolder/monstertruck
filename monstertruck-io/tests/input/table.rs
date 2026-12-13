@@ -794,3 +794,26 @@ ENDSEC;",
     assert_eq!(table.entity_report.swallowed_of("ORIENTED_OPEN_SHELL"), 1);
     assert_eq!(table.entity_report.swallowed_of("ORIENTED_CLOSED_SHELL"), 1);
 }
+
+#[test]
+fn malformed_complex_relationships_and_splines_return_errors() -> anyhow::Result<()> {
+    for source in [
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#3) SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION() SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4) SHAPE_REPRESENTATION_RELATIONSHIP(99));",
+        "#1=(BEZIER_CURVE() BOUNDED_CURVE() B_SPLINE_CURVE(2,(#2,#3,#4),.UNSPECIFIED.,.F.,.F.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE() REPRESENTATION_ITEM(''));",
+        "#1=(BEZIER_CURVE() BOUNDED_CURVE() B_SPLINE_CURVE(2,(#2,#3,#4),.UNSPECIFIED.,.F.,.F.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,1.,1.)) REPRESENTATION_ITEM('',99));",
+    ] {
+        let entity: step_p21::ast::EntityInstance = source.parse()?;
+        assert!(Table::default().push_instance(&entity).is_err(), "{source}");
+    }
+    let valid = "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4) SHAPE_REPRESENTATION_RELATIONSHIP());".parse()?;
+    let mut table = Table::default();
+    table.push_instance(&valid)?;
+    assert!(
+        table
+            .shape_representation_relationship_with_transformation
+            .contains_key(&1)
+    );
+    Ok(())
+}

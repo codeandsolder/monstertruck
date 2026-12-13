@@ -3,8 +3,15 @@ use super::{LoadError, StepModelSpace, source::representation_items_and_context}
 use std::collections::{HashMap, HashSet};
 use step_p21::{
     ast::EntityInstance,
-    graph::{EntityRecords, build_index, simple_record},
-    source::{StepRecord, StepSectionView, StepValue},
+    graph::{EntityRecords, build_index},
+    source::{StepEntityView, StepSectionView, StepValue},
+};
+use step_schema_cad::{
+    CAD_WIRE,
+    ap214e3::automotive_design::attributes::{
+        conversion_based_unit, global_uncertainty_assigned_context, global_unit_assigned_context,
+        measure_with_unit, si_unit, uncertainty_measure_with_unit,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -71,18 +78,16 @@ fn unit_scale(
             return None;
         }
         let entity = section.entity(unit_id)?;
-        entity.record_named(kind.unit_record())?;
-        if let Some(record) = entity.record_named("SI_UNIT") {
-            break si_unit_scale(record, kind)?;
+        entity.component(&CAD_WIRE, kind.unit_record())?;
+        if entity.component(&CAD_WIRE, "SI_UNIT").is_some() {
+            break si_unit_scale(entity, kind)?;
         }
-        let params = entity
-            .record_named("CONVERSION_BASED_UNIT")?
-            .value()
-            .list()?;
-        if params.len() != 2 || params.get(0)?.string().is_none() {
-            return None;
-        }
-        let factor_id = params.get(1)?.entity_ref()?;
+        entity
+            .attribute(&CAD_WIRE, conversion_based_unit::NAME)?
+            .string()?;
+        let factor_id = entity
+            .attribute(&CAD_WIRE, conversion_based_unit::CONVERSION_FACTOR)?
+            .entity_ref()?;
         let (factor, next_unit) = conversion_factor(factor_id, section, kind)?;
         factors.push(factor);
         unit_id = next_unit;
@@ -99,16 +104,23 @@ fn conversion_factor(
     kind: MeasureKind,
 ) -> Option<(f64, u64)> {
     let entity = section.entity(factor_id)?;
-    let params = entity
-        .record_named(kind.with_unit_record())
-        .or_else(|| entity.record_named("MEASURE_WITH_UNIT"))?
-        .value()
-        .list()?;
-    if params.len() != 2 {
+    if entity
+        .component(&CAD_WIRE, kind.with_unit_record())
+        .is_none()
+        && entity.record_named("MEASURE_WITH_UNIT").is_none()
+    {
         return None;
     }
-    let factor = measure_value(params.get(0)?, kind)?;
-    (factor.is_finite() && factor > 0.0).then_some((factor, params.get(1)?.entity_ref()?))
+    let factor = measure_value(
+        entity.attribute(&CAD_WIRE, measure_with_unit::VALUE_COMPONENT)?,
+        kind,
+    )?;
+    (factor.is_finite() && factor > 0.0).then_some((
+        factor,
+        entity
+            .attribute(&CAD_WIRE, measure_with_unit::UNIT_COMPONENT)?
+            .entity_ref()?,
+    ))
 }
 
 fn measure_value(parameter: StepValue<'_>, kind: MeasureKind) -> Option<f64> {
@@ -119,14 +131,10 @@ fn measure_value(parameter: StepValue<'_>, kind: MeasureKind) -> Option<f64> {
     parameter.number()
 }
 
-fn si_unit_scale(record: StepRecord<'_>, kind: MeasureKind) -> Option<f64> {
-    let params = record.value().list()?;
-    if params.len() != 2 {
-        return None;
-    }
-    let prefix = params.get(0)?;
+fn si_unit_scale(entity: StepEntityView<'_>, kind: MeasureKind) -> Option<f64> {
+    let prefix = entity.attribute(&CAD_WIRE, si_unit::PREFIX)?;
     let (unit_name, multiplier) = kind.si();
-    if params.get(1)?.enumeration()? != unit_name {
+    if entity.attribute(&CAD_WIRE, si_unit::NAME)?.enumeration()? != unit_name {
         return None;
     }
     let scale = if prefix.is_not_provided() {
@@ -185,27 +193,22 @@ fn representation_unit_scale(
     section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
     kind: MeasureKind,
 ) -> Result<Option<f64>, LoadError> {
-    let params = section
+    let unit_refs = section
         .entity(context_id)
-        .and_then(|entry| entry.record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
-        .and_then(|record| record.value().list())
+        .and_then(|entry| entry.attribute(&CAD_WIRE, global_unit_assigned_context::UNITS))
+        .and_then(StepValue::list)
         .ok_or_else(|| {
             LoadError::Conversion(format!(
-                "representation context #{context_id} has no unit context"
+                "representation context #{context_id} has no valid unit context"
             ))
         })?;
-    let unit_refs = params
-        .get(0)
-        .and_then(StepValue::list)
-        .filter(|_| params.len() == 1)
-        .ok_or("malformed assigned unit entries")?;
     let mut scale = None;
     for unit in unit_refs.iter() {
         let unit_id = unit
             .entity_ref()
             .ok_or("malformed assigned unit reference")?;
         let entity = section.entity(unit_id).ok_or("unresolved assigned unit")?;
-        if entity.record_named(kind.unit_record()).is_none() {
+        if entity.component(&CAD_WIRE, kind.unit_record()).is_none() {
             continue;
         }
         let value = unit_scale(unit_id, section, kind).ok_or_else(|| {
@@ -226,16 +229,9 @@ fn context_uncertainty_mm(
     context_id: u64,
     section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
 ) -> Option<f64> {
-    let params = section
+    section
         .entity(context_id)?
-        .record_named("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")?
-        .value()
-        .list()?;
-    if params.len() != 1 {
-        return None;
-    }
-    params
-        .get(0)?
+        .attribute(&CAD_WIRE, global_uncertainty_assigned_context::UNCERTAINTY)?
         .list()?
         .iter()
         .filter_map(StepValue::entity_ref)
@@ -247,16 +243,20 @@ fn uncertainty_measure_mm(
     id: u64,
     section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
 ) -> Option<f64> {
-    let params = section
-        .entity(id)?
-        .record_named("UNCERTAINTY_MEASURE_WITH_UNIT")?
-        .value()
-        .list()?;
-    if params.len() != 4 || params.get(2)?.string().is_none() {
-        return None;
-    }
-    let value = measure_value(params.get(0)?, MeasureKind::Length)?;
-    let scale = length_unit_scale_mm(params.get(1)?.entity_ref()?, section)?;
+    let entity = section.entity(id)?;
+    entity
+        .attribute(&CAD_WIRE, uncertainty_measure_with_unit::NAME)?
+        .string()?;
+    let value = measure_value(
+        entity.attribute(&CAD_WIRE, measure_with_unit::VALUE_COMPONENT)?,
+        MeasureKind::Length,
+    )?;
+    let scale = length_unit_scale_mm(
+        entity
+            .attribute(&CAD_WIRE, measure_with_unit::UNIT_COMPONENT)?
+            .entity_ref()?,
+        section,
+    )?;
     let result = value * scale;
     (result.is_finite() && result > 0.0).then_some(result)
 }
@@ -292,12 +292,6 @@ impl SourceLengthUnits {
         let mut items = HashMap::<u64, Result<f64, String>>::new();
         let mut angles = HashMap::<u64, Result<Option<f64>, String>>::new();
         for entity in entities.iter() {
-            let Some(record) = simple_record(entity) else {
-                continue;
-            };
-            if record.name != "REPRESENTATION" && !record.name.ends_with("_REPRESENTATION") {
-                continue;
-            }
             let Some((owned, context)) = representation_items_and_context(entity) else {
                 continue;
             };
@@ -538,6 +532,26 @@ mod tests {
         let section = conflict.data.first().context("DATA")?;
         let units = SourceLengthUnits::new(&section.entities, &build_index(&section.entities));
         assert!(units.model_space(10).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn external_measure_facets_and_representation_units_share_inherited_slots() -> Result<()> {
+        let data = "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\
+                    #2=(LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1));\
+                    #3=(CONVERSION_BASED_UNIT('inch',#2) LENGTH_UNIT() NAMED_UNIT(*));\
+                    #4=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#3)) REPRESENTATION_CONTEXT('',''));\
+                    #5=(REPRESENTATION('',(#6),#4) SHAPE_REPRESENTATION());\
+                    #6=MANIFOLD_SOLID_BREP('',#20);";
+        let exchange = parse_units(data)?;
+        let section = exchange.data.first().context("missing DATA section")?;
+        let index = build_index(&section.entities);
+        let view = StepSectionView::new(&section.entities, &index);
+        assert_eq!(length_unit_scale_mm(3, &view), Some(25.4));
+        assert_eq!(
+            SourceLengthUnits::new(&section.entities, &index).scale_mm(6)?,
+            25.4
+        );
         Ok(())
     }
 

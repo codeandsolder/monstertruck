@@ -708,8 +708,16 @@ impl Table {
     fn push_complex_relationship(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         records: &[Record],
     ) -> step_p21::error::Result<bool> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{
+                representation_relationship as rr,
+                representation_relationship_with_transformation as transform,
+            },
+        };
         if !Self::records_named(
             records,
             &[
@@ -720,17 +728,23 @@ impl Table {
         ) {
             return Ok(false);
         }
-        let (Parameter::List(rr_parameter), Parameter::List(transformation)) =
-            (&records[0].parameter, &records[1].parameter)
-        else {
-            return Ok(false);
+        let malformed = || {
+            step_p21::error::Error::DeserializeFailed(
+                "invalid representation relationship component layout".to_owned(),
+            )
         };
+        CAD_WIRE
+            .component(instance, "SHAPE_REPRESENTATION_RELATIONSHIP")
+            .ok_or_else(malformed)?;
+        let attribute = |slot| CAD_WIRE.attribute(instance, slot).ok_or_else(malformed);
         let entity = ShapeRepresentationRelationshipWithTransformationHolder {
-            name: Deserialize::deserialize(&rr_parameter[0])?,
-            description: Deserialize::deserialize(&rr_parameter[1])?,
-            rep_1: Deserialize::deserialize(&rr_parameter[2])?,
-            rep_2: Deserialize::deserialize(&rr_parameter[3])?,
-            transformation_operator: Deserialize::deserialize(&transformation[0])?,
+            name: Deserialize::deserialize(attribute(rr::NAME)?)?,
+            description: Deserialize::deserialize(attribute(rr::DESCRIPTION)?)?,
+            rep_1: Deserialize::deserialize(attribute(rr::REP_1)?)?,
+            rep_2: Deserialize::deserialize(attribute(rr::REP_2)?)?,
+            transformation_operator: Deserialize::deserialize(attribute(
+                transform::TRANSFORMATION_OPERATOR,
+            )?)?,
         };
         self.shape_representation_relationship_with_transformation
             .insert(id, entity);
@@ -740,11 +754,12 @@ impl Table {
     fn push_complex_instance(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         records: &[Record],
     ) -> step_p21::error::Result<()> {
         let handled = match records.len() {
-            7 => self.push_rational_complex(id, records)?,
-            3 => self.push_complex_relationship(id, records)?,
+            7 => self.push_rational_complex(id, instance, records)?,
+            3 => self.push_complex_relationship(id, instance, records)?,
             _ => false,
         };
         if !handled {
@@ -791,7 +806,7 @@ impl Table {
             EntityInstance::Complex {
                 id,
                 subsuper: SubSuperRecord(records),
-            } => self.push_complex_instance(*id, records),
+            } => self.push_complex_instance(*id, instance, records),
         }
     }
 
