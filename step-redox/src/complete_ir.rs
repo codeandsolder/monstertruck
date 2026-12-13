@@ -5675,6 +5675,26 @@ END-ISO-10303-21;
                         original_faces.into_iter().collect::<BTreeSet<_>>()
                     );
                 }
+                CadFragmentSource::SolidLoft {
+                    cap_face_groups,
+                    side_face_ids,
+                    ..
+                } if name == "tapered" => {
+                    // The four authored stations may be one exact loft
+                    // instead of a Boolean union of sectional slabs.
+                    assert_eq!(
+                        cap_face_groups
+                            .iter()
+                            .flatten()
+                            .chain(side_face_ids)
+                            .copied()
+                            .collect::<BTreeSet<_>>(),
+                        original_faces.into_iter().collect::<BTreeSet<_>>()
+                    );
+                    assert!(direct.fragment.model.nodes.iter().any(|node| matches!(
+                        node, CadNode::Loft { sections } if sections.len() == 4
+                    )));
+                }
                 CadFragmentSource::NativeConstructive { native_source, .. } => {
                     assert!(matches!(
                         native_source.as_ref(),
@@ -5704,7 +5724,11 @@ END-ISO-10303-21;
                     CadFragmentSource::SectionalExtrusionUnion { .. }
                         | CadFragmentSource::SectionalExtrusionTransitions { .. }
                         | CadFragmentSource::SectionalLoftUnion { .. }
-                ),
+                ) || (name == "tapered"
+                    && matches!(recovered.source, CadFragmentSource::SolidLoft { .. })
+                    && recovered.model.nodes.iter().any(|node| matches!(
+                        node, CadNode::Loft { sections } if sections.len() == 4
+                    ))),
                 "{name}: {:?}",
                 recovered.source
             );
@@ -6963,10 +6987,18 @@ END-ISO-10303-21;
             recover_auto_proven_extrusion_core_union_fragment(input, 0, solid.source.id, &kernel)?
                 .context("partitioned solid has no independently proven material alternative")?;
         let chosen = selected_unique_source_fragment(&report)?;
+        // A material recognizer can now produce the same minimal
+        // extrusion as native seam removal, without replaying that edit.
+        // Neither certified candidate may beat the automatically chosen IR.
+        let chosen_cost = chosen.model.complexity_score(chosen.root)?;
+        let normalized_cost = normalized
+            .fragment
+            .model
+            .complexity_score(normalized.fragment.root)?;
+        let material_cost = material.model.complexity_score(material.root)?;
         assert!(
-            chosen.model.complexity_score(chosen.root)?
-                < material.model.complexity_score(material.root)?,
-            "certified seam removal must enable a simpler constructive representation"
+            chosen_cost <= normalized_cost && chosen_cost <= material_cost,
+            "chosen {chosen_cost}, normalized {normalized_cost}, material {material_cost}"
         );
         let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
         assert!(proof.matches_evaluated_boundary(&rebuilt)?);
