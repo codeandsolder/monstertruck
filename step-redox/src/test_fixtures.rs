@@ -377,6 +377,233 @@ pub fn perturb_authored_cylinder_edges(
     })
 }
 
+pub const RADIAL_SLOT: &[u8] = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
+
+/// Two deliberately off-carrier cubic arcs on opposite slot planes.
+/// The locations are defined by the independent meridian and slot sketch,
+/// not by exporter numbering or the precision auditor.
+#[derive(Clone, Copy)]
+pub struct AuthoredHyperbolaCase {
+    pub edge_id: u64,
+    pub curve_id: u64,
+    pub plane_face_id: u64,
+    pub cone_face_id: u64,
+    pub plane_coedge: u64,
+    pub cone_coedge: u64,
+    pub retained_curve_id: u64,
+}
+
+pub struct AuthoredRadialDisagreement {
+    pub source: String,
+    pub solid_id: u64,
+    pub cases: [AuthoredHyperbolaCase; 2],
+}
+
+fn authored_hyperbola_cases(
+    entities: &[step_p21::ast::EntityInstance],
+    solid_id: u64,
+    index: &std::collections::HashMap<u64, usize>,
+) -> Result<[AuthoredHyperbolaCase; 2]> {
+    use crate::brep::{self, CurveSupport, SurfaceSupport};
+    use monstertruck_io::step::load::StepModelSpace;
+    let faces = brep::solid_face_ids(solid_id, entities, index).context("authored radial shell")?;
+    let boundary = |face| {
+        brep::face_loops(face, entities, index, StepModelSpace::AUTHORED)
+            .context("authored radial face loops")
+    };
+    let surface = |face| -> Result<SurfaceSupport> {
+        let id = brep::face_surface(face, entities, index).context("authored radial carrier")?;
+        Ok(brep::surface_support(
+            id,
+            entities,
+            index,
+            1e-8,
+            StepModelSpace::AUTHORED,
+        ))
+    };
+    let locate = |side: f64, bottom: f64, top: f64| -> Result<AuthoredHyperbolaCase> {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10;
+        let mut found = None;
+        for &plane_face_id in &faces {
+            let SurfaceSupport::Plane(plane) = surface(plane_face_id)? else {
+                continue;
+            };
+            if !close(plane.normal[1].abs(), 1.) || !close(plane.origin_mm[1], side) {
+                continue;
+            }
+            let loops = boundary(plane_face_id)?;
+            let edges = loops
+                .iter()
+                .flat_map(|wire| &wire.edges)
+                .collect::<Vec<_>>();
+            let selected = edges.iter().filter(|edge| {
+                matches!(&edge.support, CurveSupport::BSpline(spline) if spline.degree==3 && spline.control_points_mm.len()==4)
+                && close(edge.start_mm[2].min(edge.end_mm[2]),bottom)
+                && close(edge.start_mm[2].max(edge.end_mm[2]),top)
+                && edge.start_mm[0]>1.5 && edge.end_mm[0]>1.5
+            }).collect::<Vec<_>>();
+            let [edge] = selected.as_slice() else {
+                anyhow::bail!("expected one authored taper arc");
+            };
+            let retained = edges.iter().find(|other| other.edge_id!=edge.edge_id && matches!(&other.support, CurveSupport::BSpline(spline) if spline.degree==3)).context("retained exact cubic")?;
+            for &cone_face_id in &faces {
+                if !matches!(surface(cone_face_id)?, SurfaceSupport::Cone(_)) {
+                    continue;
+                }
+                let loops = boundary(cone_face_id)?;
+                for incident in loops
+                    .iter()
+                    .flat_map(|wire| &wire.edges)
+                    .filter(|e| e.edge_id == edge.edge_id)
+                {
+                    ensure!(found.is_none(), "multiple authored cone incidences");
+                    found = Some(AuthoredHyperbolaCase {
+                        edge_id: edge.edge_id,
+                        curve_id: edge.curve_id,
+                        plane_face_id,
+                        cone_face_id,
+                        plane_coedge: edge.oriented_edge_id,
+                        cone_coedge: incident.oriented_edge_id,
+                        retained_curve_id: retained.curve_id,
+                    });
+                }
+            }
+        }
+        found.context("authored slot taper edge")
+    };
+    Ok([locate(0.35, 2., 3.)?, locate(-0.35, 5., 6.)?])
+}
+
+/// Move only the two interior poles of an exact degree-elevated conic,
+/// cloning them so other edges and the endpoint vertices cannot change.
+pub fn perturb_radial_cubic(
+    entities: &mut Vec<step_p21::ast::EntityInstance>,
+    curve_id: u64,
+    displacement: [f64; 3],
+) -> Result<()> {
+    use crate::step_entities::{cartesian_point, entity_ref, push_point};
+    use crate::step_graph::{build_index, entity_id, entity_ref_value};
+    let index = build_index(entities);
+    let curve_position = index[&curve_id];
+    let poles = |entity: &step_p21::ast::EntityInstance| -> Result<Vec<Parameter>> {
+        let step_p21::ast::EntityInstance::Complex { subsuper, .. } = entity else {
+            anyhow::bail!("expected authored rational cubic");
+        };
+        let record = subsuper
+            .0
+            .iter()
+            .find(|r| r.name == "B_SPLINE_CURVE")
+            .context("authored cubic record")?;
+        let Parameter::List(params) = &record.parameter else {
+            anyhow::bail!("cubic params");
+        };
+        let Parameter::List(poles) = &params[1] else {
+            anyhow::bail!("cubic poles");
+        };
+        ensure!(poles.len() == 4, "authored four-pole cubic");
+        Ok(poles.clone())
+    };
+    let mut private = poles(&entities[curve_position])?;
+    let mut next = entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .context("missing authored entities")?
+        + 1;
+    for pole in &mut private[1..3] {
+        let id = entity_ref_value(pole).context("authored cubic pole reference")?;
+        let point = cartesian_point(id, entities, &index).context("authored cubic pole")?;
+        *pole = entity_ref(push_point(
+            entities,
+            &mut next,
+            crate::math3::add(point, displacement),
+        ));
+    }
+    let step_p21::ast::EntityInstance::Complex { subsuper, .. } = &mut entities[curve_position]
+    else {
+        anyhow::bail!("authored rational cubic");
+    };
+    let record = subsuper
+        .0
+        .iter_mut()
+        .find(|r| r.name == "B_SPLINE_CURVE")
+        .context("authored cubic record")?;
+    let Parameter::List(params) = &mut record.parameter else {
+        anyhow::bail!("cubic params");
+    };
+    params[1] = Parameter::List(private);
+    Ok(())
+}
+
+pub fn authored_radial_disagreement() -> Result<AuthoredRadialDisagreement> {
+    authored_radial_disagreement_at(1e-5)
+}
+
+pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadialDisagreement> {
+    let exact = std::str::from_utf8(RADIAL_SLOT)?;
+    ensure!(
+        exact.contains("LENGTH_MEASURE(1.E-07)"),
+        "authored STEP precision"
+    );
+    let declared = exact.replace(
+        "LENGTH_MEASURE(1.E-07)",
+        &format!("LENGTH_MEASURE({precision_mm})"),
+    );
+    let mut exchange = ParsedStepSource::parse(declared.as_bytes())?.exchange;
+    let entities = &mut exchange.data[0].entities;
+    let solid_id = authored_solid_id(entities)?;
+    let cases = authored_hyperbola_cases(
+        entities,
+        solid_id,
+        &crate::step_graph::build_index(entities),
+    )?;
+    for (case, side) in cases.into_iter().zip([1., -1.]) {
+        perturb_radial_cubic(entities, case.curve_id, [0.0003, side * 0.0004, 0.])?;
+    }
+    Ok(AuthoredRadialDisagreement {
+        source: crate::write_exchange(&exchange)?,
+        solid_id,
+        cases,
+    })
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+impl AuthoredHyperbolaCase {
+    pub fn request<'a>(
+        self,
+        solid_id: u64,
+        entities: &'a [step_p21::ast::EntityInstance],
+    ) -> crate::source_edge_healing::HyperbolaHealingRequest<'a> {
+        crate::source_edge_healing::HyperbolaHealingRequest {
+            solid_id,
+            source: crate::source_edge_locus::StepEdge {
+                id: self.edge_id,
+                entities,
+            },
+            source_plane_face_id: self.plane_face_id,
+            source_cone_face_id: self.cone_face_id,
+            source_coordinate_scale_mm: 1.,
+            endpoint_tolerance_mm: 1e-8,
+            target_gap_mm: 1e-9,
+        }
+    }
+
+    pub fn repair(
+        self,
+        solid_id: u64,
+    ) -> crate::full_source_hyperbola_healing::FullSourceHyperbolaRepair {
+        crate::full_source_hyperbola_healing::FullSourceHyperbolaRepair {
+            data_section: 0,
+            solid_id,
+            edge_id: self.edge_id,
+            plane_face_id: self.plane_face_id,
+            cone_face_id: self.cone_face_id,
+            endpoint_tolerance_mm: 1e-8,
+            target_gap_mm: 1e-9,
+        }
+    }
+}
+
 /// Plane identity of the authored bent strip and its perpendicular tips.
 pub const RULED_BEND: &[u8] = include_bytes!("../validation/fixtures/synthetic_ruled_bend.step");
 

@@ -118,7 +118,7 @@ one kernel-backed process:
       --output /tmp/step-recovery-survey.json \
       step-redox/validation/fixtures/synthetic_beveled_bar.step \
       step-redox/validation/fixtures/synthetic_rounded_channel.step \
-      step-redox/validation/fixtures/production_radial_slot.step
+      step-redox/validation/fixtures/synthetic_radial_slot.step
 
 Without `--output`, the command writes JSON to stdout. Each input produces a
 record (even if reading/parsing fails) with a SHA-256 for successfully read

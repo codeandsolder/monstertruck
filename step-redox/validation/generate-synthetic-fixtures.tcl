@@ -365,7 +365,7 @@ proc prune_chart_curves {records_var} {
     set aliases {}
     set pending {}
     dict for {id record} $records {
-        if {[string match "SURFACE_CURVE(*" $record]} {
+        if {[string match "SURFACE_CURVE(*" $record] || [string match "SEAM_CURVE(*" $record]} {
             set refs [record_refs $record]
             dict set aliases $id [lindex $refs 0]
             lappend pending {*}$refs
@@ -1732,6 +1732,71 @@ proc oblique_round_relief {} {
     encode_3d_carriers synthetic_oblique_round_relief.step
 }
 
+# Encode a finite hyperbola as an exact rational quadratic, elevated
+# homogeneously to a cubic. Its true endpoints and orientation are retained.
+# This supplies an independent cubic basis for deliberate precision defects.
+proc encode_hyperbolic_cubics {path expected_count} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set count 0
+    dict for {edge record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),\.([TF])\.\)$} $record -> start end curve sense]} {continue}
+        if {![regexp {^HYPERBOLA\('',#([0-9]+),([^,]+),([^,]+)\)$} [dict get $records $curve] -> placement major minor]} {continue}
+        lassign [lmap rec [authored_frame $records $placement] {authored_xyz_record $rec}] center axis u
+        set axis [authored_unit $axis]
+        set u [authored_unit $u]
+        lassign $axis ax ay az
+        lassign $u ux uy uz
+        if {abs([authored_dot $axis $u])>1e-10} {error "nonorthogonal authored hyperbola chart"}
+        set v [authored_unit [list [expr {$ay*$uz-$az*$uy}] [expr {$az*$ux-$ax*$uz}] [expr {$ax*$uy-$ay*$ux}]]]
+        set endpoints [list [authored_vertex_xyz $records $start] [authored_vertex_xyz $records $end]]
+        if {$sense eq "F"} {set endpoints [lreverse $endpoints]}
+        set parameters {}
+        foreach point $endpoints {
+            set delta [lmap p $point c $center {expr {$p-$c}}]
+            set arg [expr {[authored_dot $delta $v]/$minor}]
+            set t [expr {log($arg+sqrt(1+$arg*$arg))}]
+            foreach p $point c $center x $u y $v {
+                if {abs($p-($c+$major*cosh($t)*$x+$minor*sinh($t)*$y))>1e-10} {error "hyperbola endpoint not on authored branch"}
+            }
+            lappend parameters $t
+        }
+        lassign $parameters first last
+        if {$last<=$first} {error "expected increasing authored hyperbola basis trim"}
+        set weight [expr {cosh(($last-$first)/2)}]
+        set mid [expr {($last+$first)/2}]
+        set control [lmap c $center x $u y $v {expr {$c+($major*cosh($mid)*$x+$minor*sinh($mid)*$y)/$weight}}]
+        lassign $endpoints p0 p3
+        set q1 [lmap p $p0 q $control {expr {($p+2*$weight*$q)/(1+2*$weight)}}]
+        set q2 [lmap p $p3 q $control {expr {($p+2*$weight*$q)/(1+2*$weight)}}]
+        set ids {}
+        foreach point [list $p0 $q1 $q2 $p3] {
+            set coords [join [lmap c $point {format %.17E $c}] ,]
+            lappend ids "#[push_authored_record records next "CARTESIAN_POINT('',($coords))"]"
+        }
+        set elevated [format %.17E [expr {(1+2*$weight)/3}]]
+        dict set records $curve "( BOUNDED_CURVE() B_SPLINE_CURVE(3,([join $ids ,]),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,$elevated,$elevated,1.)) REPRESENTATION_ITEM('') )"
+        incr count
+    }
+    if {$count!=$expected_count} {error "unexpected authored hyperbola count"}
+    write_authored_step $path $text $records
+}
+
+# A blind, internally and externally tapered rotational host with a
+# finite half-width slot, cut independently from a meridian sketch.
+# Four conical stations meet each slot plane in true hyperbolic arcs.
+proc radial_slot {} {
+    polyline profile 0 0 0 1.5 0 0 2 0 .5 2 0 2 2.5 0 3 2.5 0 5 2 0 6 1.1 0 6 .8 0 5.7 .8 0 2.2 0 0 1.8 0 0 0
+    mkplane f profile
+    revol host f 0 0 0 0 0 1 360
+    box cutter 0 -.35 1.4 4 .7 5
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_radial_slot body
+    encode_hyperbolic_cubics synthetic_radial_slot.step 8
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1775,6 +1840,7 @@ if {[catch {
     partitioned_rounded_channel
     tapered_channel_lip
     oblique_round_relief
+    radial_slot
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -633,45 +633,82 @@ mod tests {
     }
 
     #[test]
-    fn manufacturer_cubic_has_full_domain_but_is_not_planar() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/production_radial_slot.step");
-        let text = std::str::from_utf8(bytes)?;
-        let source = step_p21::parser::parse(text)?;
-        let [section] = source.data.as_slice() else {
-            bail!("manufacturer fixture must have one DATA section");
-        };
-        let entities = &section.entities;
+    fn radial_slot_boundary_admission_rejects_proved_edge_separation() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let case = authored.cases[0];
+        let exact = monstertruck_io::step::load::ParsedStepSource::parse(
+            crate::test_fixtures::RADIAL_SLOT,
+        )?;
+        let target = &exact.exchange.data[0].entities;
+        let mut defective = exact.exchange.clone();
+        let source = &mut defective.data[0].entities;
+        crate::test_fixtures::perturb_radial_cubic(source, case.curve_id, [0., 0.03, 0.])?;
+        let plane = incident_edge_plane(case.plane_face_id, case.edge_id, source)?;
+        let bounds = bound_complete_step_edges_separation_by_plane(
+            StepEdge {
+                id: case.edge_id,
+                entities: source,
+            },
+            StepEdge {
+                id: case.edge_id,
+                entities: target,
+            },
+            plane,
+            1e-8,
+            1e-10,
+        )?;
+        let tolerance = crate::source_accuracy::source_recovery_tolerance_mm(
+            authored.solid_id,
+            source,
+            &build_index(source),
+        );
+        assert!(bounds.minimum_source_to_target_mm > tolerance, "{bounds:?}");
+        assert!(
+            !crate::boundary_proof::compare_analytic_boundaries(
+                authored.solid_id,
+                source,
+                authored.solid_id,
+                target,
+            )
+            .equivalent
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn authored_cubic_has_full_domain_but_is_not_planar() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let case = authored.cases[0];
+        let mut source = step_p21::parser::parse(&authored.source)?;
+        let entities = &source.data[0].entities;
         let edge = StepEdge {
-            id: 93481,
+            id: case.edge_id,
             entities,
         };
-        let plane = incident_edge_plane(125_603, edge.id, entities)?;
+        let plane = incident_edge_plane(case.plane_face_id, edge.id, entities)?;
         let bounds =
             bound_complete_step_edges_separation_by_plane(edge, edge, plane, 1.0e-8, 1.0e-10)?;
-        assert!(bounds.source.lower > 1.5706e-4, "{bounds:?}");
+        assert!(bounds.source.lower > 2.0e-4, "{bounds:?}");
         assert_eq!(bounds.minimum_source_to_target_mm, 0.0);
-        assert!(incident_edge_plane(125_603, 11, entities).is_err());
+        assert!(incident_edge_plane(case.plane_face_id, 0, entities).is_err());
 
-        // The underlying source curve is still the same, but this broken
-        // topological EDGE_CURVE now claims a different (zero-length) trim.
-        // The full spline excursion cannot be substituted for that edge.
-        let tampered = text.replacen(
-            "#93481=EDGE_CURVE('NONE',#11689,#34532,#60612,.T.);",
-            "#93481=EDGE_CURVE('NONE',#11689,#11689,#60612,.T.);",
-            1,
-        );
-        assert_ne!(tampered, text);
-        let altered = step_p21::parser::parse(&tampered)?;
-        let [section] = altered.data.as_slice() else {
-            bail!("changed fixture must have one DATA section");
+        // Preserve the basis curve but replace its topological trim by a
+        // zero-length edge. Its full excursion is no longer admissible.
+        let entities = &mut source.data[0].entities;
+        let index = build_index(entities);
+        let record = crate::step_graph::simple_record_mut(&mut entities[index[&case.edge_id]])
+            .context("authored edge")?;
+        let step_p21::ast::Parameter::List(params) = &mut record.parameter else {
+            bail!("expected edge parameters");
         };
+        params[2] = params[1].clone();
         assert!(
             complete_bspline_edge(
                 StepEdge {
-                    id: 93481,
-                    entities: &section.entities,
+                    id: case.edge_id,
+                    entities
                 },
-                1.0e-8,
+                1.0e-8
             )
             .is_err()
         );
@@ -1225,47 +1262,74 @@ END-ISO-10303-21;"
     }
 
     #[test]
-    fn real_radial_slot_audit_finds_original_off_plane_source_edge() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
-        let [section] = exchange.data.as_slice() else {
-            bail!("expected one DATA section");
-        };
+    fn authored_radial_slot_audit_distinguishes_defective_and_exact_edges() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let solid_id = authored.solid_id;
         assert_eq!(
-            monstertruck_io::step::load::units::source_solid_length_scale_mm(
-                15385,
-                &section.entities
-            )?,
+            monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, entities)?,
             1.0
         );
+        let exact = std::str::from_utf8(crate::test_fixtures::RADIAL_SLOT)?;
         let centimeter_source =
-            source.replacen("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)", 1);
-        assert_ne!(centimeter_source, source);
+            exact.replacen("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)", 1);
+        assert_ne!(centimeter_source, exact);
         let centimeter_exchange = step_p21::parser::parse(&centimeter_source)?;
-        let [centimeter_section] = centimeter_exchange.data.as_slice() else {
-            bail!("expected one DATA section");
-        };
         assert_eq!(
             monstertruck_io::step::load::units::source_solid_length_scale_mm(
-                15385,
-                &centimeter_section.entities
+                solid_id,
+                &centimeter_exchange.data[0].entities
             )?,
-            10.0,
+            10.0
         );
 
         let audit =
-            audit_source_solid_bspline_incidences(15385, &section.entities, 1.0e-5, 1.0e-10, 1.0)?;
-        let edge = audit
-            .incidences
-            .iter()
-            .find(|edge| edge.edge_id == 93481 && edge.face_id == 125_603)
-            .ok_or_else(|| anyhow!("radial source edge was not audited"))?;
-        assert_eq!(edge.status, SourceCarrierIncidenceStatus::ExceedsTolerance);
-        assert!(
-            edge.bound
-                .is_some_and(|bounds| bounds.lower_mm > 0.000_157_06)
+            audit_source_solid_bspline_incidences(solid_id, entities, 1.0e-5, 1.0e-10, 1.0)?;
+        assert_eq!(audit.declared_uncertainty_mm, Some(1.0e-5));
+        assert_eq!(audit.incidences.len(), 16);
+        for case in authored.cases {
+            assert_ne!(case.plane_coedge, case.cone_coedge);
+            for coedge in [case.plane_coedge, case.cone_coedge] {
+                let params = named_entity_parameters(coedge, "ORIENTED_EDGE", entities, &index)
+                    .context("authored coedge")?;
+                assert_eq!(entity_ref_value(&params[3]), Some(case.edge_id));
+            }
+            for face_id in [case.plane_face_id, case.cone_face_id] {
+                let edge = audit
+                    .incidences
+                    .iter()
+                    .find(|edge| edge.edge_id == case.edge_id && edge.face_id == face_id)
+                    .context("authored incidence not audited")?;
+                assert_eq!(edge.status, SourceCarrierIncidenceStatus::ExceedsTolerance);
+                assert!(
+                    edge.bound.is_some_and(|bounds| bounds.lower_mm > 8e-5),
+                    "{edge:?}"
+                );
+            }
+            let retained = audit
+                .incidences
+                .iter()
+                .find(|edge| {
+                    edge.face_id == case.plane_face_id
+                        && named_entity_parameters(edge.edge_id, "EDGE_CURVE", entities, &index)
+                            .and_then(|params| entity_ref_value(&params[3]))
+                            == Some(case.retained_curve_id)
+                })
+                .context("retained exact cubic incidence")?;
+            assert_eq!(
+                retained.status,
+                SourceCarrierIncidenceStatus::WithinTolerance
+            );
+        }
+        assert_eq!(
+            audit
+                .incidences
+                .iter()
+                .filter(|edge| edge.status == SourceCarrierIncidenceStatus::WithinTolerance)
+                .count(),
+            12
         );
         assert!(!audit.checked_bspline_incidences_are_within_tolerance());
         Ok(())

@@ -3060,7 +3060,7 @@ mod tests {
         for (label, bytes, runs) in [
             (
                 "radial_slot",
-                include_bytes!("../validation/fixtures/production_radial_slot.step").as_slice(),
+                include_bytes!("../validation/fixtures/synthetic_radial_slot.step").as_slice(),
                 12_u32,
             ),
             (
@@ -3373,7 +3373,7 @@ mod tests {
     fn cached_session_complete_ir_matches_independent_section_indexes() -> Result<()> {
         for bytes in [
             include_bytes!("../validation/fixtures/native_conical_frustum.step").as_slice(),
-            include_bytes!("../validation/fixtures/production_radial_slot.step").as_slice(),
+            include_bytes!("../validation/fixtures/synthetic_radial_slot.step").as_slice(),
         ] {
             let session = AnalysisSession::from_bytes(bytes)?;
             let cached = session.complete_ir()?;
@@ -3398,7 +3398,7 @@ mod tests {
     {
         let session = {
             let input =
-                include_bytes!("../validation/fixtures/production_radial_slot.step").to_vec();
+                include_bytes!("../validation/fixtures/synthetic_radial_slot.step").to_vec();
             AnalysisSession::from_bytes(&input)?
         };
         let report = session.complete_ir()?;
@@ -6521,7 +6521,7 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn kernel_complete_ir_v14_attaches_parser_neutral_topology_provenance() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/production_radial_slot.step");
+        let input = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
         let parser_only = recover_complete_ir_bytes(input)?;
         assert_eq!(parser_only.schema, COMPLETE_IR_SCHEMA);
         assert!(parser_only.kernel_source_load.is_none());
@@ -6542,8 +6542,8 @@ END-ISO-10303-21;
         let solid = evidence
             .solids
             .iter()
-            .find(|solid| solid.source.id == 15_385)
-            .ok_or_else(|| anyhow::anyhow!("missing source-load evidence for solid #15385"))?;
+            .find(|solid| solid.source.id == parser_only.body_scan.solids[0].source.id)
+            .context("missing source-load evidence for authored radial slot")?;
         assert_eq!(solid.source.data_section, 0);
         assert!(solid.failure.is_none());
         assert_eq!(

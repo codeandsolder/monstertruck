@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn session_reuses_lazy_per_section_evidence_without_changing_detectors() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/production_radial_slot.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
         let session = AnalysisSession::from_bytes(bytes)?;
         let [section] = session.exchange.data.as_slice() else {
             anyhow::bail!("expected one DATA section");
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn surface_signatures_are_borrowed_and_shared_with_dominant_extrusions() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_large_stepped_reliefs.step");
         let session = AnalysisSession::from_bytes(bytes)?;
         assert!(session.surface_signatures.get().is_none());
         // Other detectors should not eagerly retain the surface signature tree.
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn complete_ir_borrows_preexisting_signatures_but_does_not_eagerly_cache_them() -> Result<()> {
         for bytes in [
-            include_bytes!("../validation/fixtures/production_radial_slot.step").as_slice(),
+            include_bytes!("../validation/fixtures/synthetic_radial_slot.step").as_slice(),
             include_bytes!("../validation/fixtures/native_conical_frustum.step").as_slice(),
         ] {
             let cold = AnalysisSession::from_bytes(bytes)?;
@@ -545,7 +545,7 @@ mod tests {
     #[test]
     #[ignore = "manual Complete IR signature reuse benchmark"]
     fn complete_ir_signature_reuse_benchmark() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/production_radial_slot.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
         let cold = AnalysisSession::from_bytes(bytes)?;
         let warm = AnalysisSession::from_bytes(bytes)?;
         let start = Instant::now();
@@ -598,7 +598,7 @@ mod tests {
     #[ignore = "manual profile of signature retention and borrowing"]
     fn surface_signature_cost_benchmark() -> Result<()> {
         let session = AnalysisSession::from_bytes(include_bytes!(
-            "../validation/fixtures/native_split_ring_hollow_cylinder.step"
+            "../validation/fixtures/synthetic_large_stepped_reliefs.step"
         ))?;
         let (entities, index, _) = session
             .indexed_sections()
@@ -654,7 +654,7 @@ mod tests {
     #[ignore = "manual microbenchmark"]
     fn index_and_context_reuse_benchmark() -> Result<()> {
         let session = AnalysisSession::from_bytes(include_bytes!(
-            "../validation/fixtures/native_split_ring_hollow_cylinder.step"
+            "../validation/fixtures/synthetic_large_stepped_reliefs.step"
         ))?;
         let [section] = session.exchange.data.as_slice() else {
             anyhow::bail!("expected one DATA section");
@@ -684,7 +684,7 @@ mod tests {
         // Real mixed-detector workload: this includes geometry recognition,
         // so the difference is not inflated by measuring only index creation.
         let session = AnalysisSession::from_bytes(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
+            "../validation/fixtures/synthetic_radial_slot.step"
         ))?;
         let entities = session.exchange.data[0].entities.as_slice();
         let iterations = 96;

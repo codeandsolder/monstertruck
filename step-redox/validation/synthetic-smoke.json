@@ -444,6 +444,12 @@
       "local_step": "fixtures/synthetic_oblique_round_relief.step",
       "sha256": "04e481521b1660331bf58437af1a95a51b1dac137acdd66fc3562fc74f46421e",
       "source_note": "Independent asymmetric trapezoidal prism (0,0),(10,0),(9,8),(2,8), height 3, all twelve original rails rounded at .45 mm, eight spherical junctions, exact .2 mm cubic recess."
+    },
+    "radial_slot": {
+      "filename": "synthetic_radial_slot.step",
+      "local_step": "fixtures/synthetic_radial_slot.step",
+      "sha256": "bd49b7b280cdd3a081a294a72af3f0e97639d2130b1d86d385514ed0844b3f69",
+      "source_note": "Independent 6 mm tall meridian revolved about z with blind bore, four tapered stations and finite half-width .35 mm radial slot from z1.4 to open end z6. Eight exact plane/cone hyperbolas represented as degree-elevated rational cubics."
     }
   },
   "cases": [

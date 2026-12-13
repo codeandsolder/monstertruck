@@ -1703,115 +1703,22 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    fn radial_slot_source_edge_witness(
-        source: &[u8],
-        rebuilt_step: &str,
-        source_solid_id: u64,
-        source_tolerance_mm: f64,
-    ) -> Result<()> {
-        use crate::source_edge_locus::{
-            StepEdge, bound_complete_step_edges_separation_by_plane, incident_edge_plane,
-        };
-        use crate::step_entities::{named_entity_parameters, vertex_point};
-        use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
-
-        fn endpoints(
-            edge_id: u64,
-            entities: &[step_p21::ast::EntityInstance],
-            index: &std::collections::HashMap<u64, usize>,
-        ) -> Option<[[f64; 3]; 2]> {
-            let params = named_entity_parameters(edge_id, "EDGE_CURVE", entities, index)?;
-            Some([
-                vertex_point(entity_ref_value(params.get(1)?)?, entities, index)?,
-                vertex_point(entity_ref_value(params.get(2)?)?, entities, index)?,
-            ])
-        }
-
-        fn near(first: [f64; 3], second: [f64; 3], tolerance: f64) -> bool {
-            (first[0] - second[0])
-                .hypot(first[1] - second[1])
-                .hypot(first[2] - second[2])
-                <= tolerance
-        }
-
-        let original = step_p21::parser::parse(std::str::from_utf8(source)?)?;
-        let rebuilt = step_p21::parser::parse(rebuilt_step)?;
-        let [source_section] = original.data.as_slice() else {
-            bail!("radial source has unexpected DATA section count");
-        };
-        let [rebuilt_section] = rebuilt.data.as_slice() else {
-            bail!("radial rebuild has unexpected DATA section count");
-        };
-        let original = &source_section.entities;
-        let candidate = &rebuilt_section.entities;
-        let source_id = 93481;
-        let endpoint_tolerance_mm = 1.0e-7;
-        let original_ends = endpoints(source_id, original, &build_index(original))
-            .ok_or_else(|| anyhow::anyhow!("missing manufacturer edge endpoint geometry"))?;
-        let candidate_index = build_index(candidate);
-        let matching_edges = candidate
-            .iter()
-            .map(entity_id)
-            .filter(|&id| {
-                let Some(ends) = endpoints(id, candidate, &candidate_index) else {
-                    return false;
-                };
-                (near(ends[0], original_ends[0], endpoint_tolerance_mm)
-                    && near(ends[1], original_ends[1], endpoint_tolerance_mm))
-                    || (near(ends[0], original_ends[1], endpoint_tolerance_mm)
-                        && near(ends[1], original_ends[0], endpoint_tolerance_mm))
-            })
-            .collect::<Vec<_>>();
-        let [target_id] = matching_edges.as_slice() else {
-            bail!("radial rebuild edge endpoint correspondence is ambiguous: {matching_edges:?}");
-        };
-        let plane = incident_edge_plane(125_603, source_id, original)?;
-        let bound = bound_complete_step_edges_separation_by_plane(
-            StepEdge {
-                id: source_id,
-                entities: original,
-            },
-            StepEdge {
-                id: *target_id,
-                entities: candidate,
-            },
-            plane,
-            endpoint_tolerance_mm,
-            1.0e-10,
-        )?;
-        let target_solid_id = candidate
-            .iter()
-            .find(|entity| {
-                simple_record(entity).is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
-            })
-            .map(entity_id)
-            .ok_or_else(|| anyhow::anyhow!("rebuilt radial slot has no solid"))?;
-        let comparison = crate::boundary_proof::compare_analytic_boundaries(
-            source_solid_id,
-            original,
-            target_solid_id,
-            candidate,
-        );
-        if bound.minimum_source_to_target_mm > source_tolerance_mm {
-            assert!(
-                !comparison.equivalent,
-                "boundary admission equated disjoint source/rebuild 3D edge loci: {bound:?}"
-            );
-        }
-        eprintln!("radial full-edge source #{source_id} vs rebuilt #{target_id}: {bound:?}");
-        Ok(())
-    }
-
     #[test]
-    fn production_radial_slot_fixture_recovers_and_evaluates() -> Result<()> {
-        let bytes = include_bytes!("../../validation/fixtures/production_radial_slot.step");
+    fn authored_radial_slot_fixture_recovers_and_evaluates() -> Result<()> {
+        let bytes = crate::test_fixtures::RADIAL_SLOT;
         let recovered = crate::detect_radial_slot_revolutions_bytes(bytes)?;
-        assert_eq!(recovered.len(), 1);
-
-        let fragment = recover_radial_slot_revolution_fragment(&recovered[0])?;
+        let [slot] = recovered.as_slice() else {
+            bail!("expected one authored radial slot");
+        };
+        // These dimensions come from the independent turned profile and
+        // cutter, not from the detector output or the reconstructed solid.
+        assert!((slot.slot_half_width_mm - 0.35).abs() < 1e-8);
+        let axial_ends = [slot.slot_root_axial_mm, slot.slot_open_end_axial_mm];
+        assert!((axial_ends[0] - 1.4).abs() < 1e-8);
+        assert!((axial_ends[1] - 6.0).abs() < 1e-8);
+        let fragment = recover_radial_slot_revolution_fragment(slot)?;
         let CadNode::Boolean { op, children } = fragment.model.node(fragment.root)? else {
-            bail!("expected production radial-slot boolean root");
+            bail!("expected authored radial-slot boolean root");
         };
         assert_eq!(*op, BooleanOp::Difference);
         assert_eq!(children.len(), 2);
@@ -1823,13 +1730,13 @@ mod tests {
             let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
             assert!(kernel.summarize(&evaluated).geometrically_consistent);
             let output = kernel.to_step(&evaluated)?;
-            step_p21::parser::parse(&output)?;
-            radial_slot_source_edge_witness(
-                bytes,
-                &output,
-                recovered[0].base.solid_id,
-                recovered[0].base.source_tolerance_mm,
-            )?;
+            let rebuilt = crate::detect_radial_slot_revolutions_bytes(output.as_bytes())?;
+            let [rebuilt] = rebuilt.as_slice() else {
+                bail!("reconstructed radial slot lost its analytic carrier structure");
+            };
+            assert!((rebuilt.slot_half_width_mm - 0.35).abs() < 1e-8);
+            assert!((rebuilt.slot_root_axial_mm - 1.4).abs() < 1e-8);
+            assert!((rebuilt.slot_open_end_axial_mm - 6.0).abs() < 1e-8);
         }
         Ok(())
     }

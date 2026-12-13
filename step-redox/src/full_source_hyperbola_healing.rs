@@ -530,27 +530,6 @@ mod tests {
     use monstertruck_io::step::load::{EdgeCurveHolder, Table};
     use step_p21::tables::EntityTable;
 
-    fn fixture() -> &'static [u8] {
-        include_bytes!("../validation/fixtures/production_radial_slot.step")
-    }
-
-    fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
-        let (plane_face_id, cone_face_id) = match edge_id {
-            93481 => (125_603, 58899),
-            120_654 => (75450, 36791),
-            _ => unreachable!("fixture has only two deliberately inconsistent source cubics"),
-        };
-        FullSourceHyperbolaRepair {
-            data_section: 0,
-            solid_id: 15385,
-            edge_id,
-            plane_face_id,
-            cone_face_id,
-            endpoint_tolerance_mm: 1.0e-8,
-            target_gap_mm: 1.0e-9,
-        }
-    }
-
     /// Compare the original and healed versions of one STEP topology entity.
     fn original_and_repaired<'a>(
         id: u64,
@@ -648,7 +627,7 @@ mod tests {
         assert!(detail.source_to_healed_locus_separation_lower_mm > 1.0e-5);
         let boundary = &detail.replacement_plane_boundary;
         assert_eq!(boundary.loop_count, 1);
-        assert_eq!(boundary.retained_edge_count, 17);
+        assert_eq!(boundary.retained_edge_count, 9);
         assert!(boundary.retained_max_residual_upper_mm <= boundary.source_tolerance_mm);
         assert!(boundary.vertex_max_residual_upper_mm <= boundary.source_tolerance_mm);
         assert!(boundary.healed_edge_residual_upper_mm <= boundary.source_tolerance_mm);
@@ -657,18 +636,21 @@ mod tests {
 
     #[test]
     fn both_independently_proved_repairs_keep_real_original_topology_and_vertices() -> Result<()> {
-        let original = ParsedStepSource::parse(fixture())?;
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let input = authored.source.as_bytes();
+        let [first, second] = authored.cases.map(|case| case.repair(authored.solid_id));
+        let original = ParsedStepSource::parse(input)?;
         let [original_section] = original.exchange.data.as_slice() else {
             bail!("expected one source DATA section");
         };
         let original_index = build_index(&original_section.entities);
         for repairs in [
-            vec![request(93481)],
-            vec![request(120_654)],
-            vec![request(93481), request(120_654)],
-            vec![request(120_654), request(93481)],
+            vec![first],
+            vec![second],
+            vec![first, second],
+            vec![second, first],
         ] {
-            let result = heal_step_document(fixture(), &repairs)?;
+            let result = heal_step_document(input, &repairs)?;
             assert_eq!(result.repairs.len(), repairs.len());
             let revised = ParsedStepSource::parse(result.step.as_bytes())?;
             let [section] = revised.exchange.data.as_slice() else {
@@ -707,33 +689,40 @@ mod tests {
 
     #[test]
     fn full_document_rejects_a_retained_boundary_spline_interior_off_the_new_plane() -> Result<()> {
-        let mut source = ParsedStepSource::parse(fixture())?;
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let case = authored.cases[0];
+        let mut source = ParsedStepSource::parse(authored.source.as_bytes())?;
         let section = &mut source.exchange.data[0];
         let index = build_index(&section.entities);
-        // This is an interior control on retained edge #107829, not a
-        // vertex or control of the independently provable edge #93481.
-        let control_id = 51619;
-        let control = crate::step_entities::cartesian_point(control_id, &section.entities, &index)
-            .context("retained spline control is missing")?;
-        let brep::SurfaceSupport::Plane(plane) = brep::surface_support(
-            82429,
+        let loops = brep::face_loops(
+            case.plane_face_id,
             &section.entities,
             &index,
-            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
             StepModelSpace::AUTHORED,
-        ) else {
-            bail!("fixture plane is missing");
-        };
-        let changed = crate::math3::add(control, crate::math3::scale(plane.normal, 0.01));
-        let point = simple_parameters_mut(section, &index, control_id, "CARTESIAN_POINT")?;
-        point[1] = Parameter::List(changed.into_iter().map(Parameter::Real).collect());
+        )
+        .context("authored slot plane")?;
+        let retained_edge = loops
+            .iter()
+            .flat_map(|wire| &wire.edges)
+            .find(|edge| edge.curve_id == case.retained_curve_id)
+            .context("retained cubic edge")?
+            .edge_id;
+        crate::test_fixtures::perturb_radial_cubic(
+            &mut section.entities,
+            case.retained_curve_id,
+            [0., 0.01, 0.],
+        )?;
         let corrupted = write_exchange(&source.exchange)?;
-        let error = heal_step_document(corrupted.as_bytes(), &[request(93481)]).expect_err(
-            "the unchanged local hyperbola proof cannot admit an off-plane retained curve",
-        );
+        let error = heal_step_document(corrupted.as_bytes(), &[case.repair(authored.solid_id)])
+            .expect_err(
+                "the unchanged local hyperbola proof cannot admit an off-plane retained curve",
+            );
         let diagnostic = format!("{error:#}");
         assert!(
-            diagnostic.contains("replacement face #125603 retained edge #107829"),
+            diagnostic.contains(&format!(
+                "replacement face #{} retained edge #{}",
+                case.plane_face_id, retained_edge
+            )),
             "{diagnostic}"
         );
         assert!(
@@ -744,37 +733,32 @@ mod tests {
     }
 
     #[test]
-    fn changed_and_conflicting_requests_fail_without_returning_a_partial_document() {
-        assert!(heal_step_document(fixture(), &[]).is_err());
-        assert!(heal_step_document(fixture(), &[request(93481), request(93481)]).is_err());
-        let mut wrong_face = request(93481);
-        wrong_face.plane_face_id = 75450;
-        assert!(heal_step_document(fixture(), &[wrong_face]).is_err());
-        let mut invalid = request(93481);
+    fn changed_and_conflicting_requests_fail_without_returning_a_partial_document() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let input = authored.source.as_bytes();
+        let [first, second] = authored.cases.map(|case| case.repair(authored.solid_id));
+        assert!(heal_step_document(input, &[]).is_err());
+        assert!(heal_step_document(input, &[first, first]).is_err());
+        let mut wrong_face = first;
+        wrong_face.plane_face_id = second.plane_face_id;
+        assert!(heal_step_document(input, &[wrong_face]).is_err());
+        let mut invalid = first;
         invalid.endpoint_tolerance_mm = f64::NAN;
-        assert!(heal_step_document(fixture(), &[invalid]).is_err());
-        invalid = request(93481);
+        assert!(heal_step_document(input, &[invalid]).is_err());
+        invalid = first;
         invalid.data_section = 1;
-        assert!(heal_step_document(fixture(), &[invalid]).is_err());
+        assert!(heal_step_document(input, &[invalid]).is_err());
+        Ok(())
     }
 
     #[test]
     fn geometry_placement_scales_to_source_coordinates_without_changing_angular_units() -> Result<()>
     {
-        let input = ParsedStepSource::parse(fixture())?;
-        let source = &input.exchange.data[0].entities;
-        let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-            solid_id: 15385,
-            source: StepEdge {
-                id: 93481,
-                entities: source,
-            },
-            source_plane_face_id: 125_603,
-            source_cone_face_id: 58899,
-            source_coordinate_scale_mm: 1.0,
-            endpoint_tolerance_mm: 1.0e-8,
-            target_gap_mm: 1.0e-9,
-        })?;
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let input = ParsedStepSource::parse(authored.source.as_bytes())?;
+        let candidate = propose_plane_cone_hyperbola_healing(
+            authored.cases[0].request(authored.solid_id, &input.exchange.data[0].entities),
+        )?;
         assert!(
             analytic_geometry_with_local_refs(&candidate, f64::MIN_POSITIVE / 16.0).is_err(),
             "non-finite inverse STEP length transform must fail without panicking"
