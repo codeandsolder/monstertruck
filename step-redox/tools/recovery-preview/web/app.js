@@ -1,8 +1,6 @@
 import {installFileDrop} from "./file-drop.js";
-import initInspectionModel, {AssemblyModel,DiagnosticsModel} from "./pkg/model/monstertruck_inspection_model.js";
-import {VirtualRows} from "./virtual-list.js";
+import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
 import {inspectionView} from "./viewport.js";
-import {profileSketchesForNode,renderProfileSketches} from "./sketch.js";
 await initInspectionModel();
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});

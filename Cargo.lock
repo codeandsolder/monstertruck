@@ -1721,10 +1721,12 @@ name = "monstertruck-inspection-model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "js-sys",
  "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]
