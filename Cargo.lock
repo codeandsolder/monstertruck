@@ -1202,7 +1202,7 @@ dependencies = [
 [[package]]
 name = "gpu-allocator"
 version = "0.28.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=hashbrown-017-v0.0.1#5a18b1013e36960abfa187106ce72d0df49cd082"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=hashbrown-017-v0.0.2#014879f20360b9ee477c162432210deca8462e2c"
 dependencies = [
  "ash",
  "hashbrown",
@@ -3337,7 +3337,7 @@ dependencies = [
 [[package]]
 name = "spade"
 version = "2.15.1"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=hashbrown-017-v0.0.1#5a18b1013e36960abfa187106ce72d0df49cd082"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=hashbrown-017-v0.0.2#014879f20360b9ee477c162432210deca8462e2c"
 dependencies = [
  "hashbrown",
  "num-traits",
