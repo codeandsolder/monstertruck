@@ -18,6 +18,10 @@ use crate::{
 use monstertruck_core::cgmath64::control_point::ControlPoint;
 use smallvec::SmallVec;
 
+// A degree-six basis plus its recurrence sentinel fits inline. Higher
+// degrees transparently spill, without imposing a maximum supported degree.
+type BasisValues = SmallVec<[f64; 8]>;
+
 /// A non-decreasing sequence of parameter values defining the piecewise structure of a B-spline.
 ///
 /// The knot vector length is always `control_points.len() + degree + 1`.
@@ -40,7 +44,7 @@ pub struct KnotVector(Vec<f64>);
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct BasisWindow {
     start: usize,
-    values: SmallVec<[f64; 32]>,
+    values: BasisValues,
     total_length: usize,
 }
 
@@ -94,11 +98,7 @@ impl BasisWindow {
 
     /// Builds a window from a precomputed `start` and `values` slice.
     #[inline]
-    pub(crate) const fn new(
-        start: usize,
-        values: SmallVec<[f64; 32]>,
-        total_length: usize,
-    ) -> Self {
+    pub(crate) const fn new(start: usize, values: BasisValues, total_length: usize) -> Self {
         Self {
             start,
             values,
