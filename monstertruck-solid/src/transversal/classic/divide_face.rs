@@ -181,65 +181,67 @@ impl<C: Clone, S> FaceFragment<C, S> {
     }
 }
 
-fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
-    let area = polyline_signed_area(poly);
-    if area.abs() <= polyline_area_epsilon(poly) {
-        return Vec::new();
-    }
-    let domain = if area < 0.0 {
-        Cow::Owned(poly.inverse())
-    } else {
-        Cow::Borrowed(poly)
+fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> impl Iterator<Item = Point2> + '_ {
+    let prepare = || {
+        let area = polyline_signed_area(poly);
+        if area.abs() <= polyline_area_epsilon(poly) {
+            return None;
+        }
+        let domain = if area < 0.0 {
+            Cow::Owned(poly.inverse())
+        } else {
+            Cow::Borrowed(poly)
+        };
+        let points = &poly.0;
+        if points.len() < 2 {
+            return None;
+        }
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for point in points {
+            min_x = min_x.min(point.x);
+            max_x = max_x.max(point.x);
+            min_y = min_y.min(point.y);
+            max_y = max_y.max(point.y);
+        }
+        let scale = (max_x - min_x).abs().max((max_y - min_y).abs());
+        if !scale.is_finite() || scale <= f64::EPSILON {
+            return None;
+        }
+        Some((domain, points, scale, area))
     };
-    let points = &poly.0;
-    if points.len() < 2 {
-        return Vec::new();
-    }
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for point in points {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
-    }
-    let scale = (max_x - min_x).abs().max((max_y - min_y).abs());
-    if !scale.is_finite() || scale <= f64::EPSILON {
-        return Vec::new();
-    }
-    let mut candidates = Vec::new();
-    for index in 0..points.len() {
-        let a = points[index];
-        let b = points[(index + 1) % points.len()];
-        let edge = b - a;
-        let length = edge.magnitude();
-        if length <= f64::EPSILON {
-            continue;
-        }
-        let left = Vector2::new(-edge.y, edge.x) / length;
-        let inward = if area > 0.0 { left } else { -left };
-        let midpoint = a.midpoint(b);
-        // Prefer an interior witness with enough clearance to survive
-        // downstream mesh/ray tolerance. Very thin true regions still fall
-        // back to progressively smaller offsets.
-        for relative in DEFAULT_NUMERICAL_TOLERANCES.boolean_interior_witness_insets {
-            let distance = (scale * relative).min(length * 0.125);
-            let candidate = midpoint + inward * distance;
-            if domain.include(candidate) {
-                candidates.push(candidate);
-                break;
-            }
-        }
-    }
-    candidates
+    prepare()
+        .into_iter()
+        .flat_map(|(domain, points, scale, area)| {
+            (0..points.len()).filter_map(move |index| {
+                let a = points[index];
+                let b = points[(index + 1) % points.len()];
+                let edge = b - a;
+                let length = edge.magnitude();
+                if length <= f64::EPSILON {
+                    return None;
+                }
+                let left = Vector2::new(-edge.y, edge.x) / length;
+                let inward = if area > 0.0 { left } else { -left };
+                let midpoint = a.midpoint(b);
+                DEFAULT_NUMERICAL_TOLERANCES
+                    .boolean_interior_witness_insets
+                    .into_iter()
+                    .find_map(|relative| {
+                        let distance = (scale * relative).min(length * 0.125);
+                        let candidate = midpoint + inward * distance;
+                        domain.include(candidate).then_some(candidate)
+                    })
+            })
+        })
 }
 
 fn strict_interior_point(poly: &PolylineCurve<Point2>) -> Option<Point2> {
-    polyline_interior_candidates(poly).into_iter().next()
+    polyline_interior_candidates(poly).next()
 }
 
 fn split_non_simple_wire<P: Clone, C: Clone>(wire: &Wire<P, C>) -> Vec<Wire<P, C>> {

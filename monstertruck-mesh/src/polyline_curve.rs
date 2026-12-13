@@ -68,41 +68,8 @@ impl PolylineCurve<Point2> {
     /// let p1 = Point2::new(0.0, 1.0);
     /// assert!(!hexagon.include(p1));
     /// ```
-    #[expect(
-        clippy::many_single_char_names,
-        reason = "2D winding calculation uses conventional point, vector, and cross-product notation"
-    )]
     #[must_use = "The outcome of the include predicate is returned and must be observed."]
-    pub fn include(&self, c: Point2) -> bool {
-        if self.iter().any(|p| (*p - c).so_small()) {
-            return true;
-        }
-        let t = 2.0 * std::f64::consts::PI * HashGen::hash1(c);
-        let r = Vector2::new(f64::cos(t), f64::sin(t));
-        self.iter()
-            .circular_tuple_windows()
-            .try_fold(0_i32, move |counter, (p0, p1)| {
-                if (*p0 - c).so_small() {
-                    return None;
-                }
-                let a = p0 - c;
-                let b = p1 - c;
-                let s0 = r.x.mul_add(a.y, -(r.y * a.x)); // v times a
-                let s1 = r.x.mul_add(b.y, -(r.y * b.x)); // v times b
-                let s2 = a.x.mul_add(b.y, -(a.y * b.x)); // a times b
-                let x = s2 / (s1 - s0);
-                if x.so_small() && s0 * s1 < 0.0 {
-                    None
-                } else if x > 0.0 && s0 <= 0.0 && s1 > 0.0 {
-                    Some(counter + 1)
-                } else if x > 0.0 && s0 >= 0.0 && s1 < 0.0 {
-                    Some(counter - 1)
-                } else {
-                    Some(counter)
-                }
-            })
-            .is_none_or(|counter| counter > 0)
-    }
+    pub fn include(&self, c: Point2) -> bool { include(std::iter::once(self), c) }
 }
 
 /// Calculate the area of a region bounded by multiple polylines
@@ -155,40 +122,63 @@ pub fn area<'a>(boundaries: impl IntoIterator<Item = &'a PolylineCurve<Point2>>)
 /// let p1 = Point2::new(0.0, 0.0);
 /// assert!(!polyline_curve::include(&boundaries, p1));
 /// ```
-#[expect(
-    clippy::many_single_char_names,
-    reason = "2D winding calculation uses conventional point, vector, and cross-product notation"
-)]
 pub fn include<'a>(
     boundaries: impl IntoIterator<Item = &'a PolylineCurve<Point2>>,
     c: Point2,
 ) -> bool {
-    let t = 2.0 * std::f64::consts::PI * HashGen::hash1(c);
-    let r = Vector2::new(f64::cos(t), f64::sin(t));
+    let angle = 2.0 * std::f64::consts::PI * HashGen::hash1(c);
+    let ray = Vector2::new(f64::cos(angle), f64::sin(angle));
     boundaries
         .into_iter()
-        .flat_map(|boundary| boundary.iter().circular_tuple_windows())
-        .try_fold(0_i32, move |counter, (p0, p1)| {
-            if (*p0 - c).so_small() {
+        .try_fold(0_i32, |count, boundary| {
+            accumulate_winding(boundary, c, ray, count)
+        })
+        .is_none_or(|count| count > 0)
+}
+
+/// The original directed-ray winding rule, evaluated once per vertex.
+/// Noncrossing edges need no intersection parameter. A near vertex or
+/// crossing within the kernel epsilon still counts as boundary inclusion.
+fn accumulate_winding(
+    boundary: &PolylineCurve<Point2>,
+    query: Point2,
+    ray: Vector2,
+    mut count: i32,
+) -> Option<i32> {
+    let Some(&first) = boundary.first() else {
+        return Some(count);
+    };
+    let side = |offset: Vector2| ray.x.mul_add(offset.y, -(ray.y * offset.x));
+    let first_offset = first - query;
+    let first_side = side(first_offset);
+    let (mut front, mut front_side) = (first_offset, first_side);
+    let remaining = boundary
+        .iter()
+        .skip(1)
+        .map(|&point| {
+            let offset = point - query;
+            (offset, side(offset))
+        })
+        .chain(std::iter::once((first_offset, first_side)));
+    for (back, back_side) in remaining {
+        if front.so_small() {
+            return None;
+        }
+        let ascending = front_side <= 0.0 && back_side > 0.0;
+        let descending = front_side >= 0.0 && back_side < 0.0;
+        if ascending || descending {
+            let determinant = front.x.mul_add(back.y, -(front.y * back.x));
+            let intersection = determinant / (back_side - front_side);
+            if intersection.so_small() && front_side * back_side < 0.0 {
                 return None;
             }
-            let a = p0 - c;
-            let b = p1 - c;
-            let s0 = r.x.mul_add(a.y, -(r.y * a.x)); // v times a
-            let s1 = r.x.mul_add(b.y, -(r.y * b.x)); // v times b
-            let s2 = a.x.mul_add(b.y, -(a.y * b.x)); // a times b
-            let x = s2 / (s1 - s0);
-            if x.so_small() && s0 * s1 < 0.0 {
-                None
-            } else if x > 0.0 && s0 <= 0.0 && s1 > 0.0 {
-                Some(counter + 1)
-            } else if x > 0.0 && s0 >= 0.0 && s1 < 0.0 {
-                Some(counter - 1)
-            } else {
-                Some(counter)
+            if intersection > 0.0 {
+                count += if ascending { 1 } else { -1 };
             }
-        })
-        .is_none_or(|counter| counter > 0)
+        }
+        (front, front_side) = (back, back_side);
+    }
+    Some(count)
 }
 
 impl<P> AsRef<Vec<P>> for PolylineCurve<P> {
@@ -537,5 +527,42 @@ mod parameter_totality_tests {
             curve.parameter_division((f64::NEG_INFINITY, f64::INFINITY), 0.0);
         assert_eq!(parameters, vec![f64::NEG_INFINITY, f64::INFINITY]);
         assert_eq!(points, vec![curve[0], curve[3]]);
+    }
+}
+
+#[cfg(test)]
+mod winding_tests {
+    use super::*;
+
+    #[test]
+    fn signed_winding_includes_boundary_and_excludes_holes_and_exterior() {
+        let polygon = |points: &[[f64; 2]]| {
+            points
+                .iter()
+                .map(|&[x, y]| Point2::new(x, y))
+                .collect::<PolylineCurve<_>>()
+        };
+        let outer = polygon(&[[0., 0.], [8., 0.], [8., 8.], [4., 8.], [4., 4.], [0., 4.]]);
+        let hole = polygon(&[[5., 1.], [5., 3.], [7., 3.], [7., 1.]]);
+        for (point, inside) in [
+            ([1., 1.], true),
+            ([6., 6.], true),
+            ([1., 6.], false),
+            ([9., 2.], false),
+            ([0., 0.], true),
+            ([0., 2.], true),
+        ] {
+            let point = Point2::new(point[0], point[1]);
+            assert_eq!(outer.include(point), inside);
+            assert_eq!(include([&outer, &hole], point), inside);
+        }
+        assert!(!include([&outer, &hole], Point2::new(6., 2.)));
+        assert!(include([&outer, &hole], Point2::new(5., 2.)));
+        assert!(!hole.include(Point2::new(6., 2.)));
+        assert!(hole.include(Point2::new(5., 1.)));
+        assert!(!PolylineCurve::<Point2>(vec![]).include(Point2::new(0., 0.)));
+        let vertex = polygon(&[[1., 2.]]);
+        assert!(vertex.include(Point2::new(1., 2.)));
+        assert!(!vertex.include(Point2::new(1., 3.)));
     }
 }
