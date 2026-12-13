@@ -42,7 +42,7 @@ fn focus(node: &Element) -> Result<(), JsValue> {
 
 impl State {
     fn visible(&self, count: u32) -> Range<u32> {
-        let scroll = u32::try_from(self.root.scroll_top().max(0)).unwrap_or_default();
+        let scroll = u32::try_from(Element::scroll_top(&self.root).max(0)).unwrap_or_default();
         let height = u32::try_from(self.root.client_height().max(0)).unwrap_or_default();
         (scroll / self.height).saturating_sub(OVERSCAN).min(count)
             ..scroll
@@ -120,8 +120,7 @@ impl State {
         let mut next = index + direction;
         while (0..count).contains(&next) {
             let top = next * i64::from(self.height) - i64::from(self.root.client_height()) / 2;
-            self.root
-                .set_scroll_top(i32::try_from(top.max(0)).unwrap_or(i32::MAX));
+            Element::set_scroll_top(&self.root, i32::try_from(top.max(0)).unwrap_or(i32::MAX));
             self.update(true)?;
             if let Some(button) = self
                 .window
@@ -258,7 +257,7 @@ impl VirtualRows {
             visible: None,
         };
         if reset_scroll {
-            self.state.root.set_scroll_top(0);
+            Element::set_scroll_top(&self.state.root, 0);
         }
         self.state.update(true)
     }
