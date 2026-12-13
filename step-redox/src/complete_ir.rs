@@ -739,32 +739,22 @@ pub fn recover_complete_ir_with_kernel_document<
     scope: SourceScope<'_>,
 ) -> Result<CompleteIr> {
     let exchange = document.as_ref();
-    // Reuse the same section-local evidence for the initial parser proposal
-    // pass and every independent proof provider, including multi-DATA inputs.
-    let indexes: Vec<_> = exchange
-        .data
-        .iter()
-        .map(|section| step_p21::graph::build_index(&section.entities))
-        .collect();
-    let source_units: Vec<_> = exchange
-        .data
-        .iter()
-        .zip(&indexes)
-        .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
-        .collect();
-    let sections: Vec<_> = indexes
-        .iter()
-        .zip(&source_units)
-        .map(|(index, units)| SectionEvidence {
+    // Borrow evidence on demand. A selected body never initializes unrelated
+    // DATA-section indexes or units just because the exchange has them.
+    let section_evidence = |section| {
+        let (index, units) = kernel
+            .section_evidence(document, section)
+            .ok_or_else(|| anyhow::anyhow!("missing source evidence for DATA section {section}"))?;
+        Ok(SectionEvidence {
             index,
             units,
             surface_signatures: None,
         })
-        .collect();
+    };
     let mut build = recover_complete_ir_build_state(
         exchange,
         ReducedBrepMutationMode::KernelOwned,
-        Some(&sections),
+        Some(&section_evidence),
         scope,
     )?;
     let source_load = kernel.inspect_source_document(document, scope)?;
@@ -776,14 +766,13 @@ pub fn recover_complete_ir_with_kernel_document<
     // assembly's spline signatures merely to reuse the evidence later.
     for source in build.recovery.source_solids.clone() {
         let entities = &exchange.data[source.data_section].entities;
-        let index = &indexes[source.data_section];
-        let source_accuracy_mm = crate::source_accuracy::recovery_tolerance_for_units(
-            &source_units[source.data_section],
-            source.id,
-        );
+        let evidence = section_evidence(source.data_section)?;
+        let index = evidence.index;
+        let units = evidence.units;
+        let source_accuracy_mm =
+            crate::source_accuracy::recovery_tolerance_for_units(units, source.id);
         let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
         let kernel = &source_kernel;
-        let units = &source_units[source.data_section];
         let proof = if export {
             SourceRecovery::from_units(source.id, entities, index, kernel, units).or_else(|| {
                 let space = units.model_space(source.id).ok()?;
@@ -1490,27 +1479,23 @@ pub(crate) struct SectionEvidence<'a> {
     pub surface_signatures: Option<&'a [SolidSurfaceSignature]>,
 }
 
-/// Borrow section-local indexes and representation length contexts from the owning
-/// `AnalysisSession`. Kernel-owned recovery still builds evidence independently.
-pub(crate) fn recover_complete_ir_exchange_with_context(
-    exchange: &Exchange,
-    sections: &[SectionEvidence<'_>],
+/// Borrow section-local evidence from the owning document without requiring
+/// a second copy of either its records or the index.
+pub(crate) fn recover_complete_ir_exchange_with_context<'a>(
+    exchange: &'a Exchange,
+    section_evidence: &dyn Fn(usize) -> Result<SectionEvidence<'a>>,
 ) -> Result<CompleteIr> {
-    anyhow::ensure!(
-        exchange.data.len() == sections.len(),
-        "one cached evidence pair is required per STEP DATA section"
-    );
-    recover_complete_ir_exchange_inner(exchange, Some(sections))
+    recover_complete_ir_exchange_inner(exchange, Some(section_evidence))
 }
 
-fn recover_complete_ir_exchange_inner(
-    exchange: &Exchange,
-    sections: Option<&[SectionEvidence<'_>]>,
+fn recover_complete_ir_exchange_inner<'a>(
+    exchange: &'a Exchange,
+    section_evidence: Option<&dyn Fn(usize) -> Result<SectionEvidence<'a>>>,
 ) -> Result<CompleteIr> {
     Ok(recover_complete_ir_build_state(
         exchange,
         ReducedBrepMutationMode::ParserOwned,
-        sections,
+        section_evidence,
         SourceScope::Document,
     )?
     .finish(COMPLETE_IR_SCHEMA, Vec::new(), None))
@@ -1519,7 +1504,7 @@ fn recover_complete_ir_exchange_inner(
 fn recover_complete_ir_build_state<'a>(
     exchange: &'a Exchange,
     mutation_mode: ReducedBrepMutationMode,
-    sections: Option<&[SectionEvidence<'a>]>,
+    section_evidence: Option<&dyn Fn(usize) -> Result<SectionEvidence<'a>>>,
     scope: SourceScope<'_>,
 ) -> Result<CompleteIrBuildState> {
     let mut signatures = Vec::new();
@@ -1532,7 +1517,10 @@ fn recover_complete_ir_build_state<'a>(
         if !scope.includes_section(data_section) {
             continue;
         }
-        let cached = sections.and_then(|items| items.get(data_section));
+        let cached = section_evidence
+            .map(|evidence| evidence(data_section))
+            .transpose()?;
+        let cached = cached.as_ref();
         let index = cached.map_or_else(
             || Cow::Owned(step_p21::graph::build_index(&section.entities)),
             |context| Cow::Borrowed(context.index),
@@ -5456,6 +5444,17 @@ END-ISO-10303-21;
 
         fn resolve_source_exchange(&self, exchange: Exchange) -> Result<Self::Document> {
             self.0.resolve_source_exchange(exchange)
+        }
+
+        fn section_evidence<'a>(
+            &self,
+            document: &'a Self::Document,
+            section: usize,
+        ) -> Option<(
+            &'a std::collections::HashMap<u64, usize>,
+            &'a SourceLengthUnits,
+        )> {
+            self.0.section_evidence(document, section)
         }
 
         fn inspect_source_document(

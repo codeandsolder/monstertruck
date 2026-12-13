@@ -50,6 +50,17 @@ pub trait SourceStepLoadInspector {
     /// Returns an error if the backend cannot initialize the source document.
     fn resolve_source_exchange(&self, exchange: step_p21::ast::Exchange) -> Result<Self::Document>;
 
+    /// Borrow the authored entity index and physical units for a DATA section.
+    /// The document owns this evidence; native and semantic recovery share it.
+    fn section_evidence<'a>(
+        &self,
+        document: &'a Self::Document,
+        section: usize,
+    ) -> Option<(
+        &'a std::collections::HashMap<u64, usize>,
+        &'a monstertruck_io::step::load::units::SourceLengthUnits,
+    )>;
+
     /// Inspect the already resolved source document.
     ///
     /// # Errors
@@ -375,6 +386,18 @@ mod monstertruck_adapter {
                 exchange,
                 monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
             ))
+        }
+
+        fn section_evidence<'a>(
+            &self,
+            document: &'a Self::Document,
+            section: usize,
+        ) -> Option<(
+            &'a std::collections::HashMap<u64, usize>,
+            &'a monstertruck_io::step::load::units::SourceLengthUnits,
+        )> {
+            let evidence = document.indexed_section(section)?;
+            Some((evidence.index, evidence.units()))
         }
 
         fn inspect_source_document(

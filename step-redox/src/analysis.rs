@@ -3,33 +3,12 @@ use crate::{
     solid_revolutions,
 };
 use anyhow::Result;
+#[cfg(test)]
 use monstertruck_io::step::load::units::SourceLengthUnits;
-use std::collections::HashMap;
+use monstertruck_io::step::load::{ResolvedStepDocument, StepCoordinateSpace};
 use std::ops::Range;
 use std::sync::OnceLock;
-use step_p21::ast::{EntityInstance, Exchange};
-
-type EntityIndex = HashMap<u64, usize>;
-
-/// Read-only STEP evidence, initialized only when a detector needs it.
-/// Caches are section-local: STEP IDs are not unique across DATA sections.
-#[derive(Default)]
-struct SectionCache {
-    index: OnceLock<EntityIndex>,
-    units: OnceLock<SourceLengthUnits>,
-}
-
-impl SectionCache {
-    fn index(&self, entities: &[EntityInstance]) -> &EntityIndex {
-        self.index
-            .get_or_init(|| step_p21::graph::build_index(entities))
-    }
-
-    fn units(&self, entities: &[EntityInstance]) -> &SourceLengthUnits {
-        self.units
-            .get_or_init(|| SourceLengthUnits::new(entities, self.index(entities)))
-    }
-}
+use step_p21::ast::Exchange;
 
 /// A single owned signature tree with the exact output span of each source
 /// DATA section. Counts of source solids are insufficient: the detector skips
@@ -45,8 +24,7 @@ struct SurfaceSignatureCache {
 /// All detectors remain read-only. Public standalone detectors still accept
 /// arbitrary entity slices without relying on a session.
 pub struct AnalysisSession {
-    exchange: Exchange,
-    sections: Vec<SectionCache>,
+    document: ResolvedStepDocument,
     // Surface signatures are deep owned trees; retain them once and lend
     // references rather than cloning a large tree for every diagnostic call.
     surface_signatures: OnceLock<SurfaceSignatureCache>,
@@ -54,12 +32,11 @@ pub struct AnalysisSession {
 
 impl AnalysisSession {
     fn from_exchange(exchange: Exchange) -> Self {
-        let sections = std::iter::repeat_with(SectionCache::default)
-            .take(exchange.data.len())
-            .collect();
         Self {
-            exchange,
-            sections,
+            document: ResolvedStepDocument::from_exchange(
+                exchange,
+                StepCoordinateSpace::Millimetres,
+            ),
             surface_signatures: OnceLock::new(),
         }
     }
@@ -74,27 +51,15 @@ impl AnalysisSession {
         Ok(Self::from_exchange(exchange))
     }
 
-    fn indexed_sections(
-        &self,
-    ) -> impl Iterator<Item = (&[EntityInstance], &EntityIndex, &SectionCache)> {
-        self.exchange
-            .data
-            .iter()
-            .zip(&self.sections)
-            .map(|(section, cache)| {
-                let entities = section.entities.as_slice();
-                (entities, cache.index(entities), cache)
-            })
-    }
-
     #[must_use = "The computed formed sheet evidence collection is returned and must be retained or inspected."]
     pub fn formed_sheet_evidence(&self) -> Vec<formed_sheet::FormedSheetEvidence> {
-        self.indexed_sections()
-            .flat_map(|(entities, index, cache)| {
+        self.document
+            .indexed_sections()
+            .flat_map(|section| {
                 formed_sheet::detect_formed_sheet_evidence_with_units(
-                    entities,
-                    index,
-                    cache.units(entities),
+                    section.entities,
+                    section.index,
+                    section.units(),
                 )
             })
             .collect()
@@ -111,15 +76,15 @@ impl AnalysisSession {
             .surface_signatures
             .get_or_init(|| {
                 let mut signatures = Vec::new();
-                let mut section_ranges = Vec::with_capacity(self.sections.len());
-                for (entities, index, cache) in self.indexed_sections() {
+                let mut section_ranges = Vec::with_capacity(self.document.len());
+                for section in self.document.indexed_sections() {
                     let start = signatures.len();
                     signatures.extend(
                         solid_revolutions::detect_solid_surface_signatures_with_units(
-                            entities,
-                            index,
-                            cache.units(entities),
-                            &crate::brep::manifold_solid_ids(entities),
+                            section.entities,
+                            section.index,
+                            section.units(),
+                            &crate::brep::manifold_solid_ids(section.entities),
                         ),
                     );
                     section_ranges.push(start..signatures.len());
@@ -141,13 +106,14 @@ impl AnalysisSession {
 
     #[must_use = "The computed solid revolutions collection is returned and must be retained or inspected."]
     pub fn solid_revolutions(&self) -> Vec<solid_revolutions::RecoveredSolidRevolution> {
-        self.indexed_sections()
-            .flat_map(|(entities, index, cache)| {
+        self.document
+            .indexed_sections()
+            .flat_map(|section| {
                 solid_revolutions::detect_solid_revolutions_with_units(
-                    entities,
-                    index,
-                    cache.units(entities),
-                    &crate::brep::manifold_solid_ids(entities),
+                    section.entities,
+                    section.index,
+                    section.units(),
+                    &crate::brep::manifold_solid_ids(section.entities),
                 )
             })
             .collect()
@@ -155,13 +121,14 @@ impl AnalysisSession {
 
     #[must_use = "The computed radial slot revolutions collection is returned and must be retained or inspected."]
     pub fn radial_slot_revolutions(&self) -> Vec<solid_revolutions::RecoveredRadialSlotRevolution> {
-        self.indexed_sections()
-            .flat_map(|(entities, index, cache)| {
+        self.document
+            .indexed_sections()
+            .flat_map(|section| {
                 solid_revolutions::detect_radial_slot_revolutions_with_units(
-                    entities,
-                    index,
-                    cache.units(entities),
-                    &crate::brep::manifold_solid_ids(entities),
+                    section.entities,
+                    section.index,
+                    section.units(),
+                    &crate::brep::manifold_solid_ids(section.entities),
                 )
             })
             .collect()
@@ -169,13 +136,14 @@ impl AnalysisSession {
 
     #[must_use = "The computed solid extrusions collection is returned and must be retained or inspected."]
     pub fn solid_extrusions(&self) -> Vec<solid_extrusions::RecoveredSolidExtrusion> {
-        self.indexed_sections()
-            .flat_map(|(entities, index, cache)| {
+        self.document
+            .indexed_sections()
+            .flat_map(|section| {
                 solid_extrusions::detect_solid_extrusions_with_units(
-                    entities,
-                    index,
-                    cache.units(entities),
-                    &crate::brep::manifold_solid_ids(entities),
+                    section.entities,
+                    section.index,
+                    section.units(),
+                    &crate::brep::manifold_solid_ids(section.entities),
                 )
             })
             .collect()
@@ -183,9 +151,10 @@ impl AnalysisSession {
 
     #[must_use = "The computed periodic chains collection is returned and must be retained or inspected."]
     pub fn periodic_chains(&self) -> Vec<periodic_chains::PeriodicChainPattern> {
-        self.indexed_sections()
-            .flat_map(|(entities, index, _)| {
-                periodic_chains::detect_periodic_chains_with_index(entities, index)
+        self.document
+            .indexed_sections()
+            .flat_map(|section| {
+                periodic_chains::detect_periodic_chains_with_index(section.entities, section.index)
             })
             .collect()
     }
@@ -203,20 +172,18 @@ impl AnalysisSession {
         // tree for a cold Complete IR request: that would retain heavyweight
         // diagnostics that are only needed transiently in that call.
         let signatures = self.surface_signatures.get();
-        let context = self
-            .indexed_sections()
-            .enumerate()
-            .map(
-                |(data_section, (entities, index, cache))| complete_ir::SectionEvidence {
-                    index,
-                    units: cache.units(entities),
-                    surface_signatures: signatures.map(|cached| {
-                        &cached.signatures[cached.section_ranges[data_section].clone()]
-                    }),
-                },
-            )
-            .collect::<Vec<_>>();
-        complete_ir::recover_complete_ir_exchange_with_context(&self.exchange, &context)
+        let context = |data_section| {
+            let section = self.document.indexed_section(data_section).ok_or_else(|| {
+                anyhow::anyhow!("missing source evidence for DATA section {data_section}")
+            })?;
+            Ok(complete_ir::SectionEvidence {
+                index: section.index,
+                units: section.units(),
+                surface_signatures: signatures
+                    .map(|cached| &cached.signatures[cached.section_ranges[data_section].clone()]),
+            })
+        };
+        complete_ir::recover_complete_ir_exchange_with_context(self.document.exchange(), &context)
     }
 }
 
@@ -239,25 +206,20 @@ mod tests {
     fn session_reuses_lazy_per_section_evidence_without_changing_detectors() -> Result<()> {
         let bytes = include_bytes!("../validation/fixtures/production_radial_slot.step");
         let session = AnalysisSession::from_bytes(bytes)?;
-        let [section] = session.exchange.data.as_slice() else {
+        let [section] = session.document.exchange().data.as_slice() else {
             anyhow::bail!("expected one DATA section");
         };
         let entities = &section.entities;
-        let [cache] = session.sections.as_slice() else {
-            anyhow::bail!("expected one cache");
-        };
-        assert!(cache.index.get().is_none());
-        assert!(cache.units.get().is_none());
 
         json_equal(
             &session.solid_surface_signatures(),
             &solid_revolutions::detect_solid_surface_signatures(entities),
         )?;
-        let index = cache
-            .index
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("index missing"))?;
-        assert!(cache.units.get().is_some());
+        let evidence = session
+            .document
+            .indexed_section(0)
+            .ok_or_else(|| anyhow::anyhow!("section missing"))?;
+        let index = evidence.index;
         json_equal(
             &session.formed_sheet_evidence(),
             &formed_sheet::detect_formed_sheet_evidence(entities),
@@ -272,21 +234,18 @@ mod tests {
         )?;
         assert!(std::ptr::eq(
             index,
-            cache
-                .index
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("index invalidated"))?,
+            session
+                .document
+                .indexed_section(0)
+                .ok_or_else(|| anyhow::anyhow!("index invalidated"))?
+                .index,
         ));
-        assert!(cache.units.get().is_some());
 
         json_equal(
             &session.solid_revolutions(),
             &solid_revolutions::detect_solid_revolutions(entities),
         )?;
-        let units = cache
-            .units
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("units missing"))?;
+        let units = evidence.units();
         let standalone = SourceLengthUnits::new(entities, index);
         assert_eq!(
             units.declared_uncertainties_mm(),
@@ -300,13 +259,21 @@ mod tests {
             &session.radial_slot_revolutions(),
             &solid_revolutions::detect_radial_slot_revolutions(entities),
         )?;
-        assert!(std::ptr::eq(units, cache.units(entities)));
+        assert!(std::ptr::eq(
+            units,
+            session
+                .document
+                .indexed_section(0)
+                .ok_or_else(|| anyhow::anyhow!("section missing"))?
+                .units()
+        ));
         assert!(std::ptr::eq(
             index,
-            cache
-                .index
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("index invalidated"))?,
+            session
+                .document
+                .indexed_section(0)
+                .ok_or_else(|| anyhow::anyhow!("index invalidated"))?
+                .index,
         ));
         Ok(())
     }
@@ -321,39 +288,26 @@ mod tests {
         let duplicate = section.clone();
         exchange.data.push(duplicate);
         let session = AnalysisSession::from_exchange(exchange);
-        assert!(
-            session
-                .sections
-                .iter()
-                .all(|cache| cache.index.get().is_none())
-        );
         let signatures = session.solid_surface_signatures();
         assert_eq!(signatures.len(), 2);
         assert_eq!(signatures[0], signatures[1]);
-        let [first, second] = session.sections.as_slice() else {
-            anyhow::bail!("expected exactly two independent caches");
-        };
-        let first_index = first
-            .index
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("first index missing"))?;
-        let second_index = second
-            .index
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("second index missing"))?;
+        let first = session
+            .document
+            .indexed_section(0)
+            .ok_or_else(|| anyhow::anyhow!("first section missing"))?;
+        let second = session
+            .document
+            .indexed_section(1)
+            .ok_or_else(|| anyhow::anyhow!("second section missing"))?;
+        let first_index = first.index;
+        let second_index = second.index;
         assert_eq!(first_index, second_index);
         assert!(!std::ptr::eq(first_index, second_index));
         let revolutions = session.solid_revolutions();
         assert_eq!(revolutions.len(), 2);
         assert_eq!(revolutions[0], revolutions[1]);
-        let first_units = first
-            .units
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("first units missing"))?;
-        let second_units = second
-            .units
-            .get()
-            .ok_or_else(|| anyhow::anyhow!("second units missing"))?;
+        let first_units = first.units();
+        let second_units = second.units();
         assert_eq!(
             first_units.declared_uncertainties_mm(),
             second_units.declared_uncertainties_mm()
@@ -362,7 +316,7 @@ mod tests {
         // Cross-section source identity must survive full CAD report generation.
         let report = session.complete_ir()?;
         assert_eq!(report.body_count, 2);
-        assert_eq!(session.sections.len(), 2);
+        assert_eq!(session.document.len(), 2);
         Ok(())
     }
 
@@ -375,8 +329,9 @@ mod tests {
         let _ = session.formed_sheet_evidence();
         assert!(session.surface_signatures.get().is_none());
 
-        let original =
-            solid_revolutions::detect_solid_surface_signatures(&session.exchange.data[0].entities);
+        let original = solid_revolutions::detect_solid_surface_signatures(
+            &session.document.exchange().data[0].entities,
+        );
         let first = session.solid_surface_signatures();
         assert_eq!(first, original.as_slice());
         assert_ne!(first, []);
@@ -428,10 +383,11 @@ mod tests {
         assert_eq!(signatures.len(), 2);
         assert_eq!(signatures[0], signatures[1]);
         assert!(std::ptr::eq(signatures, session.solid_surface_signatures()));
-        assert_eq!(session.sections.len(), 2);
+        assert_eq!(session.document.len(), 2);
         // Equal IDs must not merge distinct DATA sections or reorder results.
         let standalone = session
-            .exchange
+            .document
+            .exchange()
             .data
             .iter()
             .flat_map(|section| {
@@ -600,10 +556,13 @@ mod tests {
         let session = AnalysisSession::from_bytes(include_bytes!(
             "../validation/fixtures/native_split_ring_hollow_cylinder.step"
         ))?;
-        let (entities, index, _) = session
+        let section = session
+            .document
             .indexed_sections()
             .next()
             .ok_or_else(|| anyhow::anyhow!("no DATA section"))?;
+        let entities = section.entities;
+        let index = section.index;
         let original =
             solid_revolutions::detect_solid_surface_signatures_with_index(entities, index);
         let faces = original
@@ -656,13 +615,10 @@ mod tests {
         let session = AnalysisSession::from_bytes(include_bytes!(
             "../validation/fixtures/native_split_ring_hollow_cylinder.step"
         ))?;
-        let [section] = session.exchange.data.as_slice() else {
+        let [section] = session.document.exchange().data.as_slice() else {
             anyhow::bail!("expected one DATA section");
         };
         let entities = section.entities.as_slice();
-        let [cache] = session.sections.as_slice() else {
-            anyhow::bail!("expected one cache");
-        };
         let iterations = 300;
         let start = Instant::now();
         for _ in 0..iterations {
@@ -672,8 +628,12 @@ mod tests {
         let rebuilt = start.elapsed();
         let start = Instant::now();
         for _ in 0..iterations {
-            black_box(cache.index(entities));
-            black_box(cache.units(entities));
+            let evidence = session
+                .document
+                .indexed_section(0)
+                .ok_or_else(|| anyhow::anyhow!("section missing"))?;
+            black_box(evidence.index);
+            black_box(evidence.units());
         }
         let reused = start.elapsed();
         println!(
@@ -686,7 +646,7 @@ mod tests {
         let session = AnalysisSession::from_bytes(include_bytes!(
             "../validation/fixtures/production_radial_slot.step"
         ))?;
-        let entities = session.exchange.data[0].entities.as_slice();
+        let entities = session.document.exchange().data[0].entities.as_slice();
         let iterations = 96;
         let start = Instant::now();
         for _ in 0..iterations {

@@ -26,7 +26,9 @@ pub mod source;
 pub mod units;
 pub use model_space::StepModelSpace;
 mod rational_complex;
-pub use document::{ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace};
+pub use document::{
+    IndexedCadSection, ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace,
+};
 /// Stable kernel identity assigned while importing STEP topology.
 pub mod provenance;
 /// Typed accounting for what a load kept and what it lost.
@@ -192,8 +194,8 @@ pub struct Table {
     // others
     pub definitional_representation: HashMap<u64, DefinitionalRepresentationHolder>,
 
-    // dummy
-    pub dummy: HashMap<u64, DummyHolder>,
+    // opaque
+    pub opaque: HashMap<u64, OpaqueEntityHolder>,
 
     /// What the table-building pass SWALLOWED: records it refused and then
     /// dropped, tallied per entity type.
@@ -204,7 +206,7 @@ pub struct Table {
     /// entire assembly graph, printed one line per record on stderr, and returned
     /// `Ok`. Read [`EntityLoadReport`] for what the two swallow mechanisms are and
     /// why records with no arm at all are NOT counted here (they are in
-    /// [`Self::dummy`], with their names).
+    /// [`Self::opaque`], with their names).
     pub entity_report: EntityLoadReport,
 }
 
@@ -242,7 +244,7 @@ impl Table {
     ///
     /// These arms are written `if let Parameter::List(p) = .. && p.len() == N`
     /// with no `else`, so before this the record vanished with neither an error
-    /// nor a [`Self::dummy`] entry -- invisible even to the census that went
+    /// nor a [`Self::opaque`] entry -- invisible even to the census that went
     /// looking for losses.
     fn note_unexpected_shape(
         &mut self,
@@ -384,7 +386,7 @@ impl Table {
             // A distinct entity, not a spelling of the above: it carries a
             // fifth attribute (`select_outer`) and its own WHERE rule
             // (`major_radius < minor_radius`). Without this arm the record
-            // fell into `dummy` and every face on it could only be refused as
+            // fell into `opaque` and every face on it could only be refused as
             // `Lookup failed for #<id>`, naming neither class nor reason --
             // 253 corpus faces (spec 011 T1).
             "DEGENERATE_TOROIDAL_SURFACE" => {
@@ -461,7 +463,7 @@ impl Table {
             }
             // A `loop` subtype with no edges at all -- the point boundary at a
             // cone apex, a sphere pole, or a stand-in for the closed torus.
-            // Without this arm the record fell into `dummy` and the WIRE that
+            // Without this arm the record fell into `opaque` and the WIRE that
             // referenced it was discarded by a `filter_map` with no error and
             // no message: the only truly silent drop the spec 011 Phase 0
             // census found, and it bit four in-repo fixtures
@@ -592,9 +594,11 @@ impl Table {
                             representation_item: Deserialize::deserialize(&params[1])?,
                             context_of_items: match &params[2] {
                                 Parameter::Ref(x) => PlaceHolder::Ref(x.clone()),
-                                _ => PlaceHolder::Owned(DummyHolder {
-                                    record: format!("{:?}", params[2]),
-                                    is_simple: true,
+                                _ => PlaceHolder::Owned(OpaqueEntityHolder {
+                                    entity_type: match &params[2] {
+                                        Parameter::Typed { keyword, .. } => keyword.to_string(),
+                                        _ => "<inline context>".into(),
+                                    },
                                 }),
                             },
                         },
@@ -744,11 +748,14 @@ impl Table {
             _ => false,
         };
         if !handled {
-            self.dummy.insert(
+            self.opaque.insert(
                 id,
-                DummyHolder {
-                    record: format!("{records:?}"),
-                    is_simple: false,
+                OpaqueEntityHolder {
+                    entity_type: records
+                        .iter()
+                        .map(|record| record.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("+"),
                 },
             );
         }
@@ -772,11 +779,10 @@ impl Table {
                     || self.push_simple_representations(*id, record)?
                     || self.push_simple_products(*id, record)?;
                 if !handled {
-                    self.dummy.insert(
+                    self.opaque.insert(
                         *id,
-                        DummyHolder {
-                            record: format!("{record:?}"),
-                            is_simple: true,
+                        OpaqueEntityHolder {
+                            entity_type: record.name.clone(),
                         },
                     );
                 }

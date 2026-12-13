@@ -437,7 +437,7 @@ pub struct EdgeLoop {
 /// or a stand-in for the (boundary-less) closed torus.
 ///
 /// It has an arm here purely so the record is ATTRIBUTABLE. Before spec 011 T7
-/// it fell into [`Table::dummy`](crate::step::load::Table::dummy), so
+/// it fell into [`Table::opaque`](crate::step::load::Table::opaque), so
 /// `FaceBoundHolder::bound_holder` looked the id up in `Table::edge_loop`, got
 /// `None`, and the wire was discarded by a `filter_map` **with no error and no
 /// message anywhere** -- the only truly silent drop the spec 011 Phase 0 census

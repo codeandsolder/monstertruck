@@ -356,7 +356,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             assert_eq!(table.oriented_edge.len(), 2);
             assert_eq!(table.surface_curve.len(), 1);
             assert_eq!(table.pcurve.len(), 0);
-            assert!(table.dummy.is_empty());
+            assert!(table.opaque.is_empty());
             let plane_use = <Table as EntityTable<OrientedEdgeHolder>>::get_owned(
                 &table,
                 healed.ids.plane_oriented_edge,
