@@ -740,9 +740,7 @@ impl ParametricSurface3D for NurbsSurface<Vector4> {
     }
 
     fn normal(&self, u: f64, v: f64) -> Vector3 {
-        let pt = self.0.evaluate(u, v);
-        let ud = self.0.derivative_u(u, v);
-        let vd = self.0.derivative_v(u, v);
+        let (pt, ud, vd) = self.0.evaluate_with_first_derivatives(u, v);
         let n = rational_derivative(&[pt, ud]).cross(rational_derivative(&[pt, vd]));
         if n.magnitude2() > KERNEL_EPSILON_SQUARED {
             return n.normalize();
@@ -764,9 +762,7 @@ impl ParametricSurface3D for NurbsSurface<Vector4> {
             if (u2 - u).abs() < eps * 0.5 && (v2 - v).abs() < eps * 0.5 {
                 continue; // Clamped back to the original point.
             }
-            let pt2 = self.0.evaluate(u2, v2);
-            let ud2 = self.0.derivative_u(u2, v2);
-            let vd2 = self.0.derivative_v(u2, v2);
+            let (pt2, ud2, vd2) = self.0.evaluate_with_first_derivatives(u2, v2);
             let n2 = rational_derivative(&[pt2, ud2]).cross(rational_derivative(&[pt2, vd2]));
             if n2.magnitude2() > KERNEL_EPSILON_SQUARED {
                 sum += n2.normalize();
