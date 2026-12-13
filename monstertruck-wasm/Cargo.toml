@@ -28,3 +28,20 @@ monstertruck-topology = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.80"
+
+[features]
+browser-example = ["dep:web-sys", "dep:wasm-bindgen-futures"]
+
+[[bin]]
+name = "mesh-viewer"
+path = "src/bin/mesh-viewer.rs"
+required-features = ["browser-example"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+    "Blob", "BlobPropertyBag", "Document", "Element", "Event", "EventTarget", "File",
+    "FileList", "HtmlAnchorElement", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement",
+    "MouseEvent", "Node", "PointerEvent", "Url", "WebGl2RenderingContext", "WebGlBuffer",
+    "WebGlProgram", "WebGlShader", "WebGlUniformLocation", "Window",
+] }
