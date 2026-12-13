@@ -6,14 +6,14 @@
 
 use super::{
     MeshRecoveryError,
-    component_groups::Groups,
     evidence::{SourceProvenance, separate_closed_components},
     input_polygon_from_ids, welded_source_polygons,
 };
 use crate::{KERNEL_EPSILON, Point3};
+use monstertruck_core::disjoint_set::DenseDisjointSet;
 use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
 use rustc_hash::FxHashMap;
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
 
 /// A geometry-only recovery partition with original polygon provenance.
 #[derive(Debug)]
@@ -30,22 +30,18 @@ pub struct RecoveryMeshComponent<'a> {
 }
 
 pub(super) fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut groups = Groups::new(polygons.len());
+    let mut groups = DenseDisjointSet::new(polygons.len());
     let mut owner = vec![None; vertex_count];
     for (id, polygon) in polygons.iter().enumerate() {
         for &vertex in polygon {
             if let Some(first) = owner[vertex] {
-                groups.join(first, id);
+                groups.union(first, id);
             } else {
                 owner[vertex] = Some(id);
             }
         }
     }
-    let mut members = BTreeMap::<usize, Vec<usize>>::new();
-    for id in 0..polygons.len() {
-        members.entry(groups.root(id)).or_default().push(id);
-    }
-    members.into_values().collect()
+    groups.components()
 }
 
 // A collapsed or otherwise invalid source facet may need the other

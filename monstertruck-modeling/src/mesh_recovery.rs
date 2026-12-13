@@ -71,7 +71,6 @@ pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
     collapsed_aperture_candidates,
 };
-mod component_groups;
 mod component_partition;
 mod narrow_hole;
 mod native_recovery;

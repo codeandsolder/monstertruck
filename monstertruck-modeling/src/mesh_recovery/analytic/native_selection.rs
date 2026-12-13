@@ -9,7 +9,7 @@ use super::{
     RegionBoundaryIndex, SelectedSurfaceProposal, SurfaceCarrier, SurfaceRegionPartition,
     assemble_native,
 };
-use crate::mesh_recovery::component_groups::Groups;
+use monstertruck_core::disjoint_set::DenseDisjointSet;
 use std::collections::BTreeSet;
 mod feedback;
 mod ownership;
@@ -30,10 +30,10 @@ fn affected_groups(
     second: &PartitionAlternative,
 ) -> Vec<usize> {
     let count = evidence.planar_supports.len();
-    let mut groups = Groups::new(count);
+    let mut groups = DenseDisjointSet::new(count);
     for partition in [&first.partition, &second.partition] {
         for (support, &region) in partition.region_by_support.iter().enumerate() {
-            groups.join(support, region);
+            groups.union(support, region);
         }
     }
     let common = first
@@ -61,11 +61,11 @@ fn affected_groups(
             .zip(&alternative.selected)
         {
             if !common.contains(&id) {
-                changed[groups.root(proposal.supports[0])] = true;
+                changed[groups.find(proposal.supports[0])] = true;
             }
         }
     }
-    let atomic = (0..count).map(|id| groups.root(id)).collect::<Vec<_>>();
+    let atomic = (0..count).map(|id| groups.find(id)).collect::<Vec<_>>();
     let mut incident = vec![Vec::new(); evidence.source.positions.len()];
     for (polygon, &support) in evidence.source_planar_support.iter().enumerate() {
         if let Some(vertices) = evidence.source_polygon_vertices(polygon) {
@@ -77,11 +77,11 @@ fn affected_groups(
     for at_vertex in incident {
         if let Some(&seed) = at_vertex.iter().find(|&&id| changed[id]) {
             for id in at_vertex {
-                groups.join(seed, id);
+                groups.union(seed, id);
             }
         }
     }
-    (0..count).map(|id| groups.root(id)).collect()
+    (0..count).map(|id| groups.find(id)).collect()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
