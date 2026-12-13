@@ -2,7 +2,7 @@ use crate::{
     AffinePoint, BoundedCurve, CurveParameter, Cut, GeometryTransform, InnerProduct, Invertible,
     Origin, ParameterDivision1D, ParameterRange, ParametricCurve, Point2, Point3, PolylineCurve,
     SearchNearestParameter, SearchParameter, SearchParameterHint1D, SnapCurveEndpoints, Tolerance,
-    Transformed, Vector2, Zero,
+    Transformed, Zero,
 };
 use monstertruck_core::math::control_point::ControlPoint;
 use num_traits::ToPrimitive;

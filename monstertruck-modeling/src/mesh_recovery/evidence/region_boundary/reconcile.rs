@@ -543,7 +543,7 @@ fn polygon_area(point: impl Fn(usize) -> Point3, ids: &[usize]) -> Vector3 {
     ids.iter()
         .zip(ids.iter().cycle().skip(1))
         .fold(Vector3::new(0.0, 0.0, 0.0), |area, (&a, &b)| {
-            area + (point(a) - origin).cross(&point(b) - origin)
+            area + (point(a) - origin).cross(&(point(b) - origin))
         })
 }
 
