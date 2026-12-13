@@ -5,7 +5,7 @@
 //! recovered solid.
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
-    cap_assembly::{AssemblyFrame, proven_cap_assembly, proven_separated_cap_assembly},
+    cap_assembly::{AssemblyFrame, compose_caps},
 };
 use crate::cad_kernel::CadKernel;
 use crate::math3::{dot, sub};
@@ -117,16 +117,15 @@ fn select_caps(
     (selected.len() >= 2).then_some(selected)
 }
 
-pub(super) fn recover<K: CadKernel>(
-    source: &SourceRecovery<'_, K>,
-    ceiling: Option<u64>,
-) -> Result<Option<CadFragment>> {
-    let solid_id = source.solid_id;
-    let Some(solid) = source.reduced_solid() else {
-        return Ok(None);
-    };
+struct CapPlan {
+    parts: std::sync::Arc<[RecoveredSourceCapExtrusion]>,
+    frame: Option<AssemblyFrame>,
+    replacement: Option<(usize, crate::cad_ir::Profile2d)>,
+}
+
+fn plans(solid: &crate::reduced_brep::ReducedSolid) -> Vec<CapPlan> {
     if solid.validate_closed_topology().is_none() {
-        return Ok(None);
+        return Vec::new();
     }
     let mut seen = HashSet::new();
     let witnesses = solid
@@ -141,7 +140,7 @@ pub(super) fn recover<K: CadKernel>(
         .collect::<Vec<_>>();
     let caps = partial_source_cap_extrusion_candidates(solid);
     let Some(caps) = select_caps(caps, &witnesses) else {
-        return Ok(None);
+        return Vec::new();
     };
     // For more than two components, assemble smaller features before the
     // large host, in a shared local frame. This avoids repeatedly classifying
@@ -157,48 +156,70 @@ pub(super) fn recover<K: CadKernel>(
         [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         witnesses.iter().copied(),
     );
+    let caps: std::sync::Arc<[RecoveredSourceCapExtrusion]> = caps.into();
+    let compact: std::sync::Arc<[RecoveredSourceCapExtrusion]> = compact.into();
     let mut proposals = Vec::new();
+    let mut direct = |parts, frame| {
+        proposals.push(CapPlan {
+            parts,
+            frame,
+            replacement: None,
+        });
+    };
     if caps.len() > 2
         && let Some(frame) = centered
     {
-        proposals.push((compact.as_slice(), Some(frame)));
+        direct(compact.clone(), Some(frame));
     }
-    proposals.push((caps.as_slice(), None));
+    direct(caps.clone(), None);
     if caps.len() == 2
         && let Some(frame) = centered
     {
-        proposals.push((compact.as_slice(), Some(frame)));
+        direct(compact, Some(frame));
     }
-    let mut admitted = None;
-    for (parts, frame) in proposals {
-        if let Some((model, root)) = proven_cap_assembly(parts, frame, source, ceiling)? {
-            admitted = Some((model, root, parts));
-            break;
-        }
+    let separated = super::cap_separation::proposals(&caps);
+    for frame in [None, centered] {
+        proposals.extend(separated.iter().cloned().map(|replacement| CapPlan {
+            parts: caps.clone(),
+            frame,
+            replacement: Some(replacement),
+        }));
     }
-    if admitted.is_none() {
-        for frame in [None, centered] {
-            if let Some((model, root)) =
-                proven_separated_cap_assembly(&caps, frame, source, ceiling)?
-            {
-                admitted = Some((model, root, caps.as_slice()));
-                break;
-            }
-        }
-    }
-    let Some((mut model, root, caps)) = admitted else {
+    proposals
+}
+
+/// Source-cap coverage and separation propose editable material unions
+/// directly from a closed reduced B-rep. Each alternative still requires
+/// independent complete boundary qualification.
+pub fn proposals(
+    solid: &crate::reduced_brep::ReducedSolid,
+) -> impl Iterator<Item = Result<CadFragment>> + '_ {
+    plans(solid).into_iter().map(move |plan| {
+        let replacement = plan
+            .replacement
+            .as_ref()
+            .map(|(index, profile)| (*index, profile));
+        let (model, root) = compose_caps(&plan.parts, plan.frame, replacement)?;
+        Ok(CadFragment {
+            source: CadFragmentSource::SourceCapExtrusionUnion {
+                solid_id: solid.solid_id(),
+                face_ids: solid.faces().map(|face| face.id).collect(),
+                cap_face_ids: plan.parts.iter().map(|cap| cap.cap_face_id).collect(),
+            },
+            model,
+            root,
+        })
+    })
+}
+
+pub(super) fn recover<K: CadKernel>(
+    source: &SourceRecovery<'_, K>,
+    ceiling: Option<u64>,
+) -> Result<Option<CadFragment>> {
+    let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
-    Ok(Some(CadFragment {
-        source: CadFragmentSource::SourceCapExtrusionUnion {
-            solid_id,
-            face_ids,
-            cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
-        },
-        model,
-        root,
-    }))
+    source.first_proven_fragment(solid, proposals(solid), ceiling)
 }
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]

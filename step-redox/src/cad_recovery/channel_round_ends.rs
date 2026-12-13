@@ -152,8 +152,8 @@ fn group<'a>(
                 continue;
             }
             let neighbor = incidence.neighbor(face.id, edge.edge_id)?;
-            if !neighbor.surface_forward
-                && let SurfaceSupport::Cylinder(other) = neighbor.surface
+            if let SurfaceSupport::Cylinder(other) = neighbor.surface
+                && neighbor.surface_forward != other.chart_outward
                 && same_cylinder(cylinder, other)
                 && seen.insert(neighbor.id)
             {
@@ -276,7 +276,7 @@ fn coaxial_ends(frame: RoundFrame, boundaries: &[EndBoundary<'_>]) -> Option<End
         if norm(cross(cylinder.axis, frame.width_axis)) > DIRECTION {
             return None;
         }
-        let slot = if boundary.face.surface_forward {
+        let slot = if boundary.face.surface_forward == cylinder.chart_outward {
             &mut outer
         } else {
             &mut inner
@@ -362,7 +362,7 @@ pub(super) fn detect(
         let SurfaceSupport::Cylinder(cylinder) = face.surface else {
             continue;
         };
-        if face.surface_forward || seen.contains(&face.id) {
+        if face.surface_forward == cylinder.chart_outward || seen.contains(&face.id) {
             continue;
         }
         let Some(frame) = RoundFrame::from_channel(cylinder, channel) else {

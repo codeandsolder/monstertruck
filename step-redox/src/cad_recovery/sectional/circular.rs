@@ -106,13 +106,20 @@ impl RotationalTrim {
         reason = "Certify the entire rotational trim, including all angular and axial partitions."
     )]
     pub(super) fn new(face: &ReducedFace, frame: Frame) -> Option<Self> {
-        let (origin, axis, radius, slope) = match face.surface {
-            SurfaceSupport::Cylinder(c) => (c.axis_origin_mm, c.axis, c.radius_mm, 0.),
+        let (origin, axis, radius, slope, outward) = match face.surface {
+            SurfaceSupport::Cylinder(c) => (
+                c.axis_origin_mm,
+                c.axis,
+                c.radius_mm,
+                0.,
+                face.surface_forward == c.chart_outward,
+            ),
             SurfaceSupport::Cone(c) => (
                 c.reference_origin_mm,
                 c.axis,
                 c.reference_radius_mm,
                 c.semi_angle_rad.tan(),
+                face.surface_forward,
             ),
             _ => return None,
         };
@@ -218,7 +225,7 @@ impl RotationalTrim {
             radius,
             reference_station,
             slope,
-            outward: face.surface_forward,
+            outward,
             generators: generators.into_values().collect(),
             arcs,
         })

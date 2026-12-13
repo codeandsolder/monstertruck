@@ -212,7 +212,7 @@ fn tangent_face(
         Some(TangentFace {
             cylinder,
             face_id: neighbor.id,
-            outward: neighbor.surface_forward,
+            outward: neighbor.surface_forward == cylinder.chart_outward,
             sign: signed.signum(),
         })
     });

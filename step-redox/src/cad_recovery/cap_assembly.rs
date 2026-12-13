@@ -1,6 +1,6 @@
 //! Shared exact source-cap assembly in an optional common rigid frame.
 use super::{
-    SourceRecovery, compose_union_models,
+    compose_union_models,
     solid::{local_frame_transform, recover_source_cap_extrusion_model},
 };
 use crate::cad_ir::{CadModel, CadNode, NodeId, Profile2d};
@@ -55,7 +55,7 @@ impl AssemblyFrame {
     }
 }
 
-fn compose_caps(
+pub(super) fn compose_caps(
     caps: &[RecoveredSourceCapExtrusion],
     frame: Option<AssemblyFrame>,
     replacement: Option<(usize, &Profile2d)>,
@@ -98,35 +98,4 @@ fn compose_caps(
     }
     model.validate()?;
     Ok((model, root))
-}
-/// Replay an exact cap assembly and admit it only after full source proof.
-pub(super) fn proven_cap_assembly<K: crate::cad_kernel::CadKernel>(
-    caps: &[RecoveredSourceCapExtrusion],
-    frame: Option<AssemblyFrame>,
-    source: &SourceRecovery<'_, K>,
-    ceiling: Option<u64>,
-) -> Result<Option<(CadModel, NodeId)>> {
-    let (model, root) = compose_caps(caps, frame, None)?;
-    if !source.proves(&model, root, ceiling).unwrap_or(false) {
-        return Ok(None);
-    }
-    Ok(Some((model, root)))
-}
-
-/// Try plane-separated variants of the same cap cover. The replacement
-/// profile is constructive CAD, not a claim that its new closing line
-/// was an authored source edge. Complete source proof is mandatory.
-pub(super) fn proven_separated_cap_assembly<K: crate::cad_kernel::CadKernel>(
-    caps: &[RecoveredSourceCapExtrusion],
-    frame: Option<AssemblyFrame>,
-    source: &SourceRecovery<'_, K>,
-    ceiling: Option<u64>,
-) -> Result<Option<(CadModel, NodeId)>> {
-    for (index, profile) in super::cap_separation::proposals(caps) {
-        let (model, root) = compose_caps(caps, frame, Some((index, &profile)))?;
-        if source.proves(&model, root, ceiling).unwrap_or(false) {
-            return Ok(Some((model, root)));
-        }
-    }
-    Ok(None)
 }

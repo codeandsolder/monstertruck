@@ -25,6 +25,32 @@ pub struct KernelEditedSourceEvidence {
     pub boundary_shells: usize,
     pub faces: usize,
     pub retained_source_topology: KernelTopologyProvenance,
+    /// Original authored shell members represented by each current native
+    /// face, including those absorbed by same-domain normalization.
+    /// This is lineage, not a one-to-one topology identity mapping.
+    pub source_face_lineage: BTreeMap<KernelTopologyId, BTreeSet<SourceEntity>>,
+}
+
+impl KernelEditedSourceEvidence {
+    /// Resolve the complete authored membership of a current face. Replay
+    /// provenance must never quietly discard a normalized-away member.
+    pub(crate) fn authored_face_ids(&self, native: KernelTopologyId) -> Result<Vec<u64>> {
+        let members = self.source_face_lineage.get(&native).with_context(|| {
+            format!(
+                "native face #{} has no original source lineage",
+                native.raw()
+            )
+        })?;
+        anyhow::ensure!(
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|member| member.data_section == self.source.data_section),
+            "native face #{} has inconsistent source lineage",
+            native.raw()
+        );
+        Ok(members.iter().map(|member| member.id).collect())
+    }
 }
 
 /// Disposable STEP-form analytic view of the current native topology.
