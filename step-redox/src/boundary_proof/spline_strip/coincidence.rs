@@ -684,17 +684,13 @@ mod tests {
         assert_eq!(independent.fully_certified_strip_faces, 24);
         assert_eq!(independent.cap_witnesses.len(), 48);
         assert_eq!(independent.unresolved_strip_faces.len(), 0);
+        // An affine change of the complete knot domain leaves the
+        // physical cap exactly identical, not merely within tolerance.
         assert!(
             independent
                 .cap_witnesses
                 .iter()
-                .any(|witness| witness.bound_mm > 0.)
-        );
-        assert!(
-            independent
-                .cap_witnesses
-                .iter()
-                .all(|witness| witness.bound_mm <= independent.target_bound_mm)
+                .all(|witness| witness.bound_mm.to_bits() == 0.0_f64.to_bits())
         );
         Ok(())
     }

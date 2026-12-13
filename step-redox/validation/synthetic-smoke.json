@@ -360,6 +360,18 @@
       "local_step": "fixtures/synthetic_tapered_relief_array.step",
       "sha256": "291586f1322237c55aae88f2c6a513d591343246c7641c1ce4bb8b6aa0c78463",
       "source_note": "Independent four-station tapered host, 24 shallow cubic blind reliefs, one independently reparameterized cap curve, declared 10 nm precision."
+    },
+    "polynomial_relief_crossings": {
+      "filename": "synthetic_polynomial_relief_crossings.step",
+      "local_step": "fixtures/synthetic_polynomial_relief_crossings.step",
+      "sha256": "a4db26c892c9a6aae43bbe3d6ddf47fa564b1fb12f5507c8c816b4e0b22d7be2",
+      "source_note": "Independent stepped host with through-slot crossing both stations and three 10 um deep or high reliefs with opposing six-pole two-span cubic profiles."
+    },
+    "offset_strap_tip": {
+      "filename": "synthetic_offset_strap_tip.step",
+      "local_step": "fixtures/synthetic_offset_strap_tip.step",
+      "sha256": "a61e28208643cdc7e91752895a2d2a1d92a70dd209c137bb56663c53c3f64d90",
+      "source_note": "Independently authored constant thickness S-bend with unequal radii, 3:4 oblique web and transverse beveled end. Four material-core cap pairs and simpler two-extrusion union."
     }
   },
   "cases": [

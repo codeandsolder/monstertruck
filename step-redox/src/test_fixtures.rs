@@ -190,7 +190,7 @@ pub const RULED_BEND: &[u8] = include_bytes!("../validation/fixtures/synthetic_r
 pub const HOOKED_TUBE: &[u8] = include_bytes!("../validation/fixtures/synthetic_hooked_tube.step");
 
 /// Resolve independently authored cap planes without relying on STEP numbering.
-fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, Vec<u64>)> {
+fn authored_plane_stations(bytes: &[u8], planes: &[([f64; 3], f64)]) -> Result<(u64, Vec<u64>)> {
     let source = ParsedStepSource::parse(bytes)?.exchange;
     let entities = &source.data[0].entities;
     let solid_id = authored_solid_id(entities)?;
@@ -205,27 +205,64 @@ fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, V
     .context("authored solid boundary")?;
     let ids = planes
         .iter()
-        .map(|&(axis, station)| {
+        .map(|&(normal, station)| {
             let faces = reduced
                 .faces()
                 .filter_map(|face| {
                     let crate::brep::SurfaceSupport::Plane(plane) = &face.surface else {
                         return None;
                     };
-                    ((plane.normal[axis].abs() - 1.).abs() < 1e-10
-                        && (plane.origin_mm[axis] - station).abs() < 1e-10)
+                    ((crate::math3::dot(plane.normal, normal).abs() - 1.).abs() < 1e-10
+                        && (crate::math3::dot(plane.origin_mm, normal) - station).abs() < 1e-10)
                         .then_some(face.id)
                 })
                 .collect::<Vec<_>>();
             let &[id] = faces.as_slice() else {
                 anyhow::bail!(
-                    "expected one authored face on axis {axis} at {station}, found {faces:?}"
+                    "expected one authored face with normal {normal:?} at {station}, found {faces:?}"
                 );
             };
             Ok(id)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok((solid_id, ids))
+}
+
+fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, Vec<u64>)> {
+    let planes = planes
+        .iter()
+        .map(|&(axis, station)| {
+            let mut normal = [0.; 3];
+            normal[axis] = 1.;
+            (normal, station)
+        })
+        .collect::<Vec<_>>();
+    authored_plane_stations(bytes, &planes)
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const OFFSET_STRAP_TIP: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_offset_strap_tip.step");
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn authored_offset_strap_caps() -> Result<(u64, [[u64; 2]; 4])> {
+    let (solid, caps) = authored_plane_stations(
+        OFFSET_STRAP_TIP,
+        &[
+            ([0., 1., 0.], 1.8),
+            ([0., 1., 0.], 2.3),
+            ([-0.6, 0.8, 0.], -2.47),
+            ([-0.6, 0.8, 0.], -1.97),
+            ([0., 1., 0.], -0.25),
+            ([0., 1., 0.], 0.25),
+            ([0., 0., 1.], 0.),
+            ([0., 0., 1.], 0.9),
+        ],
+    )?;
+    let [a, b, c, d, e, f, g, h] = caps.as_slice() else {
+        anyhow::bail!("expected eight independent S-bend cap planes");
+    };
+    Ok((solid, [[*a, *b], [*c, *d], [*e, *f], [*g, *h]]))
 }
 
 pub fn authored_ruled_bend_faces() -> Result<(u64, [u64; 2], Vec<u64>)> {

@@ -544,10 +544,40 @@ proc periodic_rails {} {
 # Keep the original cubic u basis. The optional private chart records
 # have been removed, so use a unit v interval for the exact affine sweep:
 # v=0 is the host cap and v=1 is the cutter floor.
-proc encode_spline_strips {path cap_height expected_count} {
+# Recover both stations from the independently authored face's actual
+# boundary vertices, not a separately supplied cap height. A single
+# specimen may have unrelated positive and negative relief heights.
+proc authored_strip_stations {records} {
+    set stations {}
+    dict for {id record} $records {
+        if {![string match "ADVANCED_FACE(*" $record]} {continue}
+        set refs [record_refs $record]
+        set surface [lindex $refs end]
+        if {![string match "SURFACE_OF_LINEAR_EXTRUSION(*" [dict get $records $surface]]} {continue}
+        set heights {}
+        foreach bound [lrange $refs 0 end-1] {
+            set loop [lindex [record_refs [dict get $records $bound]] 0]
+            foreach oriented [record_refs [dict get $records $loop]] {
+                set edge [lindex [record_refs [dict get $records $oriented]] 0]
+                foreach vertex [lrange [record_refs [dict get $records $edge]] 0 1] {
+                    lappend heights [lindex [authored_vertex_xyz $records $vertex] 2]
+                }
+            }
+        }
+        set heights [lsort -real -unique $heights]
+        if {[llength $heights]!=2 || [dict exists $stations $surface]} {
+            error "expected one owned strip with two authored cap stations #$surface"
+        }
+        dict set stations $surface $heights
+    }
+    return $stations
+}
+
+proc encode_spline_strips {path expected_count} {
     lassign [read_authored_step $path] text records
     set next [lindex [lsort -integer [dict keys $records]] end]
     prune_chart_curves records
+    set stations [authored_strip_stations $records]
     set count 0
     dict for {id record} $records {
         if {![regexp {^SURFACE_OF_LINEAR_EXTRUSION\('',#([0-9]+),#([0-9]+)\)$} $record -> curve vector]} {continue}
@@ -559,14 +589,13 @@ proc encode_spline_strips {path cap_height expected_count} {
             ![regexp {^DIRECTION\('',\(-?0\.,-?0\.,-1\.\)\)$} [dict get $records $direction]]} {
             error "unexpected authored cubic extrusion #$id"
         }
+        lassign [dict get $stations $id] base_height cap_height
         set rows {}
-        set depth ""
         foreach pole $poles {
             if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $pole] -> x y z]} {
                 error "unexpected authored pole #$pole"
             }
-            if {$depth eq ""} {set depth [expr {$cap_height-$z}]}
-            if {abs($cap_height-$z-$depth)>1e-14} {error "nonplanar authored profile"}
+            if {abs($base_height-$z)>1e-14} {error "profile is not at the authored lower station"}
             incr next
             dict set records $next "CARTESIAN_POINT('',($x,$y,$cap_height))"
             lappend rows "(#$next,#$pole)"
@@ -594,7 +623,7 @@ proc batched_spline_reliefs {} {
         incr i
     }
     export_fixture synthetic_batched_spline_reliefs $body
-    encode_spline_strips synthetic_batched_spline_reliefs.step 3. 13
+    encode_spline_strips synthetic_batched_spline_reliefs.step 13
 }
 
 # Construct a single shared product representation from the authored
@@ -911,7 +940,7 @@ proc turning_spline_relief {} {
     bcut body host tool
     unifysamedom body body
     export_fixture synthetic_turning_spline_relief body
-    encode_spline_strips synthetic_turning_spline_relief.step 3. 1
+    encode_spline_strips synthetic_turning_spline_relief.step 1
 }
 
 # Independent caps along different axes. Two full curved straps require
@@ -1241,7 +1270,7 @@ proc partitioned_spline_reliefs {} {
     split_cubic_tool tool 2 2 2.8 .2
     bcut body host tool
     export_fixture synthetic_partitioned_cubic body
-    encode_spline_strips synthetic_partitioned_cubic.step 3. 2
+    encode_spline_strips synthetic_partitioned_cubic.step 2
     set path synthetic_partitioned_raw_seam.step
     file copy -force synthetic_partitioned_cubic.step $path
     partition_authored_seam $path {2.7 3.3125 2.8} {2.7 3.3125 3.}
@@ -1262,7 +1291,7 @@ proc partitioned_spline_reliefs {} {
     bcut body host tool
     unifysamedom body body
     export_fixture synthetic_multispan_cubic body
-    encode_spline_strips synthetic_multispan_cubic.step 3. 1
+    encode_spline_strips synthetic_multispan_cubic.step 1
 }
 
 # Twenty-four shallow pockets on a non-prismatic four-station host.
@@ -1282,7 +1311,7 @@ proc tapered_relief_array {} {
     set name synthetic_tapered_relief_array
     export_fixture $name body
     set path $name.step
-    encode_spline_strips $path 3. 24
+    encode_spline_strips $path 24
     lassign [read_authored_step $path] text records
     set changed 0
     set uncertainty 0
@@ -1308,6 +1337,76 @@ proc tapered_relief_array {} {
     }
     if {$changed!=1 || $uncertainty!=1} {error "expected one independently recharted cap and one precision declaration"}
     write_authored_step $path $text $records
+}
+
+# Two independently authored cubic C1 curves turn within their control
+# hulls, while the two opposing profile sides remain strictly disjoint.
+proc double_arch_tool {name x y z depth} {
+    uplevel 1 {
+        polyline side0 0 0 0 2 0 0
+        bsplinecurve arch1 3 3 0 4 .5 2 1 4 2 0 0 1 2.8 .2 0 1 2.1 .7 0 1 2.8 1.3 0 1 2.8 1.8 0 1 2 2 0 1
+        mkedge side1 arch1
+        polyline side2 2 2 0 0 2 0
+        bsplinecurve arch2 3 3 0 4 .5 2 1 4 0 2 0 1 -.8 1.8 0 1 -.1 1.3 0 1 -.8 .7 0 1 -.8 .2 0 1 0 0 0 1
+        mkedge side3 arch2
+        wire outline side0 side1 side2 side3
+        mkplane profile outline
+    }
+    uplevel 1 [list prism $name profile 0 0 $depth]
+    uplevel 1 [list ttranslate $name $x $y $z]
+}
+proc polynomial_relief_crossings {} {
+    box base 14 12 3
+    box raised 7 0 3 7 12 1.5
+    bfuse host base raised
+    unifysamedom host host
+    # A through slot crossing the material on both stations must not be
+    # swallowed by the shallow feature's extrusion-core candidate.
+    box slot 5.5 4 0 3 3 4.5
+    bcut host host slot
+    double_arch_tool tool 2 1 2.99 .01
+    bcut body host tool
+    double_arch_tool tool 2 8 3 .01
+    bfuse body body tool
+    double_arch_tool tool 10 5 4.49 .01
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_polynomial_relief_crossings body
+    encode_spline_strips synthetic_polynomial_relief_crossings.step 6
+}
+
+# Two opposing tangent bends at a 3:4 slope, unequal bend radii,
+# and a transverse beveled terminal. The three planar material
+# spans have their own thickness cap pairs, while the full width
+# pair spans the entire S-profile.
+proc offset_strap_tip {} {
+    set angle_pi [expr {acos(-1)}]
+    set angle [expr {atan2(.6,.8)}]
+    set left0 [expr {-$angle_pi/2}]
+    set left1 [expr {$angle-$angle_pi/2}]
+    set right0 [expr {$angle_pi/2}]
+    set right1 [expr {$angle+$angle_pi/2}]
+    foreach {side r1 r2 start_y end_y} {inside 1.25 1.5 .25 2.3 outside 1.75 1.0 -.25 1.8} {
+        polyline ${side}_start 0 $start_y 0 3.2 $start_y 0
+        circle c1 3.2 1.5 0 0 0 1 1 0 0 $r1
+        mkedge ${side}_arc1 c1 $left0 $left1
+        polyline ${side}_slope [expr {3.2+.6*$r1}] [expr {1.5-.8*$r1}] 0 [expr {6.85-.6*$r2}] [expr {.8+.8*$r2}] 0
+        circle c2 6.85 .8 0 0 0 1 1 0 0 $r2
+        mkedge ${side}_arc2 c2 $right0 $right1
+        polyline ${side}_end 6.85 $end_y 0 8.45 $end_y 0
+    }
+    polyline first_cap 0 -.25 0 0 .25 0
+    polyline last_cap 8.45 1.8 0 8.45 2.3 0
+    wire profile inside_start inside_arc1 inside_slope inside_arc2 inside_end last_cap outside_end outside_arc2 outside_slope outside_arc1 outside_start first_cap
+    mkplane f profile
+    prism strap f 0 0 .9
+    polyline nose_wire 8.45 1.8 0 8.8 1.8 .3 8.8 1.8 .6 8.45 1.8 .9 8.45 1.8 0
+    mkplane nose_face nose_wire
+    prism nose nose_face 0 .5 0
+    bfuse body strap nose
+    unifysamedom body body
+    export_fixture synthetic_offset_strap_tip body
+    encode_3d_carriers synthetic_offset_strap_tip.step
 }
 
 if {[catch {
@@ -1345,6 +1444,8 @@ if {[catch {
     nested_cubic_reliefs
     partitioned_spline_reliefs
     tapered_relief_array
+    polynomial_relief_crossings
+    offset_strap_tip
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

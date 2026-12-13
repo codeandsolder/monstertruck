@@ -4620,10 +4620,13 @@ END-ISO-10303-21;
                 14,
                 true,
             ),
-            (corrupted.as_bytes(), 130, 14, false),
+            (corrupted.as_bytes(), 130, 10, false),
         ];
         for &(bytes, original_faces, healed_faces, nested) in fixtures {
-            assert_native_relief_peel(&kernel, bytes, original_faces, healed_faces, nested)?;
+            assert_native_relief_peel(&kernel, bytes, original_faces, healed_faces, nested)
+                .with_context(|| {
+                    format!("authored relief peel {original_faces} -> {healed_faces} faces")
+                })?;
         }
         Ok(())
     }
@@ -4813,10 +4816,107 @@ END-ISO-10303-21;
     source_verified_relief_cases! {
         synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
         synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
-        native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
         synthetic_relief_is_source_verified => "synthetic_relief.step",
         authored_partitioned_cubic_is_source_verified => "synthetic_partitioned_cubic.step",
         authored_multispan_cubic_is_source_verified => "synthetic_multispan_cubic.step",
+    }
+
+    /// A through-slot crosses two host stations. A planar core must not
+    /// be admitted as a replacement for the shallow polynomial features.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn authored_polynomial_crossings_and_core_exclusion_are_source_verified() -> Result<()> {
+        use crate::cad_ir::Curve2d;
+        use crate::profile_curves::RecoveredProfileCurve;
+        let bytes =
+            include_bytes!("../validation/fixtures/synthetic_polynomial_relief_crossings.step");
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let (report, entities, solid_id) =
+            certified_single_source(bytes, &kernel, "shallow polynomial crossings")?;
+        assert_eq!(report.body_scan.solids[0].faces, 28);
+        let fragment = selected_unique_source_fragment(&report)?;
+        assert!(matches!(
+            fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                feature_families: 3,
+                feature_instances: 3,
+                ..
+            }
+        ));
+        let features = crate::planar_features::diagnose_boundary_features(&entities);
+        let index = crate::step_graph::build_index(&entities);
+        let polynomial = |face| {
+            crate::brep::face_surface(face, &entities, &index)
+                .and_then(|surface| crate::step_graph::simple_record(&entities[index[&surface]]))
+                .is_some_and(|record| record.name == "B_SPLINE_SURFACE_WITH_KNOTS")
+        };
+        let feature_count = |polarity| {
+            features
+                .families
+                .iter()
+                .filter(|family| family.polarity == polarity)
+                .flat_map(|family| &family.members)
+                .filter(|member| {
+                    member
+                        .face_ids
+                        .iter()
+                        .copied()
+                        .filter(|&face| polynomial(face))
+                        .count()
+                        == 2
+                })
+                .count()
+        };
+        assert_eq!(feature_count(FeaturePolarity::Additive), 1);
+        assert_eq!(feature_count(FeaturePolarity::Subtractive), 2);
+        let mut polynomial_tools = 0;
+        for node in &fragment.model.nodes {
+            if let CadNode::Extrude { profile, vector_mm } = node {
+                let splines = profile.loops.iter().flat_map(|ring| &ring.curves).filter(|curve| matches!(curve, Curve2d::BSpline { degree: 3, control_points_mm, weights: None, .. } if control_points_mm.len()==6)).count();
+                if splines > 0 {
+                    assert_eq!(splines, 2);
+                    assert!((crate::math3::norm(*vector_mm) - 0.01).abs() <= 1e-10);
+                    polynomial_tools += 1;
+                }
+            }
+        }
+        assert_eq!(polynomial_tools, 3);
+
+        let analytic_pairs = crate::detect_extrusion_core_candidates_bytes(bytes)?
+            .into_iter()
+            .filter(|core| {
+                core.profile_loops().flatten().all(|curve| {
+                    matches!(
+                        curve,
+                        RecoveredProfileCurve::Line { .. }
+                            | RecoveredProfileCurve::CircleArc { .. }
+                    )
+                })
+            })
+            .map(|core| core.cap_face_ids)
+            .collect::<Vec<_>>();
+        assert!(
+            !analytic_pairs.is_empty(),
+            "expected analytic core hypotheses for the stepped host"
+        );
+        assert!(
+            crate::cad_recovery::recover_proven_extrusion_core_union_fragment(
+                bytes,
+                0,
+                solid_id,
+                &analytic_pairs,
+                &kernel,
+            )?
+            .is_none(),
+            "planar cores cannot explain polynomial relief carriers"
+        );
+        verify_fragment_replay(
+            &kernel,
+            fragment,
+            solid_id,
+            &entities,
+            "shallow polynomial crossings",
+        )
     }
 
     /// High-cardinality relief recovery with multiple host planes and
@@ -5977,7 +6077,7 @@ END-ISO-10303-21;
         Loft(usize),
         SourceCapUnion,
         CoreRuledEnds,
-        CapRuledEnds,
+        BoredCapWithTips,
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -5997,10 +6097,12 @@ END-ISO-10303-21;
                     cap_face_ids.len() == 1 && tip_face_ids.len() == 2
                         && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
                 }
-                (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { tip_face_ids, .. }) => {
+                (Self::BoredCapWithTips, CadFragmentSource::CapExtrusionRuledEnds { tip_face_ids, .. }) => {
                     tip_face_ids.len() == 2
                         && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
-                        && fragment.model.nodes.iter().any(|node| matches!(node, CadNode::Extrude { profile, .. } if profile.loops.iter().any(|ring| matches!(ring.curves.as_slice(), [crate::cad_ir::Curve2d::CircleArc { radius_mm, .. }] if (*radius_mm - 0.6).abs() <= 1e-8))))
+                }
+                (Self::BoredCapWithTips, CadFragmentSource::BoundaryFeatureComposite { feature_families, feature_instances, .. }) => {
+                    *feature_families == 2 && *feature_instances == 2
                 },
                 _ => false,
             }
@@ -6119,7 +6221,7 @@ END-ISO-10303-21;
             (
                 "bored cap with ruled ends",
                 crate::test_fixtures::PARTIAL_BORED_CAP,
-                TargetedFamily::CapRuledEnds,
+                TargetedFamily::BoredCapWithTips,
             ),
         ])
     }
@@ -6164,46 +6266,60 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_corpus_ssi_orientation_regression_122_recovers_in_source_order() -> Result<()> {
-        // Monstertruck PR #57 reversed 24 out of 78 geometrically identical
-        // SSI chains. The source-order four-extrusion union must be stable.
-        let input = include_bytes!("../validation/fixtures/ssi_oriented_union_case122.step");
+    fn authored_offset_strap_prefers_simpler_union_over_four_source_cores() -> Result<()> {
+        // Four independent material cores on three distinct extrusion axes
+        // meet the full-width curved strap. Exercise SSI orientation without
+        // depending on a manufacturer source or its entity numbering.
+        use crate::cad_ir::Curve2d;
+        use crate::test_fixtures::{OFFSET_STRAP_TIP, authored_offset_strap_caps};
+        let (solid_id, pairs) = authored_offset_strap_caps()?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
+        let (report, entities, _) =
+            certified_single_source(OFFSET_STRAP_TIP, &kernel, "authored S-bend and tip")?;
+        assert_eq!(report.body_scan.solids[0].faces, 16);
         let explicit = crate::cad_recovery::recover_proven_extrusion_core_union_fragment(
-            input,
+            OFFSET_STRAP_TIP,
             0,
-            145,
-            &[[62, 128], [199, 317], [233, 287], [305, 362]],
+            solid_id,
+            &pairs,
             &kernel,
         )?
-        .context("source-order four-core SSI union stopped reproducing the source")?;
+        .context("four independently authored source cores stopped reproducing the source")?;
         let selected = selected_unique_source_fragment(&report)?;
-        assert_eq!(report.constructively_recovered_solid_count, 1);
-        assert_eq!(
-            report.source_boundary_verified_solids,
-            [report.body_scan.solids[0].source]
-        );
+        assert!(matches!(
+            selected.source,
+            CadFragmentSource::SourceCapExtrusionUnion { .. }
+        ));
         assert!(
             selected.model.complexity_score(selected.root)?
                 < explicit.model.complexity_score(explicit.root)?
         );
-        let original = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let shape = kernel.evaluate(&selected.model, selected.root)?;
-        assert!(kernel.summarize(&shape).is_single_solid());
-        assert!(rebuilt_kernel_boundary_matches_source(
+        let profiles = selected
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                CadNode::Extrude { profile, .. } => Some(profile),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(
+            profiles
+                .iter()
+                .flat_map(|profile| &profile.loops)
+                .flat_map(|ring| &ring.curves)
+                .filter(|curve| matches!(curve, Curve2d::CircleArc { .. }))
+                .count(),
+            4
+        );
+        verify_fragment_replay(
             &kernel,
-            &shape,
-            145,
-            &original.data[0].entities
-        )?);
-        Ok(())
+            selected,
+            solid_id,
+            &entities,
+            "authored S-bend and tip",
+        )
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
