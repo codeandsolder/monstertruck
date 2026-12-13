@@ -284,16 +284,23 @@ where
     let lo = bounds.min();
     let hi = bounds.max();
     let pad = residual_limit + tolerances.length;
+    if !pad.is_finite()
+        || pad < 0.0
+        || !(0..point.dimension()).all(|axis| {
+            lo[axis].is_finite()
+                && hi[axis].is_finite()
+                && lo[axis] <= hi[axis]
+                && point[axis].is_finite()
+        })
+    {
+        return true;
+    }
     !(0..point.dimension()).any(|axis| {
         let lower = lo[axis];
         let upper = hi[axis];
         let coordinate = point[axis];
         let slack = 8.0 * f64::EPSILON * lower.abs().max(upper.abs()).max(coordinate.abs());
-        lower.is_finite()
-            && upper.is_finite()
-            && lower <= upper
-            && coordinate.is_finite()
-            && (coordinate < lower - (pad + slack) || coordinate > upper + (pad + slack))
+        coordinate < lower - (pad + slack) || coordinate > upper + (pad + slack)
     })
 }
 
