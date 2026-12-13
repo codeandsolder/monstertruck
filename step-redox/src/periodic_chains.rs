@@ -1004,7 +1004,7 @@ fn overlay_site_alignment(
 /// The proven family assignment and stretch classification depend on the
 /// candidate pitch, not on the trial phase. Build them once per candidate.
 /// Contiguous, candidate-invariant evidence for the hot gap loop. The
-/// source FaceGeom map is only needed to construct it once, not once per
+/// source `FaceGeom` map is only needed to construct it once, not once per
 /// face and phase. Retain the original remaining-set traversal order.
 struct AxialFace {
     id: u64,
