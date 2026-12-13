@@ -5,7 +5,7 @@
 use super::{RationalScrewGroove, ScrewStockBand};
 use crate::{
     brep::{CircleSupport, CurveSupport, OrientedEdgeUse},
-    circular_edges::circle_edge_sweep,
+    circular_edges::{circle_edge_sweep, normalize_circular_edge},
     kernel_source_load::{KernelTopologyId, KernelTopologyProvenance},
     kernel_topology::{
         KernelFaceBoundaryReplacement, KernelFaceSplice, KernelNewEdge, KernelPatchCurve,
@@ -291,7 +291,12 @@ fn external_ring(
     let mut seams = [None; 2];
     for rim in rims {
         let e = rim.edge;
-        let CurveSupport::Circle(source_circle) = e.support else {
+        // The stock carrier fixes the target circle independently. Accept
+        // rational rims only after proving their complete bounded traversal,
+        // not merely fitting their endpoints or control polygon.
+        let normalized = normalize_circular_edge(e, Some(circle), TOL)
+            .context("noncircular external stock rim")?;
+        let CurveSupport::Circle(source_circle) = normalized.support else {
             anyhow::bail!("noncircular external stock rim");
         };
         ensure!(
@@ -303,7 +308,7 @@ fn external_ring(
                     <= TOL,
             "external rim is not on the restored exact circle"
         );
-        let sweep = circle_edge_sweep(e, source_circle, TOL)
+        let sweep = circle_edge_sweep(&normalized, source_circle, TOL)
             .context("invalid bounded stock rim")?
             * Vector3::from(source_circle.normal).dot(frame.axis).signum();
         ensure!(
