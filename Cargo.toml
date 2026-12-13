@@ -143,8 +143,8 @@ cadmpeg-container = { git = "https://github.com/codeandsolder/cargo-patches.git"
 png = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ksp-image-codecs" }
 zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "1ec3a5612ee28803a7756fa52bd013389507a2db" }
 # Published family: spade and gpu-allocator use the same Hashbrown as wgpu.
-spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
-gpu-allocator = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
+spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.2" }
+gpu-allocator = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.2" }
 # Keep Wayland support and window decorations while aligning native dependencies.
 winit = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
 wayland-backend = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
