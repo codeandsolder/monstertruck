@@ -64,7 +64,7 @@ log = "0.4"
 matext4cgmath = "0.1"
 meshoptimizer-rs = { version = "=0.2.20", features = ["clusterlod"] }
 num-traits = "0.2"
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 parking_lot = "0.13"
 pollster = "1.0"
 proc-macro-crate = "3"
