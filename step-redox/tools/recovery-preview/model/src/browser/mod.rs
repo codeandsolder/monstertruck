@@ -1,6 +1,7 @@
 //! Retained browser presentation shared by both inspection applications.
 mod sketch;
 mod virtual_rows;
+pub mod worker;
 
 pub use sketch::{profile_sketches_for_node, render_profile_sketches};
 pub use virtual_rows::VirtualRows;

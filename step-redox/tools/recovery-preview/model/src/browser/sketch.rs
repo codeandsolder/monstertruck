@@ -35,17 +35,20 @@ fn figure(doc: &Document, sketch: &ProfileSketch) -> Result<Element, JsValue> {
         }
     }
     if !min.iter().chain(&max).all(|value| value.is_finite()) {
-        figure.append_child(&element(
-            doc,
-            "p",
-            "",
-            Some(
-                sketch
-                    .error
-                    .as_deref()
-                    .unwrap_or("No drawable profile curves"),
-            ),
-        )?)?;
+        figure.append_child(
+            element(
+                doc,
+                "p",
+                "",
+                Some(
+                    sketch
+                        .error
+                        .as_deref()
+                        .unwrap_or("No drawable profile curves"),
+                ),
+            )?
+            .as_ref(),
+        )?;
         return Ok(figure);
     }
     let [width, height] = std::array::from_fn(|i| max[i] - min[i]);
@@ -129,15 +132,18 @@ fn figure(doc: &Document, sketch: &ProfileSketch) -> Result<Element, JsValue> {
             .map(|[x, y]| format!("{x},{}", -y))
             .collect::<Vec<_>>()
             .join(" ");
-        drawing.append_child(&svg(
-            doc,
-            "polyline",
-            &[
-                ("class", "profile-curve"),
-                ("points", &points),
-                ("vector-effect", "non-scaling-stroke"),
-            ],
-        )?)?;
+        drawing.append_child(
+            svg(
+                doc,
+                "polyline",
+                &[
+                    ("class", "profile-curve"),
+                    ("points", &points),
+                    ("vector-effect", "non-scaling-stroke"),
+                ],
+            )?
+            .as_ref(),
+        )?;
     }
     figure.append_child(&drawing)?;
     let count = sketch.loops.len();
@@ -154,7 +160,7 @@ fn figure(doc: &Document, sketch: &ProfileSketch) -> Result<Element, JsValue> {
             " · Rotation axis projected"
         });
     }
-    figure.append_child(&element(doc, "div", "profile-caption", Some(&note))?)?;
+    figure.append_child(element(doc, "div", "profile-caption", Some(&note))?.as_ref())?;
     Ok(figure)
 }
 
@@ -162,7 +168,7 @@ fn figure(doc: &Document, sketch: &ProfileSketch) -> Result<Element, JsValue> {
 pub fn render_sketches(doc: &Document, sketches: &[ProfileSketch]) -> Result<Element, JsValue> {
     let root = element(doc, "div", "profile-sketches", None)?;
     for sketch in sketches {
-        root.append_child(&figure(doc, sketch)?)?;
+        root.append_child(figure(doc, sketch)?.as_ref())?;
     }
     Ok(root)
 }

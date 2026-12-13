@@ -50,7 +50,17 @@ fi
 mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
-cp "$tool/web/"{index.html,style.css,app.js,worker.js,viewport.js,lod.html,lod.css,lod.js,lod-worker.js,file-drop.js,lod-policy.js,lod-budget.js} "$staging/"
+cp "$tool/web/"{index.html,style.css,app.js,viewport.js,lod.html,lod.css,lod.js,file-drop.js,lod-policy.js,lod-budget.js} "$staging/"
+# Trunk supplies the generated ES-module worker bootstraps.
+trunk build --config "$tool/Trunk.toml" --release --locked --dist "$staging/workers"
+for name in recovery-worker lod-worker; do
+    for extension in .js _bg.wasm _loader.js; do
+        mv "$staging/workers/$name$extension" "$staging/"
+    done
+done
+# Preserve any generated wasm-bindgen snippets referenced by worker modules.
+if [[ -d "$staging/workers/snippets" ]]; then mv "$staging/workers/snippets" "$staging/"; fi
+rm -r "$staging/workers"
 mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport" "$staging/pkg/lod" "$staging/pkg/model"
 bash "$tool/copy-examples.sh" "$monstertruck/step-redox/validation/fixtures" "$staging/examples"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"

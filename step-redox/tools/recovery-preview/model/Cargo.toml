@@ -16,7 +16,7 @@ serde_json.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Window", "Document", "DocumentFragment", "Element", "HtmlElement", "Node", "Event", "EventTarget", "KeyboardEvent", "FocusOptions", "ResizeObserver", "CssStyleDeclaration", "console"] }
+web-sys = { workspace = true, features = ["Window", "Document", "DocumentFragment", "Element", "HtmlElement", "Node", "Event", "EventTarget", "KeyboardEvent", "FocusOptions", "ResizeObserver", "CssStyleDeclaration", "console", "DedicatedWorkerGlobalScope", "WorkerGlobalScope", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "ErrorEvent"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true

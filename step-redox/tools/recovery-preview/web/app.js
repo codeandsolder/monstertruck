@@ -1,5 +1,5 @@
 import {installFileDrop} from "./file-drop.js";
-import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
+import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,WorkerClient,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
 import {inspectionView} from "./viewport.js";
 await initInspectionModel();
 const $ = id => document.getElementById(id);
@@ -113,10 +113,10 @@ function resetDocument() {
 }
 function newWorker() {
   worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;pendingGraphReplay=undefined;nativeControls();
-  const current=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
+  const current=new WorkerClient("./recovery-worker_loader.js",
+    data=>{if(worker===current)onWorker(data);},
+    message=>{if(worker===current)workerFailed("Worker error: "+message);});
   worker=current;
-  current.onmessage=({data})=>{if(worker===current)onWorker(data);};
-  current.onerror=e=>{if(worker!==current)return;workerFailed("Worker error: "+e.message);};
 }
 async function openFile(input) {
   documentIntent++;file=input;const token=++request;pendingBody=null;reopening=false;newWorker();resetDocument();setBusy(true);

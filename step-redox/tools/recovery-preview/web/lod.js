@@ -2,7 +2,7 @@ import {BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
-import initInspectionModel,{VirtualRows} from "./pkg/model/monstertruck_inspection_model.js";
+import initInspectionModel,{VirtualRows,WorkerClient} from "./pkg/model/monstertruck_inspection_model.js";
 import initLod,{LodBudgetCatalogue,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
 await Promise.all([initLod(),initInspectionModel()]);
 const $=id=>document.getElementById(id);
@@ -148,9 +148,10 @@ function reset(){
 }
 function newWorker(){
   worker?.terminate();
-  const current=new Worker(new URL("./lod-worker.js",import.meta.url),{type:"module"});
-  worker=current;current.onmessage=({data})=>{if(worker===current&&data.request===request)onWorker(data);};
-  current.onerror=e=>{if(worker===current){activity("Worker error: "+e.message);busy=false;controls();}};
+  const current=new WorkerClient("./lod-worker_loader.js",
+    data=>{if(worker===current&&data.request===request)onWorker(data);},
+    message=>{if(worker===current){activity("Worker error: "+message);busy=false;controls();}});
+  worker=current;
 }
 function readSettings(){
   const budget=Number($("budget").value),extent=extentNow();
