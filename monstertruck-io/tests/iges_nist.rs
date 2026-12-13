@@ -6,6 +6,8 @@
 
 #![cfg(feature = "iges")]
 
+use cadmpeg_core::decode::DecodeDepth;
+use cadmpeg_ir::codec::{Codec, DecodeOptions};
 use monstertruck_io::{Error, iges};
 
 fn fixture() -> std::path::PathBuf {
@@ -39,8 +41,6 @@ fn successful_iges_decode_preserves_loss_details() {
     // Compare with the public codec report, including both codec-specific
     // and shared decode losses. A format-prefix assumption drops valid
     // quarantine diagnostics from the newer decoder.
-    use cadmpeg_core::decode::DecodeDepth;
-    use cadmpeg_ir::codec::{Codec, DecodeOptions};
     let mut file = std::fs::File::open(fixture()).expect("open source");
     let decoded = cadmpeg_codec_iges::IgesCodec
         .decode(
@@ -61,7 +61,7 @@ fn successful_iges_decode_preserves_loss_details() {
             format!("{:?}", actual.severity),
             format!("{:?}", original.severity)
         );
-        assert!(!actual.message.is_empty());
+        assert_ne!(actual.message, "");
     }
     assert!(
         recovered
