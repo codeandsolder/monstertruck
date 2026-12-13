@@ -950,9 +950,11 @@ impl PolicyEditor {
 
     pub fn reset(&self, defaults: JsValue, config: JsValue) -> Result<(), JsValue> {
         let busy = self.0.draft.borrow().busy;
+        let config = optional(&config)?;
         self.0.draft.replace(Draft {
             defaults: optional(&defaults)?,
-            config: optional(&config)?,
+            applied: config.clone(),
+            config,
             busy,
             ..Draft::default()
         });
