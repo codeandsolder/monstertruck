@@ -14,7 +14,8 @@ use crate::step_entities::{
     entity_ref, patch_presentation_lists, push_point, push_simple, representation_items_and_context,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
+    indexed_entity_ordinal, simple_record, simple_record_mut,
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -775,7 +776,7 @@ fn coplanar_feature_cap_holes(
         let [bound_id] = bounds.as_slice() else {
             return None;
         };
-        let record = simple_record(&entities[*index.get(bound_id)?])?;
+        let record = simple_record(indexed_entity(*bound_id, entities, index)?)?;
         if !matches!(record.name.as_str(), "FACE_OUTER_BOUND" | "FACE_BOUND") {
             return None;
         }
@@ -801,10 +802,7 @@ fn reversed_tool_face(
     index: &HashMap<u64, usize>,
     next_id: &mut u64,
 ) -> Result<u64> {
-    let record = index
-        .get(&face)
-        .and_then(|&position| entities.get(position))
-        .filter(|entity| entity_id(entity) == face)
+    let record = indexed_entity(face, entities, index)
         .and_then(simple_record)
         .ok_or_else(|| anyhow::anyhow!("invalid tool face #{face}"))?
         .clone();
@@ -817,10 +815,7 @@ fn reversed_tool_face(
     for bound_ref in bounds {
         let bound = entity_ref_value(bound_ref)
             .ok_or_else(|| anyhow::anyhow!("invalid bound reference on tool face #{face}"))?;
-        let record = index
-            .get(&bound)
-            .and_then(|&position| entities.get(position))
-            .filter(|entity| entity_id(entity) == bound)
+        let record = indexed_entity(bound, entities, index)
             .and_then(simple_record)
             .ok_or_else(|| anyhow::anyhow!("invalid tool bound #{bound}"))?
             .clone();
@@ -937,10 +932,10 @@ pub fn materialize_boundary_feature_tools_from_report(
             let Some(frame) = plane_frame(host_id, entities, index, metric) else {
                 bail!("feature host face #{host_id} is not a supported plane");
             };
-            let Some(&bound_index) = index.get(&bound_id) else {
+            let Some(bound_entity) = indexed_entity(bound_id, entities, index) else {
                 bail!("feature interface bound #{bound_id} is missing");
             };
-            let Some(bound_record) = simple_record(&entities[bound_index]) else {
+            let Some(bound_record) = simple_record(bound_entity) else {
                 bail!("feature interface bound #{bound_id} is complex");
             };
             if bound_record.name != "FACE_BOUND" && bound_record.name != "FACE_OUTER_BOUND" {
@@ -1061,7 +1056,9 @@ pub fn materialize_boundary_feature_tools_from_report(
             ],
         );
 
-        let Some(&representation_index) = initial_index.get(&representation_id) else {
+        let Some(representation_index) =
+            indexed_entity_ordinal(representation_id, entities, initial_index)
+        else {
             bail!("feature representation #{representation_id} is missing");
         };
         if !append_refs_to_list_param(&mut entities[representation_index], 1, &[tool_solid]) {
@@ -1300,13 +1297,9 @@ pub fn apply_boundary_feature_peel_plan(
         }));
     let mut edits = BTreeMap::<usize, HashSet<u64>>::new();
     for (id, ids, expected_types) in removals {
-        let ordinal = *index
-            .get(&id)
-            .ok_or_else(|| anyhow::anyhow!("missing feature record #{id}"))?;
-        let record = entities
-            .get(ordinal)
-            .filter(|entity| entity_id(entity) == id)
-            .and_then(simple_record)
+        let ordinal = indexed_entity_ordinal(id, entities, index)
+            .ok_or_else(|| anyhow::anyhow!("missing or stale feature record #{id}"))?;
+        let record = simple_record(&entities[ordinal])
             .filter(|record| expected_types.contains(&record.name.as_str()))
             .ok_or_else(|| anyhow::anyhow!("stale or invalid feature record #{id}"))?;
         let Parameter::List(params) = &record.parameter else {
@@ -1852,10 +1845,8 @@ fn collect_shell_contexts(
         };
 
         for item in items {
-            let Some(&item_idx) = index.get(&item) else {
-                continue;
-            };
-            let Some(item_record) = simple_record(&entities[item_idx]) else {
+            let Some(item_record) = indexed_entity(item, entities, index).and_then(simple_record)
+            else {
                 continue;
             };
             match item_record.name.as_str() {
@@ -1903,9 +1894,8 @@ fn is_closed_shell(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> bool {
-    index
-        .get(&shell_id)
-        .and_then(|idx| simple_record(&entities[*idx]))
+    indexed_entity(shell_id, entities, index)
+        .and_then(simple_record)
         .is_some_and(|record| record.name == "CLOSED_SHELL")
 }
 

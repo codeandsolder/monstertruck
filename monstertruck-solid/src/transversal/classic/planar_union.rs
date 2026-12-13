@@ -4,7 +4,10 @@
 //! and overlapping selected cells are unified by nonzero material occupancy,
 //! never by parity or by discarding positional face indices.
 
-use super::divide_face::{create_parameter_boundary_on_surface, project_certified_edge_walk};
+use super::divide_face::{
+    create_parameter_boundary_on_surface, project_certified_edge_walk,
+    reconcile_local_wire_uv_closure,
+};
 use super::faces_classification::BooleanRegion;
 use super::loops_store::{
     certified_circular_cylinder, common_circular_extrusion_cylinder, common_ruled_extrusion_strip,
@@ -175,39 +178,32 @@ fn project_cylinder_wire<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 }
 
 fn signed_area(poly: &[Point2]) -> f64 {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .map(|(start, end)| start.x.mul_add(end.y, -end.x * start.y))
-        .sum::<f64>()
+    monstertruck_planar::domain::polygon_area_twice(poly.iter().map(|point| [point.x, point.y]))
         * 0.5
 }
 
-fn winding(poly: &[Point2], point: Point2) -> isize {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .fold(0_isize, |count, (start, end)| {
-            let side = (end.x - start.x)
-                .mul_add(point.y - start.y, -(end.y - start.y) * (point.x - start.x));
-            if start.y <= point.y && end.y > point.y && side > 0.0 {
-                count + 1
-            } else if end.y <= point.y && start.y > point.y && side < 0.0 {
-                count - 1
-            } else {
-                count
-            }
-        })
+// Occupancy probes use the exact half-open crossing convention, including
+// the defined count on a boundary. Invalid predicates must abort selection.
+fn winding(poly: &[Point2], point: Point2) -> Option<i64> {
+    Some(
+        monstertruck_planar::domain::polygon_winding(
+            poly.iter().map(|vertex| [vertex.x, vertex.y]),
+            [point.x, point.y],
+            0.0,
+        )?
+        .crossings,
+    )
 }
 
-fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> bool {
-    polygons.iter().any(|region| {
-        region
-            .iter()
-            .map(|poly| winding(poly, point))
-            .sum::<isize>()
-            != 0
-    })
+fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> Option<bool> {
+    let mut occupied = false;
+    for region in polygons {
+        let count = region.iter().try_fold(0_i64, |count, poly| {
+            count.checked_add(winding(poly, point)?)
+        })?;
+        occupied |= count != 0;
+    }
+    Some(occupied)
 }
 
 /// Return true when existing exact edge identities are insufficient to form
@@ -416,45 +412,6 @@ fn exact_node_points<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             .then_with(|| lhs.z.total_cmp(&rhs.z))
     });
     (!nodes.is_empty()).then_some(nodes)
-}
-
-/// A closed topological wire must not acquire an artificial gap merely
-/// because its first UV inverse projection had no continuation hint while
-/// the last one did. Preserve actual periodic winding: a full parameter
-/// period is a nonlocal jump, larger than the adjacent sampled UV steps.
-fn reconcile_local_wire_uv_closure<S: ParametricSurface3D>(
-    surface: &S,
-    cylinder: Option<&CylinderChart>,
-    world_vertex: Point3,
-    uv: &mut [Point2],
-) {
-    if uv.len() < 3 {
-        return;
-    }
-    let first = uv[0];
-    let last_index = uv.len() - 1;
-    let last = uv[last_index];
-    let gap = (first - last).magnitude2();
-    let first_step = (uv[1] - first).magnitude2();
-    let last_step = (uv[last_index - 1] - last).magnitude2();
-    // Reconcile only a local inverse-map discrepancy. A wire which winds
-    // around a periodic surface can legitimately start/end at parameter
-    // coordinates a whole period apart despite sharing its 3D vertex.
-    if !gap.is_finite() || gap >= first_step || gap >= last_step {
-        return;
-    }
-    let evaluate = |uv: Point2| {
-        cylinder.map_or_else(|| surface.evaluate(uv.x, uv.y), |chart| chart.evaluate(uv))
-    };
-    let first_residual = evaluate(first).distance2(world_vertex);
-    let last_residual = evaluate(last).distance2(world_vertex);
-    let representative = if first_residual <= last_residual {
-        first
-    } else {
-        last
-    };
-    uv[0] = representative;
-    uv[last_index] = representative;
 }
 
 /// Share a surface-chart parameter for every occurrence of a welded 3D
@@ -694,8 +651,16 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     for region in source {
         let mut region_loops = Vec::new();
         for wire in region.absolute_boundaries() {
-            let mut loop_uv = if let Some(chart) = cylinder.as_ref() {
-                project_cylinder_wire(chart, wire, &mut samples, tol)?
+            let loop_uv = if let Some(chart) = cylinder.as_ref() {
+                let mut projected = project_cylinder_wire(chart, wire, &mut samples, tol)?;
+                if wire.is_closed() {
+                    reconcile_local_wire_uv_closure(
+                        wire.front_vertex()?.point(),
+                        &mut projected.0,
+                        |uv| chart.evaluate(uv),
+                    );
+                }
+                projected
             } else {
                 create_parameter_boundary_on_surface(
                     surface.as_ref(),
@@ -707,15 +672,6 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             };
             if loop_uv.len() < 3 {
                 return None;
-            }
-            let front = wire.front_vertex()?;
-            if front.id() == wire.back_vertex()?.id() {
-                reconcile_local_wire_uv_closure(
-                    surface.as_ref(),
-                    cylinder.as_ref(),
-                    front.point(),
-                    &mut loop_uv.0,
-                );
             }
             region_loops.push(loop_uv.0);
         }
@@ -735,7 +691,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 /// Probe both sides of each exact edge, retaining only the union boundary.
 fn selected_boundary_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     arrangement: &PlanarArrangement<C, S>,
-    membership: impl Fn(Point2) -> bool,
+    membership: impl Fn(Point2) -> Option<bool>,
 ) -> Option<Vec<ProjectedEdge<AltCurve<C, S>>>> {
     let mut boundary = Vec::new();
     for item in &arrangement.edges {
@@ -752,8 +708,8 @@ fn selected_boundary_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         for ratio in DEFAULT_NUMERICAL_TOLERANCES.boolean_planar_primary_probe_ratios {
             let offset = ratio * arrangement.span;
             let (left_covered, right_covered) = (
-                membership(center + left * offset),
-                membership(center - left * offset),
+                membership(center + left * offset)?,
+                membership(center - left * offset)?,
             );
             if left_covered != right_covered {
                 edge_transition = Some((left_covered, right_covered));
@@ -848,14 +804,14 @@ fn trace_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 fn validates_occupancy_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     arrangement: &PlanarArrangement<C, S>,
     loops: &[OverlayLoop<C, S>],
-    membership: impl Fn(Point2) -> bool,
+    membership: impl Fn(Point2) -> Option<bool>,
 ) -> bool {
     let traced = |point| {
-        loops
-            .iter()
-            .map(|(_, uv)| winding(uv, point))
-            .sum::<isize>()
-            != 0
+        Some(
+            loops.iter().try_fold(0_i64, |count, (_, uv)| {
+                count.checked_add(winding(uv, point)?)
+            })? != 0,
+        )
     };
     arrangement.edges.iter().all(|item| {
         let middle = item.uv.len() / 2;
@@ -875,8 +831,12 @@ fn validates_occupancy_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 let offset = arrangement.span * ratio;
                 let left_probe = center + left * offset;
                 let right_probe = center - left * offset;
-                membership(left_probe) == traced(left_probe)
-                    && membership(right_probe) == traced(right_probe)
+                membership(left_probe)
+                    .zip(traced(left_probe))
+                    .is_some_and(|(source, output)| source == output)
+                    && membership(right_probe)
+                        .zip(traced(right_probe))
+                        .is_some_and(|(source, output)| source == output)
             })
     })
 }
@@ -903,9 +863,21 @@ fn group_planar_contours<W>(
         let parent = outer
             .iter()
             .enumerate()
-            .filter(|(_, (_, poly, _))| winding(poly, point) != 0)
-            .min_by(|(_, lhs), (_, rhs)| lhs.2.total_cmp(&rhs.2))
-            .map(|(index, _)| index)?;
+            .try_fold(
+                None,
+                |best: Option<(usize, f64)>, (index, (_, poly, area))| {
+                    Some(
+                        if winding(poly, point)? != 0
+                            && best.is_none_or(|(_, best_area)| *area < best_area)
+                        {
+                            Some((index, *area))
+                        } else {
+                            best
+                        },
+                    )
+                },
+            )??
+            .0;
         outer[parent].0.push(hole);
     }
     Some(outer.into_iter().map(|(wires, _, _)| wires).collect())
@@ -974,9 +946,8 @@ where
     let loops = boundaries
         .iter()
         .map(|wire| {
-            let mut poly =
+            let poly =
                 create_parameter_boundary_on_surface(surface, wire, None, &mut samples, tol)?.0;
-            reconcile_local_wire_uv_closure(surface, None, wire.front_vertex()?.point(), &mut poly);
             Some((wire.clone(), poly))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -1032,7 +1003,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     tol: f64,
     certified_curved: bool,
-    select: impl Fn(&[Vec<Vec<Point2>>], Point2) -> bool,
+    select: impl Fn(&[Vec<Vec<Point2>>], Point2) -> Option<bool>,
 ) -> Option<Vec<AltRegion<C, S>>> {
     let reference = source.first()?;
     let canonical = node_selected_regions(source, &[], BooleanTolerance::new(tol))?;
@@ -1068,8 +1039,8 @@ pub(super) fn overlay_profile_selection<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>
         let occupied = polygons
             .iter()
             .map(|region| covered(std::slice::from_ref(region), point))
-            .collect::<Vec<_>>();
-        select(&occupied)
+            .collect::<Option<Vec<_>>>()?;
+        Some(select(&occupied))
     })
 }
 
@@ -1276,7 +1247,10 @@ pub(super) fn overlay_planar_subtract<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let joined = positive.iter().chain(cutter).cloned().collect::<Vec<_>>();
     let positive_count = positive.len();
     overlay_occupancy(&joined, tol, true, |polygons, point| {
-        covered(&polygons[..positive_count], point) && !covered(&polygons[positive_count..], point)
+        Some(
+            covered(&polygons[..positive_count], point)?
+                && !covered(&polygons[positive_count..], point)?,
+        )
     })
 }
 
@@ -1854,7 +1828,9 @@ mod tests {
             Point2::new(0.0, 1.0),
             Point2::new(0.0, 0.62),
         ];
-        reconcile_local_wire_uv_closure(&surface, None, vertex, &mut locally_drifting);
+        reconcile_local_wire_uv_closure(vertex, &mut locally_drifting, |uv| {
+            surface.evaluate(uv.x, uv.y)
+        });
         assert_eq!(locally_drifting[0], locally_drifting[4]);
         assert_eq!(locally_drifting[0], Point2::new(0.0, 0.62));
 
@@ -1867,7 +1843,7 @@ mod tests {
             Point2::new(0.75, 0.62),
             Point2::new(1.0, 0.62),
         ];
-        reconcile_local_wire_uv_closure(&surface, None, vertex, &mut winding);
+        reconcile_local_wire_uv_closure(vertex, &mut winding, |uv| surface.evaluate(uv.x, uv.y));
         assert_eq!(winding[0], Point2::new(0.0, 0.62));
         assert_eq!(winding[4], Point2::new(1.0, 0.62));
     }

@@ -4,6 +4,7 @@
 
 use crate::brep::{CircleSupport, CurveSupport, OrientedEdgeUse};
 use crate::math3::{cross, distance, dot, norm, normalize, sub};
+use monstertruck_core::scalar::directional_sweep;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use monstertruck_geometry::{
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage, propose_circle},
@@ -107,17 +108,6 @@ pub fn circle_edge_sweep(
         edge.parameter_forward,
         closed,
     ))
-}
-
-pub fn directional_sweep(start: f64, end: f64, increasing: bool, closed: bool) -> f64 {
-    if closed {
-        return if increasing { TAU } else { -TAU };
-    }
-    if increasing {
-        (end - start).rem_euclid(TAU)
-    } else {
-        -((start - end).rem_euclid(TAU))
-    }
 }
 
 pub fn circle_angle_3d(point: [f64; 3], circle: CircleSupport, tolerance_mm: f64) -> Option<f64> {

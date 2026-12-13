@@ -211,15 +211,7 @@ fn projected_triangle(
 }
 
 fn polygon_area2(points: &[Point2]) -> f64 {
-    if points.len() < 3 {
-        return 0.0;
-    }
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .take(points.len())
-        .map(|(lhs, rhs)| f64::mul_add(lhs.y, -rhs.x, lhs.x * rhs.y))
-        .sum()
+    monstertruck_planar::domain::polygon_area_twice(points.iter().map(|point| [point.x, point.y]))
 }
 
 fn clip_convex_polygon(subject: &[Point2], clip: [Point2; 3], tol: f64) -> Vec<Point2> {

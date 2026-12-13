@@ -162,7 +162,7 @@ impl Sample {
 }
 
 fn unwrap_near(theta: f64, reference: f64) -> f64 {
-    reference + ((theta - reference + PI).rem_euclid(TAU) - PI)
+    reference + monstertruck_core::scalar::signed_periodic_delta(reference, theta, TAU)
 }
 
 #[derive(Clone, Copy)]

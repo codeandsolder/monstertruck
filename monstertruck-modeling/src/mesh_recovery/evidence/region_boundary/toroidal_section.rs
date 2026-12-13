@@ -9,7 +9,9 @@ use crate::{BsplineCurve, Curve, InnerSpace, KnotVector, Point3, Vector3};
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_bspline_curve_on_support,
 };
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+#[cfg(test)]
+use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Copy, Debug)]
 enum Chart {
@@ -113,7 +115,7 @@ fn sine_range(a: f64, b: f64) -> Range {
     let (lo, hi) = (a.min(b), a.max(b));
     let mut range = Range::from_values([lo.sin(), hi.sin()]);
     for (phase, value) in [(FRAC_PI_2, 1.0), (-FRAC_PI_2, -1.0)] {
-        if (phase - lo).rem_euclid(TAU) <= 16.0_f64.mul_add(f64::EPSILON, hi - lo) {
+        if monstertruck_core::scalar::angle_on_arc(phase, lo, hi, 16.0 * f64::EPSILON) {
             range.low = range.low.min(value);
             range.high = range.high.max(value);
         }
@@ -441,8 +443,11 @@ impl Frame {
 
 impl ContactToroidalSectionEvidence {
     pub(super) fn angular_step(self, a: Point3, b: Point3) -> Option<f64> {
-        let difference = self.frame.angle(self.chart, b)? - self.frame.angle(self.chart, a)?;
-        Some((difference + PI).rem_euclid(TAU) - PI)
+        Some(monstertruck_core::scalar::signed_periodic_delta(
+            self.frame.angle(self.chart, a)?,
+            self.frame.angle(self.chart, b)?,
+            TAU,
+        ))
     }
 
     fn evaluated(self, t: f64) -> Option<(Point3, Vector3)> {

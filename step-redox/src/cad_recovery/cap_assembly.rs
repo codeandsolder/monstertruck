@@ -55,13 +55,13 @@ impl AssemblyFrame {
     }
 }
 
-pub(super) fn compose_caps(
-    caps: &[RecoveredSourceCapExtrusion],
+pub(super) fn compose_caps<'a>(
+    caps: impl IntoIterator<Item = &'a RecoveredSourceCapExtrusion>,
     frame: Option<AssemblyFrame>,
     replacement: Option<(usize, &Profile2d)>,
 ) -> Result<(CadModel, NodeId)> {
     let models = caps
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, cap)| {
             let (mut model, root) = frame.map_or_else(

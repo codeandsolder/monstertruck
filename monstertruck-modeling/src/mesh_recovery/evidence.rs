@@ -9,6 +9,7 @@ use super::{
     seams, segment_patches, signed_plane_distance, source_edge_incidence, welded_source_polygons,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
+use monstertruck_geometry::analytic_carrier::canonical_direction;
 use monstertruck_mesh::PolygonMesh;
 use std::{
     collections::{HashMap, HashSet},
@@ -501,8 +502,11 @@ impl MeshEvidence {
         // Two collinear normal-difference vectors cannot locate a unique
         // normal-space rotation axis. Do not invent one by selecting a
         // coordinate direction or using the interface tangent as a fallback.
-        let normal_space_axis =
-            (normal_space_axis_strength > 1.0e-12).then(|| canonical_unit(normal_cross));
+        let normal_space_axis = if normal_space_axis_strength > 1.0e-12 {
+            canonical_direction(normal_cross, 0.0)
+        } else {
+            None
+        };
         let normal_space_axis_to_boundaries_radians = normal_space_axis.map(|candidate| {
             [axis, second_axis]
                 .iter()
@@ -772,18 +776,6 @@ fn trace_chains(positions: &[Point3], edges: &[FeatureEdge]) -> Vec<CollinearCha
     chains
 }
 
-pub(super) fn canonical_unit(vector: Vector3) -> Vector3 {
-    let axis = (0..3)
-        .max_by(|&a, &b| vector[a].abs().total_cmp(&vector[b].abs()))
-        .unwrap_or(0);
-    let directed = if vector[axis].is_sign_negative() {
-        -vector
-    } else {
-        vector
-    };
-    directed.normalize()
-}
-
 // Angular-neighbor grid bounds the number of bundle seeds inspected per
 // chain, even when a complex curved mesh has many unrelated directions.
 // Register both +/- unit direction to avoid hemisphere-boundary artifacts.
@@ -801,10 +793,10 @@ fn parallel_bundles(
     let mut candidates = chains
         .iter()
         .enumerate()
-        .map(|(id, chain)| {
+        .filter_map(|(id, chain)| {
             let delta =
                 positions[chain.vertices[chain.vertices.len() - 1]] - positions[chain.vertices[0]];
-            (id, delta.magnitude2(), canonical_unit(delta))
+            Some((id, delta.magnitude2(), canonical_direction(delta, 0.0)?))
         })
         .collect::<Vec<_>>();
     candidates.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));

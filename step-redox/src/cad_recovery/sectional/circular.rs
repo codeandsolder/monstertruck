@@ -11,7 +11,8 @@ use crate::math2::{distance as distance2, sub as sub2};
 use crate::math3::{cross, dot, norm, normalize, point_to_unit_line_distance};
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedFace;
-use crate::solid_extrusions::{angle_on_arc, recovered_profile_curve};
+use crate::solid_extrusions::recovered_profile_curve;
+use monstertruck_core::scalar::angle_on_arc;
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
@@ -464,7 +465,9 @@ mod tests {
             let rings = graph.rings().unwrap();
             assert_eq!(rings.len(), 1);
             assert_eq!(rings[0].len(), 1);
-            assert!(crate::solid_extrusions::signed_area_curves(&rings[0]) < 0.0);
+            assert!(
+                crate::profile_curves::signed_area_curves(&rings[0]).is_some_and(|area| area < 0.0)
+            );
         }
     }
 

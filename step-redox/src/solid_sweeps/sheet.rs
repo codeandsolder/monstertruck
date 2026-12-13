@@ -12,6 +12,7 @@ use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::ReducedSolid;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::units::SourceLengthUnits;
+use monstertruck_planar::spatial::axis_aligned_rectangle_bounds;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -367,43 +368,6 @@ fn same_plane(a: ExpectedPlane, b: ExpectedPlane) -> bool {
     dot(a.normal, b.normal) > 1.0 - DIR_TOL && (a.offset_mm - b.offset_mm).abs() <= SHEET_TOL_MM
 }
 
-fn rectangular_bounds(points: &[[f64; 2]]) -> Option<([f64; 2], [f64; 2])> {
-    if points.len() != 4 {
-        return None;
-    }
-    let min = [
-        points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
-        points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
-    ];
-    let max = [
-        points
-            .iter()
-            .map(|p| p[0])
-            .fold(f64::NEG_INFINITY, f64::max),
-        points
-            .iter()
-            .map(|p| p[1])
-            .fold(f64::NEG_INFINITY, f64::max),
-    ];
-    if max[0] - min[0] <= SHEET_TOL_MM || max[1] - min[1] <= SHEET_TOL_MM {
-        return None;
-    }
-    let corners = [
-        [min[0], min[1]],
-        [max[0], min[1]],
-        [max[0], max[1]],
-        [min[0], max[1]],
-    ];
-    corners
-        .iter()
-        .all(|corner| {
-            points
-                .iter()
-                .any(|p| near(p[0], corner[0]) && near(p[1], corner[1]))
-        })
-        .then_some((min, max))
-}
-
 fn leg_local_point(leg: &RecoveredPlanarSweepLeg, point: [f64; 3]) -> [f64; 3] {
     let delta = sub(point, leg.origin_mm);
     [
@@ -470,7 +434,8 @@ fn find_taper_terminal_section(
     face_ids: &[u64],
     solid: &ReducedSolid,
 ) -> Option<TaperTerminalSection> {
-    let (profile_min, profile_max) = rectangular_bounds(&leg.profile_points_mm)?;
+    let (profile_min, profile_max) =
+        axis_aligned_rectangle_bounds(&leg.profile_points_mm, SHEET_TOL_MM, near)?;
     let direction_sign = dot(leg.y_axis, terminal_direction);
     if direction_sign.abs() < 1.0 - DIR_TOL {
         return None;
@@ -506,7 +471,8 @@ fn find_taper_terminal_section(
             continue;
         }
         let end_xz = local.iter().map(|p| [p[0], p[2]]).collect::<Vec<_>>();
-        let Some((end_min, end_max)) = rectangular_bounds(&end_xz) else {
+        let Some((end_min, end_max)) = axis_aligned_rectangle_bounds(&end_xz, SHEET_TOL_MM, near)
+        else {
             continue;
         };
         if end_min[0] > x_min + SHEET_TOL_MM
@@ -1006,15 +972,7 @@ fn cyclic_polygon_match(a: &[[f64; 3]], b: &[[f64; 3]]) -> bool {
 }
 
 fn signed_area(points: &[[f64; 2]]) -> f64 {
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, &a)| {
-            let b = points[(i + 1) % points.len()];
-            a[0].mul_add(b[1], -a[1] * b[0])
-        })
-        .sum::<f64>()
-        * 0.5
+    monstertruck_planar::domain::polygon_area_twice(points.iter().copied()) * 0.5
 }
 
 fn common_value(values: &[f64]) -> Option<f64> {

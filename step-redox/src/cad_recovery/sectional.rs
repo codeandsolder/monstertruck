@@ -17,9 +17,9 @@ use crate::math3::{
     add, canonical_unit_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
-use crate::profile_curves::RecoveredProfileCurve;
+use crate::profile_curves::profile_contains;
+use crate::profile_curves::{RecoveredProfileCurve, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::solid_extrusions::{profile_contains_with_rotated_ray, signed_area_curves};
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
@@ -270,7 +270,7 @@ fn section_groups(rings: &[Vec<RecoveredProfileCurve>]) -> Option<Vec<Vec<usize>
     let areas = rings
         .iter()
         .map(|ring| signed_area_curves(ring))
-        .collect::<Vec<_>>();
+        .collect::<Option<Vec<_>>>()?;
     if areas
         .iter()
         .any(|a| !a.is_finite() || a.abs() <= IDENTITY_MM * IDENTITY_MM)
@@ -292,9 +292,7 @@ fn section_groups(rings: &[Vec<RecoveredProfileCurve>]) -> Option<Vec<Vec<usize>
         let mut parents = Vec::new();
         let witness = ring.first()?.start_point()?;
         for &j in outers.keys() {
-            if areas[j] > -areas[i]
-                && profile_contains_with_rotated_ray(&rings[j], witness, IDENTITY_MM)?
-            {
+            if areas[j] > -areas[i] && profile_contains(&rings[j], witness, IDENTITY_MM)? {
                 parents.push(j);
             }
         }
@@ -602,17 +600,14 @@ mod tests {
         }];
         let island = rectangle(-0.5, -0.5, 1.0, 1.0);
         assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [0.0, 0.0], IDENTITY_MM),
+            profile_contains(&circle, [0.0, 0.0], IDENTITY_MM),
             Some(true)
         );
         assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [3.0, 0.0], IDENTITY_MM),
+            profile_contains(&circle, [3.0, 0.0], IDENTITY_MM),
             Some(false)
         );
-        assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [2.0, 0.0], IDENTITY_MM),
-            None
-        );
+        assert_eq!(profile_contains(&circle, [2.0, 0.0], IDENTITY_MM), None);
         let profiles = section_profiles(&[outer, circle, island]).unwrap();
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].loops.len(), 2);
@@ -625,41 +620,41 @@ mod tests {
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn sectional_single_span_recovers_partitioned_caps() -> Result<()> {
-        let cases: &[(&str, &[u8], u64)] = &[(
-            "authored coplanar-partitioned prism",
-            include_bytes!("../../validation/fixtures/coplanar_partitioned_extrusion.step"),
-            16,
-        )];
+        let bytes = include_bytes!("../../validation/fixtures/coplanar_partitioned_extrusion.step");
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, bytes, id) in cases {
-            let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
-            let entities = &source.data[0].entities;
-            let index = crate::step_graph::build_index(entities);
-            let sectioned = recover(
-                &SourceRecovery::from_physical(id, entities, &index, &kernel)
-                    .context("unsupported source boundary")?,
-                None,
-            )?
-            .with_context(|| format!("{label}: no independently proven sectional extrusion"))?;
-            let evaluated = kernel.evaluate(&sectioned.model, sectioned.root)?;
-            assert!(kernel.summarize(&evaluated).is_single_solid(), "{label}");
-            assert!(
-                sectioned
-                    .model
-                    .nodes
-                    .iter()
-                    .any(|node| matches!(node, CadNode::Extrude { .. })),
-                "{label}"
-            );
-            let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
-            assert_eq!(report.body_count, 1, "{label}");
-            assert_eq!(
-                report.constructively_recovered_solid_count, 1,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
-            assert_eq!(report.source_boundary_verified_solids.len(), 1, "{label}");
-        }
+        let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &source.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let &[id] = ids.as_slice() else {
+            anyhow::bail!("expected exactly one solid");
+        };
+        let index = crate::step_graph::build_index(entities);
+        let source = SourceRecovery::from_physical(id, entities, &index, &kernel)
+            .context("unsupported source boundary")?;
+        let sectioned =
+            recover(&source, None)?.context("no independently proven sectional extrusion")?;
+        assert!(
+            matches!(sectioned.source, CadFragmentSource::SectionalExtrusionUnion { solid_id, slabs: 1, .. } if solid_id == id),
+            "{:?}",
+            sectioned.source
+        );
+        let evaluated = kernel.evaluate(&sectioned.model, sectioned.root)?;
+        assert!(kernel.summarize(&evaluated).is_single_solid());
+        assert!(
+            sectioned
+                .model
+                .nodes
+                .iter()
+                .any(|node| matches!(node, CadNode::Extrude { .. }))
+        );
+        let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(
+            report.constructively_recovered_solid_count, 1,
+            "{:?}",
+            report.kernel_recovery_failures
+        );
+        assert_eq!(report.source_boundary_verified_solids.len(), 1);
         Ok(())
     }
 

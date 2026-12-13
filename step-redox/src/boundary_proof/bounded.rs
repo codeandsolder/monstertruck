@@ -8,7 +8,9 @@ use super::{
     circle_section_of_plane_and_support, dequantize_cone, dequantize_scalar, dequantize_vector,
     support_locus_key, support_pair_can_intersect,
 };
-use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::math3::{
+    add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
+};
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
     analytic_curve_incidence::{
@@ -382,7 +384,7 @@ pub(super) fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> 
     [edge.start, edge.end]
         .into_iter()
         .try_fold(0.0_f64, |bound, p| {
-            let residual = norm(cross(sub(decode(p)?, line.origin_mm), direction));
+            let residual = point_to_unit_line_distance(decode(p)?, line.origin_mm, direction);
             Some(bound.max(residual))
         })
 }
