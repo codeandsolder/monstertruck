@@ -489,12 +489,17 @@ fn resample_boundary(boundary: &[Point2], target_len: usize) -> Option<Vec<Point
     }
 }
 
-fn log_mesh_trace(face_idx: usize, stage: &str, extra: impl AsRef<str>, elapsed: Instant) {
+fn log_mesh_trace<T: AsRef<str>>(
+    face_idx: usize,
+    stage: &str,
+    extra: impl FnOnce() -> T,
+    elapsed: Instant,
+) {
     if mesh_trace_enabled() {
         eprintln!(
             "mesh_trace face={face_idx} stage={stage} elapsed_ms={:.3} {}",
             elapsed.elapsed().as_secs_f64() * 1000.0,
-            extra.as_ref(),
+            extra().as_ref(),
         );
     }
 }
@@ -712,14 +717,16 @@ fn tessellate_preboundary<S: PreMeshableSurface>(
     log_mesh_trace(
         face_idx,
         "polyboundary",
-        format!(
-            "closed_loops={} uv_min=({:.6},{:.6}) uv_max=({:.6},{:.6})",
-            boundary.loops().len(),
-            boundary.uv_min().x,
-            boundary.uv_min().y,
-            boundary.uv_max().x,
-            boundary.uv_max().y,
-        ),
+        || {
+            format!(
+                "closed_loops={} uv_min=({:.6},{:.6}) uv_max=({:.6},{:.6})",
+                boundary.loops().len(),
+                boundary.uv_min().x,
+                boundary.uv_min().y,
+                boundary.uv_max().x,
+                boundary.uv_max().y,
+            )
+        },
         close_start,
     );
     let mesh_start = Instant::now();
@@ -727,11 +734,13 @@ fn tessellate_preboundary<S: PreMeshableSurface>(
     log_mesh_trace(
         face_idx,
         "trimmed",
-        format!(
-            "tris={} quads={}",
-            polygon.tri_faces().len(),
-            polygon.quad_faces().len()
-        ),
+        || {
+            format!(
+                "tris={} quads={}",
+                polygon.tri_faces().len(),
+                polygon.quad_faces().len()
+            )
+        },
         mesh_start,
     );
     polygon
@@ -752,9 +761,9 @@ where
     let edges = context.edges;
     let tolerance = context.tolerance;
     let sp = context.sp;
-    let exact_edges = |boundary_tolerance| {
-        absolute_edge_indices(wire)
-            .filter_map(|(edge_index, edge_orientation)| {
+    let create_exact_piece = |boundary_tolerance| {
+        let exact_edges =
+            absolute_edge_indices(wire).filter_map(|(edge_index, edge_orientation)| {
                 let edge = original.get(edge_index)?;
                 let mut boundary = edge
                     .curve
@@ -773,27 +782,22 @@ where
                         edge_orientation,
                     )
                 };
-                Some((edge_orientation, &edge.curve, boundary, polyline))
-            })
-            .collect::<Vec<_>>()
-    };
-    let create_exact_piece = |boundary_tolerance| {
-        let exact_edges = exact_edges(boundary_tolerance);
-        let direct_piece = PolyBoundaryPiece::try_new_from_exact(
-            surface,
-            exact_edges
-                .iter()
-                .map(|(orientation, curve, _, _)| (*orientation, *curve)),
-            boundary_tolerance,
-        );
-        let aligned_piece = PolyBoundaryPiece::try_new_from_aligned_exact(
-            surface,
-            exact_edges
-                .into_iter()
-                .map(|(_, _, boundary, polyline)| (boundary, polyline)),
-            sp,
-        );
-        aligned_piece.or(direct_piece)
+                Some((boundary, polyline))
+            });
+        PolyBoundaryPiece::try_new_from_aligned_exact(surface, exact_edges, sp).or_else(|| {
+            PolyBoundaryPiece::try_new_from_exact(
+                surface,
+                absolute_edge_indices(wire).filter_map(|(index, orientation)| {
+                    // Match the same source-edge admission as the aligned path.
+                    let edge = original.get(index)?;
+                    if boundary_tolerance.near(&tolerance) {
+                        edges.get(index)?;
+                    }
+                    Some((orientation, &edge.curve))
+                }),
+                boundary_tolerance,
+            )
+        })
     };
     let exact_piece = create_exact_piece(tolerance);
     log_exact_boundary(face_idx, exact_piece.as_ref());
@@ -832,15 +836,17 @@ where
         .map(|wire| cshell_boundary_piece(face_idx, wire, &face.surface, context))
         .collect();
     if let Some(preboundary) = &preboundary {
-        let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
         log_mesh_trace(
             face_idx,
             "preboundary",
-            format!("loops={} points={point_count}", preboundary.len()),
+            || {
+                let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
+                format!("loops={} points={point_count}", preboundary.len())
+            },
             boundary_start,
         );
     } else {
-        log_mesh_trace(face_idx, "preboundary", "failed", boundary_start);
+        log_mesh_trace(face_idx, "preboundary", || "failed", boundary_start);
     }
     preboundary
 }
@@ -859,7 +865,7 @@ fn tessellate_cshell_face<S: PreMeshableSurface>(
     if is_untrimmed && let (Some(urange), Some(vrange)) = surface.try_range_tuple() {
         let polygon =
             untrimmed_tessellation(surface, (urange, vrange), tolerance, primitive_config.mode);
-        log_mesh_trace(face_idx, "untrimmed", "ok", face_start);
+        log_mesh_trace(face_idx, "untrimmed", || "ok", face_start);
         observe_face_drop(
             surface,
             Some(face_idx),
@@ -880,7 +886,7 @@ fn tessellate_cshell_face<S: PreMeshableSurface>(
     log_mesh_trace(
         face_idx,
         "face",
-        format!("surface={}", polygon.is_some()),
+        || format!("surface={}", polygon.is_some()),
         face_start,
     );
     observe_face_drop(
@@ -1144,7 +1150,7 @@ fn trace_trimmed_boundary_piece<C, S, T>(
     log_mesh_trace(
         face_idx,
         "wire",
-        format!("edges={} success={}", wire.len(), piece.is_some()),
+        || format!("edges={} success={}", wire.len(), piece.is_some()),
         wire_start,
     );
 }
@@ -1231,14 +1237,16 @@ fn tessellate_trimmed_preboundary<S: PreMeshableSurface>(
     log_mesh_trace(
         face_idx,
         "polyboundary",
-        format!(
-            "closed_loops={} uv_min=({:.6},{:.6}) uv_max=({:.6},{:.6})",
-            boundary.loops().len(),
-            boundary.uv_min().x,
-            boundary.uv_min().y,
-            boundary.uv_max().x,
-            boundary.uv_max().y,
-        ),
+        || {
+            format!(
+                "closed_loops={} uv_min=({:.6},{:.6}) uv_max=({:.6},{:.6})",
+                boundary.loops().len(),
+                boundary.uv_min().x,
+                boundary.uv_min().y,
+                boundary.uv_max().x,
+                boundary.uv_max().y,
+            )
+        },
         close_start,
     );
     let isoparams = isoparametric_options
@@ -1248,11 +1256,13 @@ fn tessellate_trimmed_preboundary<S: PreMeshableSurface>(
     log_mesh_trace(
         face_idx,
         "trimmed",
-        format!(
-            "tris={} quads={}",
-            polygon.tri_faces().len(),
-            polygon.quad_faces().len()
-        ),
+        || {
+            format!(
+                "tris={} quads={}",
+                polygon.tri_faces().len(),
+                polygon.quad_faces().len()
+            )
+        },
         mesh_start,
     );
     (Some(polygon), isoparams)
@@ -1277,15 +1287,17 @@ where
         .map(|wire| trimmed_boundary_piece(face_idx, wire, &face.surface, context))
         .collect::<Option<Vec<_>>>();
     if let Some(preboundary) = &preboundary {
-        let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
         log_mesh_trace(
             face_idx,
             "preboundary",
-            format!("loops={} points={point_count}", preboundary.len()),
+            || {
+                let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
+                format!("loops={} points={point_count}", preboundary.len())
+            },
             boundary_start,
         );
     } else {
-        log_mesh_trace(face_idx, "preboundary", "failed", boundary_start);
+        log_mesh_trace(face_idx, "preboundary", || "failed", boundary_start);
     }
     preboundary
 }
@@ -1299,7 +1311,7 @@ fn tessellate_trimmed_face<S: PreMeshableSurface, T>(
     isoparametric_options: Option<IsoparametricCurveOptions>,
 ) -> (CompressedFace<Option<PolygonMesh>>, Vec<Vec<Point3>>) {
     let face_start = Instant::now();
-    log_mesh_trace(face_idx, "face-start", "", face_start);
+    log_mesh_trace(face_idx, "face-start", || "", face_start);
     let boundaries = face
         .boundaries
         .iter()
@@ -1320,7 +1332,7 @@ fn tessellate_trimmed_face<S: PreMeshableSurface, T>(
         let isoparams = isoparametric_options.map_or_default(|options| {
             untrimmed_isoparametric_curves(surface, (urange, vrange), options)
         });
-        log_mesh_trace(face_idx, "untrimmed", "ok", face_start);
+        log_mesh_trace(face_idx, "untrimmed", || "ok", face_start);
         observe_face_drop(
             surface,
             Some(face_idx),
@@ -1372,7 +1384,7 @@ fn tessellate_trimmed_face<S: PreMeshableSurface, T>(
     log_mesh_trace(
         face_idx,
         "face",
-        format!("surface={}", polygon.is_some()),
+        || format!("surface={}", polygon.is_some()),
         face_start,
     );
     observe_face_drop(

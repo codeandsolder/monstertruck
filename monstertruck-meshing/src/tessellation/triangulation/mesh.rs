@@ -209,10 +209,12 @@ where
     log_mesh_trace(
         face_idx,
         "cdt_boundary",
-        format!(
-            "loops={} boundary_vertices={boundary_vertices} constraints={added_constraints} skipped_constraints={skipped_constraints}",
-            polyboundary.loops().len(),
-        ),
+        || {
+            format!(
+                "loops={} boundary_vertices={boundary_vertices} constraints={added_constraints} skipped_constraints={skipped_constraints}",
+                polyboundary.loops().len(),
+            )
+        },
         insert_boundary_start,
     );
     let protected = if surface.analytic_facet_model().is_some() {
@@ -239,7 +241,7 @@ where
     log_mesh_trace(
         face_idx,
         "cdt_surface",
-        format!("vertices={}", triangulation.num_vertices()),
+        || format!("vertices={}", triangulation.num_vertices()),
         insert_surface_start,
     );
     let (mut mesh, protected) = triangulation_into_polymesh(
@@ -810,16 +812,18 @@ fn insert_surface(
         log_mesh_trace(
             face_idx,
             "parameter_division",
-            format!(
-                "range=({:.6},{:.6})x({:.6},{:.6}) affine_skip=true",
-                range.0.0, range.0.1, range.1.0, range.1.1,
-            ),
+            || {
+                format!(
+                    "range=({:.6},{:.6})x({:.6},{:.6}) affine_skip=true",
+                    range.0.0, range.0.1, range.1.0, range.1.1,
+                )
+            },
             Instant::now(),
         );
         log_mesh_trace(
             face_idx,
             "insert_surface",
-            "inserted_points=0",
+            || "inserted_points=0",
             Instant::now(),
         );
         return;
@@ -834,15 +838,17 @@ fn insert_surface(
     log_mesh_trace(
         face_idx,
         "parameter_division",
-        format!(
-            "range=({:.6},{:.6})x({:.6},{:.6}) udiv={} vdiv={}",
-            range.0.0,
-            range.0.1,
-            range.1.0,
-            range.1.1,
-            udiv.len(),
-            vdiv.len(),
-        ),
+        || {
+            format!(
+                "range=({:.6},{:.6})x({:.6},{:.6}) udiv={} vdiv={}",
+                range.0.0,
+                range.0.1,
+                range.1.0,
+                range.1.1,
+                udiv.len(),
+                vdiv.len(),
+            )
+        },
         division_start,
     );
     let insert_start = Instant::now();
@@ -850,7 +856,7 @@ fn insert_surface(
     log_mesh_trace(
         face_idx,
         "insert_surface",
-        format!("inserted_points={inserted_points}"),
+        || format!("inserted_points={inserted_points}"),
         insert_start,
     );
 }
