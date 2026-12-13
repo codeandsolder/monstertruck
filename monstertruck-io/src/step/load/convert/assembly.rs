@@ -402,7 +402,7 @@ impl Table {
     /// is the whole point -- "not a solid" without it sends a reader back to the
     /// file with nothing but an id.
     fn describe_unheld(&self, id: u64) -> String {
-        self.dummy.get(&id).map_or_else(
+        self.opaque.get(&id).map_or_else(
             || {
                 if self.axis2_placement_3d.contains_key(&id) {
                     format!("#{id} is an AXIS2_PLACEMENT_3D")
@@ -414,12 +414,8 @@ impl Table {
                     format!("#{id} is in no table map")
                 }
             },
-            |dummy| {
-                // `Table::dummy` stores `format!("{record:?}")`, whose derived
-                // `Debug` puts the entity name in the first quoted field.
-                // Diagnostic convenience, not a contract: an unparseable shape
-                // degrades to the record text itself.
-                let name = dummy.record.split('"').nth(1).unwrap_or(&dummy.record);
+            |opaque| {
+                let name = &opaque.entity_type;
                 format!("#{id} is `{name}`, an entity type the loader has no arm for")
             },
         )

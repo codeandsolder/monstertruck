@@ -6,7 +6,7 @@
 //! leave the imported source solid unchanged.
 
 use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::source::EntityRecords;
+use step_p21::graph::EntityRecords;
 
 use crate::SourceEntity;
 use crate::kernel_source_load::{KernelTopologyId, KernelTopologyProvenance};
@@ -863,15 +863,12 @@ pub(crate) fn source_reduced_solid(
         .data
         .get(source.data_section)
         .ok_or_else(|| anyhow::anyhow!("missing DATA section {}", source.data_section))?;
-    let index = crate::step_graph::build_index(&section.entities);
-    let actual_source = monstertruck_io::step::load::source::StepSection::new(
-        source.data_section,
-        &section.entities,
-        &index,
-    )
-    .entity(source.id)
-    .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
-    .source();
+    let index = step_p21::graph::build_index(&section.entities);
+    let actual_source =
+        step_p21::source::StepSection::new(source.data_section, &section.entities, &index)
+            .entity(source.id)
+            .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
+            .source();
     if actual_source != source {
         bail!("source solid identity changed: requested {source:?}, found {actual_source:?}");
     }

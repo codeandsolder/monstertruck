@@ -1,7 +1,6 @@
 use super::{
-    ConstStepLength, Debug, ERR, FloatDisplay, Formatter, IndexSliceDisplay, Result, SliceDisplay,
-    StepCurve, StepDisplay, StepFormat, StepLength, StepPcurve, StepSurface,
-    canonical_step_encoding,
+    ConstStepLength, Debug, ERR, Formatter, IndexSliceDisplay, Result, SliceDisplay, StepCurve,
+    StepDisplay, StepFormat, StepLength, StepPcurve, StepSurface, canonical_step_encoding,
 };
 use monstertruck_geometry::prelude::*;
 use monstertruck_mesh::PolylineCurve;
@@ -9,6 +8,7 @@ use monstertruck_modeling::{
     Conic2D as ModelingConic2D, Curve as ModelingCurve, Curve2D as ModelingCurve2D,
     Surface as ModelingSurface,
 };
+use step_p21::text::RealDisplay;
 
 impl StepFormat for Point2 {
     fn fmt(&self, idx: usize, f: &mut Formatter<'_>) -> Result {
@@ -64,7 +64,7 @@ where
         f.write_fmt(format_args!(
             "#{idx} = VECTOR('', #{direction_idx}, {magnitude});\n{direction}",
             direction = StepDisplay::new(VectorAsDirection(*self / magnitude), direction_idx),
-            magnitude = FloatDisplay(magnitude),
+            magnitude = RealDisplay(magnitude),
         ))
     }
 }
@@ -254,10 +254,10 @@ impl StepFormat for Processor<TrimmedCurve<UnitCircle<Point2>>, Matrix3> {
         let ref_direction = VectorAsDirection(transform.column(0).into_owned().spatial() / r0);
         let location = transform.column(2).into_owned().to_point();
         if r0.near(&r1) {
-            let r = FloatDisplay(r0);
+            let r = RealDisplay(r0);
             f.write_fmt(format_args!("#{idx} = CIRCLE('', #{position_idx}, {r});\n"))?;
         } else {
-            let (r0, r1) = (FloatDisplay(r0), FloatDisplay(r1));
+            let (r0, r1) = (RealDisplay(r0), RealDisplay(r1));
             f.write_fmt(format_args!(
                 "#{idx} = ELLIPSE('', #{position_idx}, {r0}, {r1});\n"
             ))?;
@@ -292,10 +292,10 @@ impl StepFormat for Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4> {
         let r0 = transform.column(0).into_owned().norm();
         let r1 = transform.column(1).into_owned().norm();
         if r0.near(&r1) {
-            let r = FloatDisplay(r0);
+            let r = RealDisplay(r0);
             f.write_fmt(format_args!("#{idx} = CIRCLE('', #{position_idx}, {r});\n"))?;
         } else {
-            let (r0, r1) = (FloatDisplay(r0), FloatDisplay(r1));
+            let (r0, r1) = (RealDisplay(r0), RealDisplay(r1));
             f.write_fmt(format_args!(
                 "#{idx} = ELLIPSE('', #{position_idx}, {r0}, {r1});\n"
             ))?;
@@ -316,7 +316,7 @@ impl StepFormat for Processor<TrimmedCurve<UnitHyperbola<Point2>>, Matrix3> {
         let ref_direction_raw = VectorAsDirection(transform.column(0).into_owned().spatial() / r0);
         let ref_direction = StepDisplay::new(ref_direction_raw, ref_direction_idx);
         let location = StepDisplay::new(transform.column(2).into_owned().to_point(), location_idx);
-        let (r0, r1) = (FloatDisplay(r0), FloatDisplay(r1));
+        let (r0, r1) = (RealDisplay(r0), RealDisplay(r1));
         f.write_fmt(format_args!(
             "#{idx} = HYPERBOLA('', #{position_idx}, {r0}, {r1});
 #{position_idx} = AXIS2_PLACEMENT_2D('', #{location_idx}, #{ref_direction_idx});
@@ -332,7 +332,7 @@ impl StepFormat for Processor<TrimmedCurve<UnitHyperbola<Point3>>, Matrix4> {
         let position_idx = idx + 1;
         let r0 = transform.column(0).into_owned().norm();
         let r1 = transform.column(1).into_owned().norm();
-        let (r0, r1) = (FloatDisplay(r0), FloatDisplay(r1));
+        let (r0, r1) = (RealDisplay(r0), RealDisplay(r1));
         f.write_fmt(format_args!(
             "#{idx} = HYPERBOLA('', #{position_idx}, {r0}, {r1});\n"
         ))?;
@@ -350,7 +350,7 @@ impl StepFormat for Processor<TrimmedCurve<UnitParabola<Point2>>, Matrix3> {
         let ref_direction_idx = idx + 3;
         let r0 = transform.column(0).into_owned().norm();
         let r1 = transform.column(1).into_owned().norm();
-        let focal_dist = FloatDisplay(r1 * r1 / r0);
+        let focal_dist = RealDisplay(r1 * r1 / r0);
         let ref_direction_raw = VectorAsDirection(transform.column(0).into_owned().spatial() / r0);
         let ref_direction = StepDisplay::new(ref_direction_raw, ref_direction_idx);
         let location = StepDisplay::new(transform.column(2).into_owned().to_point(), location_idx);
@@ -369,7 +369,7 @@ impl StepFormat for Processor<TrimmedCurve<UnitParabola<Point3>>, Matrix4> {
         let position_idx = idx + 1;
         let r0 = transform.column(0).into_owned().norm();
         let r1 = transform.column(1).into_owned().norm();
-        let focal_dist = FloatDisplay(r1 * r1 / r0);
+        let focal_dist = RealDisplay(r1 * r1 / r0);
         f.write_fmt(format_args!(
             "#{idx} = PARABOLA('', #{position_idx}, {focal_dist});\n"
         ))?;
@@ -707,7 +707,7 @@ impl StepFormat for Processor<Sphere, Matrix4> {
         let location_idx = idx + 2;
         let axis_idx = idx + 3;
         let ref_direction_idx = idx + 4;
-        let r = FloatDisplay(radius);
+        let r = RealDisplay(radius);
         f.write_fmt(format_args!(
             "#{idx} = SPHERICAL_SURFACE('', #{position_idx}, {r});
 #{position_idx} = AXIS2_PLACEMENT_3D('', #{location_idx}, #{axis_idx}, #{ref_direction_idx});
@@ -763,8 +763,8 @@ impl StepFormat for Processor<Torus, Matrix4> {
         let location_idx = idx + 2;
         let axis_idx = idx + 3;
         let ref_direction_idx = idx + 4;
-        let greater = FloatDisplay(major);
-        let lesser = FloatDisplay(minor);
+        let greater = RealDisplay(major);
+        let lesser = RealDisplay(minor);
         f.write_fmt(format_args!(
             "#{idx} = TOROIDAL_SURFACE('', #{position_idx}, {greater}, {lesser});
 #{position_idx} = AXIS2_PLACEMENT_3D('', #{location_idx}, #{axis_idx}, #{ref_direction_idx});

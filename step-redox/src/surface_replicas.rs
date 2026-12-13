@@ -2,11 +2,11 @@ use crate::math3::{add, distance, norm, sub};
 use crate::step_entities::{
     cartesian_point, direction_components, named_entity_parameters, number,
 };
-use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
 use crate::translated_replicas::{ReplicaEdits, ReplicaKind, TranslationCache};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{ReferenceGraph, build_index, entity_ref_value};
 
 const TRANSFORM_TOLERANCE_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_replica_transform_mm;
 
@@ -223,8 +223,8 @@ fn canonical_bits(value: f64) -> u64 { if value == 0.0 { 0 } else { value.to_bit
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::simple_record;
     use step_p21::ast::{Name, Record};
+    use step_p21::graph::simple_record;
 
     fn reference(id: u64) -> Parameter { Parameter::Ref(Name::Entity(id)) }
 

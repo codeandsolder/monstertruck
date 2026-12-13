@@ -1,5 +1,6 @@
 use monstertruck_geometry::prelude::*;
 use monstertruck_io::step::save::*;
+use step_p21::text::RealDisplay;
 
 fn step_test<T: StepLength>(x: T, ans: &str, length: usize)
 where for<'a> StepDisplay<&'a T>: std::fmt::Display {
@@ -510,8 +511,8 @@ fn spline_step_output_preserves_close_distinct_knots() {
     );
     let expected = format!(
         "(3, 1, 1, 1, 3), ({}, {}, 0.5, 0.75, 1.0)",
-        FloatDisplay(a),
-        FloatDisplay(b)
+        RealDisplay(a),
+        RealDisplay(b)
     );
     let polynomial_step = StepDisplay::new(&curve, 1).to_string();
     let rational_step = StepDisplay::new(&rational, 1).to_string();

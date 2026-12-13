@@ -1742,7 +1742,6 @@ dependencies = [
  "cadmpeg-ir",
  "clap",
  "derive_more",
- "encoding_rs",
  "image",
  "jiff",
  "monstertruck-assembly",
@@ -1888,6 +1887,7 @@ dependencies = [
  "monstertruck-modeling",
  "serde",
  "serde_json",
+ "step-p21",
  "step-redox",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3455,10 +3455,11 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "derive_more",
+ "encoding_rs",
  "itertools 0.15.0",
  "nom",
  "nom-language",
@@ -3470,7 +3471,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "proc-macro-crate",

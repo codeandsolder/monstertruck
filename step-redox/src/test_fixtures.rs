@@ -18,13 +18,13 @@ pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> 
     let &[solid] = ids.as_slice() else {
         anyhow::bail!("expected one authored solid");
     };
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let mut strips = crate::brep::strict_closed_shell_faces(solid, entities, &index)
         .map_err(anyhow::Error::msg)?
         .into_iter()
         .filter(|&face| {
             crate::brep::face_surface(face, entities, &index)
-                .and_then(|surface| crate::step_graph::simple_record(&entities[index[&surface]]))
+                .and_then(|surface| step_p21::graph::simple_record(&entities[index[&surface]]))
                 .is_some_and(|record| record.name == "B_SPLINE_SURFACE_WITH_KNOTS")
         })
         .collect::<Vec<_>>();
@@ -35,7 +35,7 @@ pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> 
     );
     strips.truncate(count);
     for &face in &strips {
-        let record = crate::step_graph::simple_record_mut(&mut entities[index[&face]])
+        let record = step_p21::graph::simple_record_mut(&mut entities[index[&face]])
             .context("authored strip face")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("face parameter list");
@@ -65,7 +65,7 @@ fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, V
     let &[solid_id] = ids.as_slice() else {
         anyhow::bail!("expected one authored solid");
     };
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let reduced = crate::reduced_brep::ReducedSolid::from_step(
         solid_id,
         entities,
@@ -131,7 +131,7 @@ fn authored_prism_caps(
     solid_id: u64,
     height: f64,
 ) -> Result<std::collections::BTreeSet<u64>> {
-    let index = crate::step_graph::build_index(section);
+    let index = step_p21::graph::build_index(section);
     let reduced = crate::reduced_brep::ReducedSolid::from_step(
         solid_id,
         section,

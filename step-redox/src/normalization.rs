@@ -1,10 +1,10 @@
-use crate::step_graph::{entity_id, rewrite_entity_refs, set_entity_id, visit_entity_refs};
 use crate::step_identity::{
     IndexBucket, hash_parameter_with_alias, parameters_equivalent_with_alias, resolve_alias,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::graph::{entity_id, rewrite_entity_refs, set_entity_id, visit_entity_refs};
 
 #[derive(Default)]
 pub struct ConsolidateStats {
@@ -818,7 +818,7 @@ mod tests {
             entities.iter().map(entity_id).collect::<Vec<_>>(),
             vec![10, 20, 50]
         );
-        let index = crate::step_graph::build_index(&entities);
+        let index = step_p21::graph::build_index(&entities);
         assert_eq!(
             crate::brep::ref_list_param(10, 2, &entities, &index),
             Some(vec![100, 300, 400])

@@ -1,10 +1,7 @@
 //! Three-dimensional incidence certificates for every boundary of a rewritten
 //! STEP plane face. The source representation uncertainty is not enlarged.
 
-use crate::{
-    brep::{self, CurveSupport, OrientedEdgeUse, PlaneSupport},
-    step_graph::{entity_ref_value, simple_record},
-};
+use crate::brep::{self, CurveSupport, OrientedEdgeUse, PlaneSupport};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_geometry::{
     analytic_plane_deviation::bound_nurbs_plane_deviation,
@@ -20,6 +17,7 @@ use monstertruck_io::step::load::{
 };
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use step_p21::graph::{entity_ref_value, simple_record};
 use step_p21::{
     ast::{DataSection, EntityInstance, Parameter},
     tables::EntityTable,
@@ -176,7 +174,7 @@ fn require_3d_master(
     let mut seen = HashSet::new();
     loop {
         ensure!(seen.insert(id), "cyclic source curve master references");
-        let entity = crate::step_graph::indexed_entity(id, entities, index)
+        let entity = step_p21::graph::indexed_entity(id, entities, index)
             .context("missing source boundary curve")?;
         let Some(record) = simple_record(entity) else {
             return Ok(id);

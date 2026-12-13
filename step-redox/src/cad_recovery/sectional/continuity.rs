@@ -400,10 +400,10 @@ mod tests {
         let ids = entities
             .iter()
             .filter(|entity| {
-                crate::step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
             })
-            .map(crate::step_graph::entity_id)
+            .map(step_p21::graph::entity_id)
             .collect::<Vec<_>>();
         let [id] = ids.as_slice() else {
             anyhow::bail!("expected one source solid")

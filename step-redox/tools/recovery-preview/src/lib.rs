@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
 use monstertruck_io::step::load::{
     ParsedStepSource, ResolvedStepDocument, ShellLoadReport, StepCoordinateSpace, StepFaceSource,
-    source::StepValue,
 };
 use monstertruck_mesh::{Point3, PolygonMesh};
 use monstertruck_meshing::{
@@ -27,6 +26,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroU32,
 };
+use step_p21::source::StepValue;
 use step_redox::{
     SourceEntity,
     boundary_proof::{OrientedSupportKey, compare_analytic_boundaries},
@@ -582,7 +582,7 @@ impl PreviewSession {
             .context("missing DATA section")?
             .entity(id)
             .context("missing source entity")?;
-        Ok(record.source_text())
+        Ok(record.source_text()?)
     }
 
     /// Tessellate a physical source solid.

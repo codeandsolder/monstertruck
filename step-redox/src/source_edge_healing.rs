@@ -9,7 +9,6 @@ use monstertruck_io::step::load::StepModelSpace;
 use crate::brep::{self, SurfaceSupport};
 use crate::source_edge_locus::{StepEdge, complete_bspline_edge, incident_edge_plane};
 use crate::step_entities::{enumeration_bool, named_entity_parameters, vertex_point};
-use crate::step_graph::{build_index, entity_ref_value};
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_cone_hyperbola_uv::{ConeHyperbolaUv, ConeUvTrim};
 use monstertruck_geometry::analytic_plane_cone_hyperbola::{
@@ -25,6 +24,7 @@ use monstertruck_geometry::prelude::{
     Matrix4, Point2, Point3, Processor, TrimmedCurve, UnitHyperbola, Vector3,
 };
 use serde::Serialize;
+use step_p21::graph::{build_index, entity_ref_value};
 
 mod cylinder_intersection;
 pub use cylinder_intersection::{

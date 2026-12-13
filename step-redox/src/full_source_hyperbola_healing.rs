@@ -13,9 +13,6 @@ use crate::{
     source_edge_healing::{HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing},
     source_edge_locus::StepEdge,
     step_entities::{closure_from, named_entity_parameters, simple_parameters_mut},
-    step_graph::{
-        build_index, entity_id, entity_ref_value, rewrite_entity_refs, visit_entity_refs,
-    },
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,6 +22,9 @@ use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
+use step_p21::graph::{
+    build_index, entity_id, entity_ref_value, rewrite_entity_refs, visit_entity_refs,
+};
 
 mod plane_boundary;
 pub use plane_boundary::PlaneBoundaryEvidence;

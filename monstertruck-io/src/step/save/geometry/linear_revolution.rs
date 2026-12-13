@@ -3,8 +3,9 @@
 //! transform. STEP ISO 10303-42 §4.5.61 uses axial length, not slant length,
 //! as the second cone parameter: radius(v) = radius(0) + v*tan(alpha).
 
-use super::{ConstStepLength, FloatDisplay, Formatter, Result, StepFormat, VectorAsDirection};
+use super::{ConstStepLength, Formatter, Result, StepFormat, VectorAsDirection};
 use monstertruck_geometry::prelude::*;
+use step_p21::text::RealDisplay;
 
 /// Right-circular STEP placement and native-to-STEP parameter transform.
 pub struct LinearRevolutionFrame {
@@ -186,13 +187,13 @@ impl StepFormat for LinearRevolutionFrame {
         let location_idx = idx + 2;
         let axis_idx = idx + 3;
         let ref_direction_idx = idx + 4;
-        let radius = FloatDisplay(self.radius);
+        let radius = RealDisplay(self.radius);
         if self.semi_angle == 0.0 {
             f.write_fmt(format_args!(
                 "#{idx} = CYLINDRICAL_SURFACE('', #{position_idx}, {radius});\n"
             ))?;
         } else {
-            let semi_angle = FloatDisplay(self.semi_angle);
+            let semi_angle = RealDisplay(self.semi_angle);
             f.write_fmt(format_args!(
                 "#{idx} = CONICAL_SURFACE('', #{position_idx}, {radius}, {semi_angle});\n"
             ))?;

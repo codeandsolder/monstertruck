@@ -11,9 +11,6 @@ use super::{DIRECTION_Q, compare_analytic_boundaries, strict_closed_shell_faces}
 use crate::brep::{self, CircleSupport, CurveSupport, SphereSupport, SurfaceSupport};
 use crate::math3::{add, canonical_direction, cross, dot, mul, norm, normalize, sub};
 use crate::step_entities::{entity_ref, named_entity_parameters, push_simple};
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record_mut,
-};
 use crate::step_io::{require_supported_sections, write_exchange};
 use anyhow::{Context, Result, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
@@ -21,6 +18,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record_mut,
+};
 
 /// A sphere chart change, with unchanged original 3D trim and carrier data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -388,7 +388,7 @@ fn apply_chart(
             entity_ref(reference),
         ],
     );
-    let record = crate::step_graph::indexed_entity_mut(change.surface_id, entities, index)
+    let record = step_p21::graph::indexed_entity_mut(change.surface_id, entities, index)
         .and_then(simple_record_mut)
         .context("sphere record changed")?;
     let Parameter::List(params) = &mut record.parameter else {

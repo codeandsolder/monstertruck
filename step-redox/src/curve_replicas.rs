@@ -1,13 +1,13 @@
 use crate::math3::{add, distance, norm, sub};
 use crate::numeric::quantize_vec3;
 use crate::step_entities::cartesian_point;
-use crate::step_graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 use crate::step_identity::{IndexBucket, hash_parameter, parameters_equivalent};
 use crate::translated_replicas::{ReplicaEdits, ReplicaKind, TranslationCache};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 
 const GEOMETRY_TOLERANCE_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.curve_replica_geometry_mm;
 // Translation values are part of the actual replica transform. They must not

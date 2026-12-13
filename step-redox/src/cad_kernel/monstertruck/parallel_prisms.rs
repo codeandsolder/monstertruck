@@ -405,13 +405,13 @@ mod tests {
         let exchange =
             monstertruck_io::step::load::ParsedStepSource::parse(reference.as_bytes())?.exchange;
         let section = &exchange.data[0];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let solid_id = section
             .entities
             .iter()
             .find_map(|entry| {
-                let record = crate::step_graph::simple_record(entry)?;
-                (record.name == "MANIFOLD_SOLID_BREP").then(|| crate::step_graph::entity_id(entry))
+                let record = step_p21::graph::simple_record(entry)?;
+                (record.name == "MANIFOLD_SOLID_BREP").then(|| step_p21::graph::entity_id(entry))
             })
             .context("reference STEP omitted solid")?;
         assert!(index.contains_key(&solid_id));
