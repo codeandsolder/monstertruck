@@ -394,6 +394,15 @@ fn local_refinement_keeps_large_connected_planar_remainder()
         refined.source.provenance.original_polygon_ids,
         evidence.source.provenance.original_polygon_ids
     );
+    // Refinement may change support ownership, but the boundary of the
+    // complete original sheet must remain identical, including winding.
+    let original_boundary = RegionBoundaryIndex::new(&evidence)?.boundary(&[0])?;
+    let refined_boundary = RegionBoundaryIndex::new(&refined)?.boundary(&[0, 1])?;
+    assert_eq!(original_boundary.loops, refined_boundary.loops);
+    assert_eq!(
+        original_boundary.source_polygon_count,
+        refined_boundary.source_polygon_count
+    );
     let boundary = RegionBoundaryIndex::new(&refined)?.boundary(&[1 - selected])?;
     assert_eq!(boundary.loops.len(), 2);
     assert_eq!(boundary.pinched_vertices, [] as [usize; 0]);

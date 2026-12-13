@@ -5,7 +5,6 @@
 
 use super::super::{
     EdgeIncidence, EdgeKey, InputPolygon, MeshRecoveryError, edge_key, input_polygon_from_ids,
-    source_edge_incidence,
 };
 use super::{EvidenceOptions, MeshEvidence, analyze_welded_evidence, validate_evidence_options};
 use crate::{InnerSpace, KERNEL_EPSILON};
@@ -51,6 +50,9 @@ impl MeshEvidence {
         if self.source.non_manifold_edge_count == 0 {
             return Ok(None);
         }
+        if self.source_planar_support.len() != self.source.polygon_count() {
+            return Err(MeshRecoveryError::InvalidEvidenceOptions);
+        }
         let polygons = (0..self.source_planar_support.len())
             .map(|id| {
                 let ids = self
@@ -59,7 +61,7 @@ impl MeshEvidence {
                 input_polygon_from_ids(&self.source.positions, ids.to_vec(), id, KERNEL_EPSILON)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
+        let incidence = self.source.incidence();
         let mut groups = BTreeMap::<SheetKey, Vec<Sheet>>::new();
         let incident_supports = incidence
             .values()
@@ -70,7 +72,7 @@ impl MeshEvidence {
             })
             .collect::<BTreeSet<_>>();
         for support in incident_supports {
-            if let Some((key, sheet)) = sheet_key(self, support, &polygons, &incidence) {
+            if let Some((key, sheet)) = sheet_key(self, support, &polygons, incidence) {
                 groups.entry(key).or_default().push(sheet);
             }
         }
@@ -111,7 +113,7 @@ impl MeshEvidence {
                 .chain(&second.source_face_indices)
                 .copied()
                 .collect::<BTreeSet<_>>();
-            let Some(resolved_edges) = cancellation_edges(&polygons, &incidence, &pair, &removed)
+            let Some(resolved_edges) = cancellation_edges(&polygons, incidence, &pair, &removed)
             else {
                 continue;
             };

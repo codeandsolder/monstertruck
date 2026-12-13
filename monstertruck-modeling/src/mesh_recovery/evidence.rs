@@ -354,9 +354,12 @@ pub struct SourceMeshEvidence {
     /// insertion. Complete polygon vertices remain available for spatial
     /// verification, not just vertices on neighboring support interfaces.
     /// Offsets have one entry more than the source polygon count.
-    pub source_polygon_vertex_offsets: Vec<usize>,
+    source_polygon_vertex_offsets: Vec<usize>,
     /// Flattened canonical source-position IDs, indexed by the offsets.
-    pub source_polygon_vertex_indices: Vec<usize>,
+    source_polygon_vertex_indices: Vec<usize>,
+    // Full oriented incidence, including suppressed triangulation edges.
+    // Its lifetime is that of the immutable source, not a region proposal.
+    incidence: EdgeIncidence,
     /// Locally coplanar triangulation edges not included as features.
     pub suppressed_interior_edge_count: usize,
     /// Retained edges used by more than two source polygons.
@@ -380,6 +383,14 @@ pub struct MeshEvidence {
     /// Interface IDs incident to each region, retaining disconnected
     /// interfaces between the same pair as distinct boundary components.
     pub support_interface_indices: Vec<Vec<usize>>,
+}
+
+impl SourceMeshEvidence {
+    pub(super) const fn incidence(&self) -> &EdgeIncidence { &self.incidence }
+
+    pub(super) const fn polygon_count(&self) -> usize {
+        self.source_polygon_vertex_offsets.len() - 1
+    }
 }
 
 impl MeshEvidence {
@@ -1116,6 +1127,7 @@ fn analyze_welded_evidence(
             parallel_bundles,
             source_polygon_vertex_offsets,
             source_polygon_vertex_indices,
+            incidence,
             suppressed_interior_edge_count: suppressed_coplanar,
             non_manifold_edge_count: non_manifold,
             inconsistent_winding_edge_count: winding_conflicts,

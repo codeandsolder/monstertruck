@@ -456,6 +456,18 @@ fn source_edge_incidence<'a>(polygons: impl IntoIterator<Item = &'a [usize]>) ->
     incidence
 }
 
+// Resolve an oriented source use without guessing partners at ambiguous
+// edges. The outer option distinguishes invalid/ambiguous incidence from
+// a verified open boundary (Some(None)).
+fn opposite_source_polygon(uses: &[EdgeUse], source: EdgeUse) -> Option<Option<usize>> {
+    match uses {
+        [only] if *only == source => Some(None),
+        [a, b] if *a == source && b.1 != source.1 => Some(Some(b.0)),
+        [a, b] if *b == source && a.1 != source.1 => Some(Some(a.0)),
+        _ => None,
+    }
+}
+
 fn edge_incidence(
     polygons: &[InputPolygon],
 ) -> Result<(EdgeIncidence, PolygonNeighbors), MeshRecoveryError> {

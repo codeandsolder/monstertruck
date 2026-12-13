@@ -662,3 +662,21 @@ pub(super) fn assert_wall_refinement_preserves_feature(
         ShellCondition::Closed
     );
 }
+
+#[test]
+fn opposite_source_uses_distinguish_open_boundaries_and_ambiguous_edges() {
+    use super::opposite_source_polygon;
+    let a = (2, true);
+    let b = (7, false);
+    assert_eq!(opposite_source_polygon(&[a], a), Some(None));
+    assert_eq!(opposite_source_polygon(&[b, a], a), Some(Some(7)));
+    assert_eq!(opposite_source_polygon(&[a, b], b), Some(Some(2)));
+    for ambiguous in [
+        &[][..],
+        &[b][..],
+        &[a, (7, true)][..],
+        &[a, b, (9, true)][..],
+    ] {
+        assert_eq!(opposite_source_polygon(ambiguous, a), None);
+    }
+}

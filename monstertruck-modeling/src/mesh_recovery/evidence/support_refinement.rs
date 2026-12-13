@@ -7,9 +7,7 @@ use super::{
     regular_polygon_neighbors,
 };
 use crate::KERNEL_EPSILON;
-use crate::mesh_recovery::{
-    InputPolygon, MeshRecoveryError, input_polygon_from_ids, source_edge_incidence,
-};
+use crate::mesh_recovery::{InputPolygon, MeshRecoveryError, input_polygon_from_ids};
 use rustc_hash::FxHashSet;
 
 // Selected facets become singletons. The remainder is partitioned into
@@ -84,6 +82,9 @@ impl MeshEvidence {
     /// Invalid source polygon references or inconsistent source incidence.
     pub fn refine_source_facets(&self, facets: &[usize]) -> Result<Self, MeshRecoveryError> {
         let count = self.source_planar_support.len();
+        if count != self.source.polygon_count() {
+            return Err(MeshRecoveryError::InvalidEvidenceOptions);
+        }
         let mut selected = vec![false; count];
         for &id in facets {
             *selected
@@ -103,8 +104,8 @@ impl MeshEvidence {
                 )
             })
             .collect::<Result<Vec<InputPolygon>, _>>()?;
-        let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
-        let neighbors = regular_polygon_neighbors(&incidence, count);
+        let incidence = self.source.incidence();
+        let neighbors = regular_polygon_neighbors(incidence, count);
         let mut supports = Vec::with_capacity(self.planar_supports.len());
         for support in &self.planar_supports {
             if support.source_face_indices.len() == 1
@@ -119,7 +120,7 @@ impl MeshEvidence {
                     children.push(group);
                 } else {
                     children.extend(pinched_planar::split(
-                        &polygons, &incidence, &neighbors, group,
+                        &polygons, incidence, &neighbors, group,
                     ));
                 }
             }
@@ -147,7 +148,7 @@ impl MeshEvidence {
         let (support_interfaces, support_interface_indices) = build_support_interfaces(
             &self.source.positions,
             &polygons,
-            &incidence,
+            incidence,
             &membership,
             supports.len(),
         );

@@ -191,7 +191,7 @@ impl<'a> LocalGrowth<'a> {
     fn new(index: &RegionBoundaryIndex<'a>, options: RimLinearOptions) -> Self {
         let evidence = index.evidence;
         let mut ring_edges = vec![Vec::new(); evidence.source.positions.len()];
-        for (&[a, b], uses) in &index.incidence {
+        for (&[a, b], uses) in index.incidence {
             if uses.len() > 2 || (uses.len() == 2 && uses[0].1 == uses[1].1) {
                 continue;
             }

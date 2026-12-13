@@ -2,7 +2,7 @@
 //! These polygonal loops carry the provenance needed to fit shared trims.
 
 use super::super::{
-    EdgeIncidence, edge_key, source_edge_incidence, trace_oriented_boundary_cycles,
+    EdgeIncidence, edge_key, opposite_source_polygon, trace_oriented_boundary_cycles,
 };
 use super::MeshEvidence;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -133,30 +133,23 @@ pub enum RegionBoundaryError {
 /// Includes suppressed tessellation diagonals and ambiguous source contacts.
 pub struct RegionBoundaryIndex<'a> {
     evidence: &'a MeshEvidence,
-    incidence: EdgeIncidence,
+    incidence: &'a EdgeIncidence,
     source_chord_budget: Option<f64>,
     source_normal_span: Option<f64>,
 }
 
 impl<'a> RegionBoundaryIndex<'a> {
-    /// Index original polygon incidence once for any number of region queries.
+    /// Borrow the original polygon incidence for any number of region queries.
     ///
     /// # Errors
     /// Returns an error for inconsistent original polygon references.
     pub fn new(evidence: &'a MeshEvidence) -> Result<Self, RegionBoundaryError> {
-        let polygons = (0..evidence.source_planar_support.len())
-            .map(|id| {
-                evidence
-                    .source_polygon_vertices(id)
-                    .ok_or(RegionBoundaryError::InvalidEvidence)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if polygons.iter().any(|p| p.len() < 3) {
+        if evidence.source_planar_support.len() != evidence.source.polygon_count() {
             return Err(RegionBoundaryError::InvalidEvidence);
         }
         Ok(Self {
             evidence,
-            incidence: source_edge_incidence(polygons),
+            incidence: evidence.source.incidence(),
             source_chord_budget: None,
             source_normal_span: None,
         })
@@ -324,12 +317,8 @@ impl<'a> RegionBoundaryIndex<'a> {
             .incidence
             .get(&key)
             .ok_or(RegionBoundaryError::InvalidEvidence)?;
-        match uses.as_slice() {
-            [only] if *only == (polygon, forward) => Ok(None),
-            [a, b] if *a == (polygon, forward) && b.1 != forward => Ok(Some(b.0)),
-            [a, b] if *b == (polygon, forward) && a.1 != forward => Ok(Some(a.0)),
-            _ => Err(RegionBoundaryError::AmbiguousEdge(key)),
-        }
+        opposite_source_polygon(uses, (polygon, forward))
+            .ok_or(RegionBoundaryError::AmbiguousEdge(key))
     }
 
     /// Enumerate bounded exterior source fans at pinched vertices.

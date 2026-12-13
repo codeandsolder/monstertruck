@@ -3,18 +3,12 @@
 //! polygons changes. A multi-source flood from the disjoint sectors of
 //! one pinched vertex cuts the original support into connected children.
 
-use super::super::{EdgeIncidence, InputPolygon, edge_key};
+use super::super::{EdgeIncidence, InputPolygon, edge_key, opposite_source_polygon};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 fn opposite(incidence: &EdgeIncidence, polygon: usize, a: usize, b: usize) -> Option<usize> {
     let (key, direction) = edge_key(a, b);
-    match incidence.get(&key)?.as_slice() {
-        [first, second] if *first == (polygon, direction) && second.1 != direction => {
-            Some(second.0)
-        }
-        [first, second] if *second == (polygon, direction) && first.1 != direction => Some(first.0),
-        _ => None,
-    }
+    opposite_source_polygon(incidence.get(&key)?, (polygon, direction)).flatten()
 }
 
 fn pinch(
@@ -30,14 +24,10 @@ fn pinch(
             let (key, direction) = edge_key(a, b);
             // Do not conceal ambiguous source edges by manufacturing
             // planar cuts. Ordinary native diagnostics still report them.
-            match incidence.get(&key)?.as_slice() {
-                [only] if *only == (id, direction) => (),
-                [first, second] if first.1 != second.1 => {
-                    if opposite(incidence, id, a, b).is_some_and(|other| members.contains(&other)) {
-                        continue;
-                    }
-                }
-                _ => return None,
+            if opposite_source_polygon(incidence.get(&key)?, (id, direction))?
+                .is_some_and(|other| members.contains(&other))
+            {
+                continue;
             }
             if !outgoing.insert(a) {
                 pinches.insert(a);

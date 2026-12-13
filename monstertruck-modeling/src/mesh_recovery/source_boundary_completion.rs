@@ -10,7 +10,6 @@ use super::{
     AnalyticRecoveryError, MeshEvidence, NativeComponentReport, NativeMeshRecovery,
     NativeRecoveryOptions, RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble,
     edge_key, input_polygon_from_ids, recover_native_mesh, sample_fit::normal_basis,
-    source_edge_incidence,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
@@ -150,7 +149,7 @@ pub struct BoundaryCompletionReport {
 struct Source<'a> {
     evidence: &'a MeshEvidence,
     polygons: Vec<&'a [usize]>,
-    incidence: super::EdgeIncidence,
+    incidence: &'a super::EdgeIncidence,
     loops: Vec<Vec<usize>>,
 }
 
@@ -168,7 +167,8 @@ impl<'a> Source<'a> {
         let provenance = &evidence.source.provenance;
         // A geometry-only candidate must not silently collapse an earlier
         // source multiplicity or separated closed-component certificate.
-        if provenance.original_polygon_ids.len() != provenance.original_polygon_count
+        if evidence.source_planar_support.len() != evidence.source.polygon_count()
+            || provenance.original_polygon_ids.len() != provenance.original_polygon_count
             || !provenance.separated_vertices.is_empty()
             || evidence.source.non_manifold_edge_count != 0
             || evidence.source.inconsistent_winding_edge_count != 0
@@ -178,7 +178,7 @@ impl<'a> Source<'a> {
         let polygons = (0..evidence.source_planar_support.len())
             .map(|id| evidence.source_polygon_vertices(id))
             .collect::<Option<Vec<_>>>()?;
-        let incidence = source_edge_incidence(polygons.iter().copied());
+        let incidence = evidence.source.incidence();
         let loops = boundary(&polygons)?;
         Some(Self {
             evidence,
