@@ -487,8 +487,7 @@ mod tests {
     use super::*;
     use step_p21::ast::Exchange;
 
-    const SOURCE: &[u8] =
-        include_bytes!("../../validation/fixtures/native_relief_blind_636f2bd5.step");
+    const SOURCE: &[u8] = crate::test_fixtures::SPHERICAL_RELIEFS;
 
     fn sphere_ids(entities: &[EntityInstance]) -> Vec<u64> {
         entities
@@ -526,14 +525,24 @@ mod tests {
     fn source_sphere_chart_audit_preserves_every_original_entity_except_chart_refs() -> Result<()> {
         let original = ParsedStepSource::parse(SOURCE)?.exchange;
         let original_entities = &original.data[0].entities;
-        let audit = audit_sphere_charts(SOURCE, 1673)?;
+        let solid_id = crate::test_fixtures::authored_solid_id(original_entities)?;
+        let audit = audit_sphere_charts(SOURCE, solid_id)?;
         let revised = ParsedStepSource::parse(audit.step.as_bytes())?.exchange;
         assert_eq!(
             audit.manifest.changes.len(),
             sphere_ids(original_entities).len()
         );
-        assert_eq!(audit.manifest.changes.len(), 8);
-        assert_eq!(revised.data[0].entities.len(), original_entities.len() + 24);
+        assert_eq!(audit.manifest.changes.len(), 3);
+        assert!(
+            audit
+                .manifest
+                .changes
+                .iter()
+                .all(|change| change.face_ids.len() == 2
+                    && change.latitude_edge_ids.len() == 2
+                    && change.meridian_edge_ids.len() == 2)
+        );
+        assert_eq!(revised.data[0].entities.len(), original_entities.len() + 9);
         assert_eq!(
             audit.manifest.original_sha256,
             hex::encode(Sha256::digest(SOURCE))
@@ -546,7 +555,7 @@ mod tests {
             restored_source(revised, original_entities.len(), &audit.manifest.changes)?,
             original
         );
-        assert!(audit_sphere_charts(audit.step.as_bytes(), 1673).is_err());
+        assert!(audit_sphere_charts(audit.step.as_bytes(), solid_id).is_err());
         Ok(())
     }
 
@@ -554,6 +563,7 @@ mod tests {
     fn source_sphere_chart_audit_respects_other_chart_users() -> Result<()> {
         let mut source = ParsedStepSource::parse(SOURCE)?.exchange;
         let entities = &mut source.data[0].entities;
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
         let mut next = entities
             .iter()
             .map(entity_id)
@@ -574,8 +584,8 @@ mod tests {
             ],
         );
         let bytes = write_exchange(&source)?;
-        let audit = audit_sphere_charts(bytes.as_bytes(), 1673)?;
-        assert_eq!(audit.manifest.changes.len(), 7);
+        let audit = audit_sphere_charts(bytes.as_bytes(), solid_id)?;
+        assert_eq!(audit.manifest.changes.len(), 2);
         assert!(
             audit
                 .manifest
@@ -600,7 +610,8 @@ mod tests {
         let mut source = ParsedStepSource::parse(SOURCE)?.exchange;
         let entities = &mut source.data[0].entities;
         let index = build_index(entities);
-        let solid = named_entity_parameters(1673, "MANIFOLD_SOLID_BREP", entities, &index)
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
+        let solid = named_entity_parameters(solid_id, "MANIFOLD_SOLID_BREP", entities, &index)
             .context("source solid")?;
         let shell_id = entity_ref_value(&solid[1]).context("source shell")?;
         let shell = simple_record_mut(&mut entities[index[&shell_id]]).context("shell record")?;
@@ -611,7 +622,7 @@ mod tests {
             anyhow::bail!("shell faces");
         };
         faces.pop().context("nonempty shell")?;
-        assert!(audit_sphere_charts(write_exchange(&source)?.as_bytes(), 1673).is_err());
+        assert!(audit_sphere_charts(write_exchange(&source)?.as_bytes(), solid_id).is_err());
         Ok(())
     }
 }

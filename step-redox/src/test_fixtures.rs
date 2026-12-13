@@ -6,6 +6,90 @@ use step_p21::ast::{Exchange, Parameter};
 pub const BATCHED_SPLINE_RELIEFS: &[u8] =
     include_bytes!("../validation/fixtures/synthetic_batched_spline_reliefs.step");
 
+pub const SPHERICAL_RELIEFS: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_split_spherical_reliefs.step");
+
+pub fn authored_solid_id(entities: &[step_p21::ast::EntityInstance]) -> Result<u64> {
+    let ids = crate::brep::manifold_solid_ids(entities);
+    let &[solid_id] = ids.as_slice() else {
+        anyhow::bail!("expected one authored solid");
+    };
+    Ok(solid_id)
+}
+
+/// Rigidly place an authored, unmapped, single-solid specimen. Transform
+/// positions and directions in the 3-D carrier graph; leave chart coordinates,
+/// vector magnitudes, knot parameters and physical units unchanged.
+pub fn place_authored_fixture(
+    bytes: &[u8],
+    rotate: impl Fn([f64; 3]) -> [f64; 3],
+    translation: [f64; 3],
+) -> Result<Exchange> {
+    let mut exchange = ParsedStepSource::parse(bytes)?.exchange;
+    let [section] = exchange.data.as_mut_slice() else {
+        anyhow::bail!("expected one authored DATA section");
+    };
+    authored_solid_id(&section.entities)?;
+    for entity in &mut section.entities {
+        let Some(record) = crate::step_graph::simple_record_mut(entity) else {
+            continue;
+        };
+        ensure!(
+            !matches!(
+                record.name.as_str(),
+                "MAPPED_ITEM" | "ITEM_DEFINED_TRANSFORMATION"
+            ),
+            "fixture must have no mapped component placement"
+        );
+        let position = record.name == "CARTESIAN_POINT";
+        if !position && record.name != "DIRECTION" {
+            continue;
+        }
+        let Parameter::List(params) = &mut record.parameter else {
+            anyhow::bail!("malformed authored coordinate record");
+        };
+        let Some(Parameter::List(coords)) = params.get_mut(1) else {
+            anyhow::bail!("missing authored coordinate tuple");
+        };
+        let [x, y, z] = coords.as_slice() else {
+            ensure!(coords.len() == 2, "expected a 2-D or 3-D coordinate");
+            continue;
+        };
+        let [Some(x), Some(y), Some(z)] = [x, y, z].map(crate::step_entities::number) else {
+            anyhow::bail!("nonnumeric authored coordinate");
+        };
+        let mut xyz = rotate([x, y, z]);
+        if position {
+            xyz = crate::math3::add(xyz, translation);
+        }
+        ensure!(
+            xyz.iter().all(|coordinate| coordinate.is_finite()),
+            "nonfinite transformed coordinate"
+        );
+        *coords = xyz.map(Parameter::Real).to_vec();
+    }
+    Ok(exchange)
+}
+
+/// A translated, obliquely inclined authored solid.
+/// Use a rational orthonormal rotation so the two cap and carrier bases
+/// are not independently rounded by an exporter.
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn incline_authored_fixture(bytes: &[u8]) -> Result<String> {
+    let exchange = place_authored_fixture(
+        bytes,
+        |[x, y, z]| {
+            [
+                crate::math3::dot([0.6, 0., 0.8], [x, y, z]),
+                y,
+                crate::math3::dot([-0.8, 0., 0.6], [x, y, z]),
+            ]
+        },
+        [13., -7., 4.],
+    )?;
+    crate::write_exchange(&exchange)
+}
+
 /// Flip only the selected strip's face sense, leaving its complete oriented
 /// trim, carrier geometry and topology unchanged.
 pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> {
@@ -61,10 +145,7 @@ pub const HOOKED_TUBE: &[u8] = include_bytes!("../validation/fixtures/synthetic_
 fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, Vec<u64>)> {
     let source = ParsedStepSource::parse(bytes)?.exchange;
     let entities = &source.data[0].entities;
-    let ids = crate::brep::manifold_solid_ids(entities);
-    let &[solid_id] = ids.as_slice() else {
-        anyhow::bail!("expected one authored solid");
-    };
+    let solid_id = authored_solid_id(entities)?;
     let index = crate::step_graph::build_index(entities);
     let reduced = crate::reduced_brep::ReducedSolid::from_step(
         solid_id,

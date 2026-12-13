@@ -671,20 +671,36 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn independent_manufacturer_cap_precision_fixtures() -> anyhow::Result<()> {
+    fn independent_manufacturer_housing_cap_precision() -> anyhow::Result<()> {
         let housing =
             include_bytes!("../../../validation/fixtures/native_relief_housing_0914dda4.step");
         let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
         assert_eq!(independent.strip_faces, 112);
         assert_eq!(independent.fully_certified_strip_faces, 112);
         assert_eq!(independent.unresolved_strip_faces.len(), 0);
-        let oblique =
-            include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
-        let independent_oblique = audit_source_spline_cap_precision(oblique, 0, 5442, None)?;
-        assert_eq!(independent_oblique.strip_faces, 98);
-        assert_eq!(independent_oblique.fully_certified_strip_faces, 98);
-        assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
 
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn inclined_authored_relief_caps_remain_precision_certified() -> anyhow::Result<()> {
+        let source = crate::test_fixtures::incline_authored_fixture(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+        )?;
+        let exchange = ParsedStepSource::parse(source.as_bytes())?.exchange;
+        let solid_id = crate::test_fixtures::authored_solid_id(&exchange.data[0].entities)?;
+        let audit = audit_source_spline_cap_precision(source.as_bytes(), 0, solid_id, None)?;
+        assert_eq!(audit.strip_faces, 13);
+        assert_eq!(audit.fully_certified_strip_faces, 13);
+        assert_eq!(audit.cap_witnesses.len(), 26);
+        assert!(audit.unresolved_strip_faces.is_empty());
+        assert!(
+            audit
+                .cap_witnesses
+                .iter()
+                .all(|witness| witness.bound_mm <= audit.target_bound_mm)
+        );
         Ok(())
     }
 

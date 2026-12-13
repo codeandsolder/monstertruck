@@ -1000,6 +1000,73 @@ proc hooked_tube {} {
     encode_3d_carriers synthetic_hooked_tube.step
 }
 
+# Share each pair of independently authored spherical halves' carrier,
+# with a deliberately misaligned private chart. Preserve every 3-D
+# meridian and latitude trim; no pcurve may depend on the old chart.
+proc encode_split_sphere_charts {path} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set groups {}
+    dict for {id record} $records {
+        if {![regexp {^SPHERICAL_SURFACE\('',#([0-9]+),([^,]+)\)$} $record -> placement radius]} {continue}
+        set center [lindex [record_refs [dict get $records $placement]] 0]
+        dict lappend groups [list [dict get $records $center] $radius] [list $id $center]
+    }
+    if {[dict size $groups]!=3} {error "expected three authored sphere centers"}
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set axis [push_authored_record records next "DIRECTION('',(1.,0.,0.))"]
+    set reference [push_authored_record records next "DIRECTION('',(0.,0.,1.))"]
+    dict for {key members} $groups {
+        if {[llength $members]!=2} {error "expected two independent spherical halves"}
+        lassign [lindex $members 0] keep center
+        lassign [lindex $members 1] discard ignored
+        lassign $key point radius
+        set placement [push_authored_record records next "AXIS2_PLACEMENT_3D('',#$center,#$axis,#$reference)"]
+        dict set records $keep "SPHERICAL_SURFACE('',#$placement,$radius)"
+        set users 0
+        dict for {id record} $records {
+            if {![string match "ADVANCED_FACE(*" $record]} {continue}
+            set carrier [lindex [record_refs $record] end]
+            if {$carrier==$discard} {
+                if {![regsub [format {#%s,(\.[TF]\.\))$} $discard] $record [format {#%s,\1} $keep] record]} {
+                    error "unexpected sphere face reference"
+                }
+                dict set records $id $record
+                incr users
+            } elseif {$carrier==$keep} {
+                incr users
+            }
+        }
+        if {$users!=2} {error "expected two spherical chart users"}
+        dict unset records $discard
+    }
+    write_authored_step $path $text $records
+}
+
+# Six blind square recesses and three spherical caps. The caps are
+# modeled as azimuth halves so no periodic seam is needed in the STEP
+# trim representation. Equal-radius bosses exercise repeated tools.
+proc split_spherical_reliefs {} {
+    box body 20 12 3
+    foreach {x y r depth} {2 7 .55 .2 5 7 .55 .2 8 7 .65 .35 11 7 .7 .25 14 7 .6 .3 17 7 .6 .3} {
+        box tool [expr {2*$r}] [expr {2*$r}] $depth
+        ttranslate tool [expr {$x-$r}] [expr {$y-$r}] [expr {3-$depth}]
+        bcut body body tool
+    }
+    unifysamedom body body
+    foreach {x y radius} {3 3 .6 8 3 .8 13 3 .6} {
+        psphere half $radius 180
+        copy half other
+        trotate other 0 0 0 0 0 1 180
+        ttranslate half $x $y [expr {3-.6*$radius}]
+        ttranslate other $x $y [expr {3-.6*$radius}]
+        bfuse body body half
+        bfuse body body other
+    }
+    export_fixture synthetic_split_spherical_reliefs body
+    encode_split_sphere_charts synthetic_split_spherical_reliefs.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1028,6 +1095,7 @@ if {[catch {
     formed_sheet_solids
     partial_cap_ruled_ends
     hooked_tube
+    split_spherical_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -3416,7 +3416,7 @@ mod tests {
     fn explicitly_scoped_tool_recognition_matches_full_section_candidates() -> Result<()> {
         // Include both authored and newly materialized bodies, preserving the
         // original representation contexts and every geometry reference.
-        let bytes = include_bytes!("../validation/fixtures/native_relief_blind_636f2bd5.step");
+        let bytes = crate::test_fixtures::SPHERICAL_RELIEFS;
         let mut parsed = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let entities = &mut parsed.data[0].entities;
         let original_index = crate::step_graph::build_index(entities);
@@ -5099,24 +5099,35 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_spherical_bosses_and_blind_recesses_are_source_verified() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_relief_blind_636f2bd5.step");
+    fn authored_spherical_bosses_and_blind_recesses_are_source_verified() -> Result<()> {
+        let bytes = crate::test_fixtures::SPHERICAL_RELIEFS;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(report.constructively_recovered_solid_count, 1);
-        assert_eq!(
-            report.source_boundary_verified_solids,
-            [report.body_scan.solids[0].source]
+        let (report, entities, solid_id) =
+            certified_single_source(bytes, &kernel, "split spherical reliefs")?;
+        let fragment = selected_unique_source_fragment(&report)?;
+        assert!(matches!(
+            fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                passes: 1,
+                feature_families: 6,
+                feature_instances: 9,
+                ..
+            }
+        ));
+        assert!(
+            fragment
+                .model
+                .nodes
+                .iter()
+                .any(|node| matches!(node, CadNode::Revolve { .. }))
         );
-        let [body] = report.boundary_feature_composites.as_slice() else {
-            bail!("expected editable subtractive and spherical feature composite");
-        };
-        let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
-        let summary = kernel.summarize(&rebuilt);
-        assert!(summary.is_single_solid(), "{summary:?}");
-        assert_eq!(summary.faces, 84);
-        Ok(())
+        verify_fragment_replay(
+            &kernel,
+            fragment,
+            solid_id,
+            &entities,
+            "split spherical reliefs",
+        )
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]

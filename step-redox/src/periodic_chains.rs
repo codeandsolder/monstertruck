@@ -1463,14 +1463,12 @@ mod tests {
 
     #[test]
     fn rotated_rail_recovers_same_physical_chain() -> anyhow::Result<()> {
-        use step_p21::ast::Parameter;
         let bytes = rail_fixture(6)?;
         let original = crate::detect_periodic_chains_bytes(bytes)?;
         let chain = original
             .iter()
             .find(|chain| chain.sites == 6 && chain.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("original rail chain missing"))?;
-        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         // Exact proper orthonormal rotation, with no axis preserved. Rotate
         // spatial points and directions, not two-dimensional pcurve data.
         let rotate = |point: [f64; 3]| {
@@ -1480,30 +1478,7 @@ mod tests {
                 dot([0., 0.8, 0.6], point),
             ]
         };
-        for section in &mut exchange.data {
-            for entity in &mut section.entities {
-                let Some(record) = crate::step_graph::simple_record_mut(entity) else {
-                    continue;
-                };
-                if !matches!(record.name.as_str(), "CARTESIAN_POINT" | "DIRECTION") {
-                    continue;
-                }
-                let Parameter::List(params) = &mut record.parameter else {
-                    continue;
-                };
-                let Some(Parameter::List(coords)) = params.get_mut(1) else {
-                    continue;
-                };
-                let [x, y, z] = coords.as_slice() else {
-                    continue;
-                };
-                let point = [x, y, z].map(crate::step_entities::number);
-                let [Some(x), Some(y), Some(z)] = point else {
-                    continue;
-                };
-                *coords = rotate([x, y, z]).map(Parameter::Real).to_vec();
-            }
-        }
+        let exchange = crate::test_fixtures::place_authored_fixture(bytes, rotate, [0.; 3])?;
         let rotated = detect_periodic_chains(&exchange.data[0].entities);
         let (index, recovered) = rotated
             .iter()

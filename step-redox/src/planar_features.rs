@@ -2258,7 +2258,7 @@ mod tests {
         let corrupted = crate::write_exchange(&corrupted)?;
         let fixtures = [
             corrupted.as_bytes(),
-            include_bytes!("../validation/fixtures/native_relief_blind_636f2bd5.step").as_slice(),
+            crate::test_fixtures::SPHERICAL_RELIEFS,
         ];
         for bytes in fixtures {
             let mut exchange = ParsedStepSource::parse(bytes)?.exchange;

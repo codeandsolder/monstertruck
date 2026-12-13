@@ -541,9 +541,10 @@ mod native_tests {
     #[test]
     fn inclined_relief_host_recovery_is_source_verified() -> Result<()> {
         let kernel = MonstertruckKernel::project_standard();
-        let bytes =
-            include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
-        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        let source = crate::test_fixtures::incline_authored_fixture(include_bytes!(
+            "../../../validation/fixtures/synthetic_tapered_spline_reliefs.step"
+        ))?;
+        let report = recover_complete_ir_with_kernel_bytes(source.as_bytes(), &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
         assert_eq!(report.unrecovered_solid_count, 0);
@@ -554,6 +555,17 @@ mod native_tests {
         let fragments = report.selected_fragments().collect::<Vec<_>>();
         assert_eq!(fragments.len(), 1);
         let fragment = &fragments[0].fragment;
+        assert!(matches!(
+            fragment.source,
+            crate::cad_recovery::CadFragmentSource::BoundaryFeatureComposite {
+                feature_families: 2,
+                feature_instances: 2,
+                ..
+            }
+        ));
+        assert!(fragment.model.nodes.iter().any(
+            |node| matches!(node, crate::cad_ir::CadNode::Loft { sections } if sections.len() == 4)
+        ));
         let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
         let summary = kernel.summarize(&evaluated);
         assert!(summary.geometrically_consistent);
