@@ -16,6 +16,7 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
     app.set_value("sample", "native_body_corpus_box.step", &["change"])?;
     app.comparison_finished("recover box in real worker")
         .await?;
+    contacts::qualify(&app).await?;
     for panel in 0..3 {
         assert_eq!(
             app.element(&format!("status{panel}"))?

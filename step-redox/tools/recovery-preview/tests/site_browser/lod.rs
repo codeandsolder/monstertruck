@@ -8,6 +8,7 @@ async fn lod_live_projection_coalesces_without_rebaking() -> Result<()> {
     app.click("welcomeSample")?;
     app.comparison_finished("LOD demo").await?;
     app.assert_gpu()?;
+    contacts::qualify(&app).await?;
     app.settings("Supersample", 125).await?;
     for panel in 0..3 {
         assert_eq!(

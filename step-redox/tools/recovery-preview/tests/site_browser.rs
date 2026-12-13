@@ -480,19 +480,8 @@ impl Frame {
             let rect = canvas.get_bounding_client_rect();
             let x = (rect.left() + x * rect.width()).round() as i32;
             let y = (rect.top() + y * rect.height()).round() as i32;
-            let dispatch = |kind, x, button, buttons| -> Result<()> {
-                let init = PointerEventInit::new();
-                init.set_client_x(x);
-                init.set_client_y(y);
-                init.set_pointer_id(1);
-                init.set_pointer_type("mouse");
-                init.set_is_primary(true);
-                init.set_bubbles(true);
-                init.set_button(button);
-                init.set_buttons(buttons);
-                canvas
-                    .dispatch_event(&PointerEvent::new_with_event_init_dict(kind, &init)?.into())?;
-                Ok(())
+            let dispatch = |kind, x, button, buttons| {
+                Self::viewport_pointer(&canvas, kind, [x, y], button, buttons)
             };
             dispatch("pointerdown", x, 0, 1)?;
             if jitter != 0 {
@@ -500,6 +489,26 @@ impl Frame {
             }
             dispatch("pointerup", x + jitter, 0, 0)
         })
+    }
+
+    fn viewport_pointer(
+        canvas: &Element,
+        kind: &str,
+        [x, y]: [i32; 2],
+        button: i16,
+        buttons: u16,
+    ) -> Result<()> {
+        let init = PointerEventInit::new();
+        init.set_client_x(x);
+        init.set_client_y(y);
+        init.set_pointer_id(1);
+        init.set_pointer_type("mouse");
+        init.set_is_primary(true);
+        init.set_bubbles(true);
+        init.set_button(button);
+        init.set_buttons(buttons);
+        canvas.dispatch_event(&PointerEvent::new_with_event_init_dict(kind, &init)?.into())?;
+        Ok(())
     }
 
     #[expect(
@@ -635,3 +644,6 @@ mod device_loss;
 
 #[path = "site_browser/virtual_rows.rs"]
 mod virtual_rows;
+
+#[path = "site_browser/contacts.rs"]
+mod contacts;
