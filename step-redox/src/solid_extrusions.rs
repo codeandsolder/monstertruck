@@ -1,18 +1,19 @@
 use crate::brep::{
     self, BSplineSupport, CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport,
 };
-use crate::circular_edges::{circle_angle_3d, circle_edge_sweep, directional_sweep};
+use crate::circular_edges::{circle_angle_3d, circle_edge_sweep};
 use crate::math2::{
-    cross as cross2, distance as distance2, dot as dot2, norm as norm2, normalize as normalize2,
-    sub as sub2,
+    cross as cross2, distance as distance2, dot as dot2, normalize as normalize2, sub as sub2,
 };
 use crate::math3::{
     add, canonical_direction, cross, distance, dot, mul, norm, normalize as normalize3,
     point_to_unit_line_distance, sub,
 };
 pub use crate::profile_curves::RecoveredProfileCurve;
+use crate::profile_curves::{analytic_profile_volume, profile_contains, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
+use monstertruck_core::scalar::{angle_on_arc, directional_sweep};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -21,7 +22,7 @@ use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 use step_p21::ast::EntityInstance;
 
 mod loop_containment;
@@ -815,12 +816,12 @@ fn core_strictly_contains_source_boundary_point(
         return false;
     }
     let local = [dot(relative, core.x_axis), dot(relative, core.y_axis)];
-    if strict_profile_contains(&core.profile_curves, local, margin) != Some(true) {
+    if profile_contains(&core.profile_curves, local, margin) != Some(true) {
         return false;
     }
     core.inner_profile_loops
         .iter()
-        .all(|hole| strict_profile_contains(hole, local, margin) == Some(false))
+        .all(|hole| profile_contains(hole, local, margin) == Some(false))
 }
 
 fn point_on_curve(curve: &RecoveredProfileCurve, point: [f64; 2], tolerance_mm: f64) -> bool {
@@ -876,253 +877,14 @@ pub(crate) fn cap_contains(cap: &RecoveredSourceCapExtrusion, point: [f64; 3]) -
     let within = |ring: &[RecoveredProfileCurve]| {
         ring.iter()
             .any(|curve| point_on_curve(curve, p, cap.source_tolerance_mm))
-            || profile_contains_with_rotated_ray(ring, p, cap.source_tolerance_mm) == Some(true)
+            || profile_contains(ring, p, cap.source_tolerance_mm) == Some(true)
     };
     within(&cap.profile_curves)
         && cap.inner_profile_loops.iter().all(|ring| {
             ring.iter()
                 .any(|curve| point_on_curve(curve, p, cap.source_tolerance_mm))
-                || profile_contains_with_rotated_ray(ring, p, cap.source_tolerance_mm)
-                    == Some(false)
+                || profile_contains(ring, p, cap.source_tolerance_mm) == Some(false)
         })
-}
-
-/// Pick a ray separated from all endpoints and circular tangencies, then use
-/// the same analytic strict inclusion test as the extrusion-core recognizer.
-/// No perturbed sample point or polygonal approximation is involved.
-pub(crate) fn profile_contains_with_rotated_ray(
-    ring: &[RecoveredProfileCurve],
-    point: [f64; 2],
-    margin: f64,
-) -> Option<bool> {
-    let mut forbidden = Vec::new();
-    for curve in ring {
-        for vertex in [curve.start_point()?, curve.end_point()?] {
-            let relative = sub2(vertex, point);
-            if relative[0].hypot(relative[1]) <= margin {
-                return None;
-            }
-            forbidden.push(relative[1].atan2(relative[0]).rem_euclid(PI));
-        }
-        if let RecoveredProfileCurve::CircleArc {
-            center_mm,
-            radius_mm,
-            ..
-        } = curve
-        {
-            let relative = sub2(*center_mm, point);
-            let distance = relative[0].hypot(relative[1]);
-            if distance >= *radius_mm {
-                let bearing = relative[1].atan2(relative[0]);
-                let tangent = (radius_mm / distance).asin();
-                forbidden.extend([
-                    (bearing - tangent).rem_euclid(PI),
-                    (bearing + tangent).rem_euclid(PI),
-                ]);
-            }
-        }
-    }
-    forbidden.sort_by(f64::total_cmp);
-    let first = *forbidden.first()?;
-    forbidden.push(first + PI);
-    let interval = forbidden
-        .windows(2)
-        .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))?;
-    let angle = interval[0].midpoint(interval[1]);
-    let (sin, cos) = angle.sin_cos();
-    let rotate = |p| {
-        let [x, y] = sub2(p, point);
-        [x.mul_add(cos, y * sin), y.mul_add(cos, -x * sin)]
-    };
-    let rotated = ring
-        .iter()
-        .map(|curve| match curve {
-            RecoveredProfileCurve::Line {
-                source_edge_ids,
-                start_mm,
-                end_mm,
-            } => Some(RecoveredProfileCurve::Line {
-                source_edge_ids: source_edge_ids.clone(),
-                start_mm: rotate(*start_mm),
-                end_mm: rotate(*end_mm),
-            }),
-            RecoveredProfileCurve::CircleArc {
-                source_edge_ids,
-                center_mm,
-                radius_mm,
-                start_angle_rad,
-                end_angle_rad,
-            } => Some(RecoveredProfileCurve::CircleArc {
-                source_edge_ids: source_edge_ids.clone(),
-                center_mm: rotate(*center_mm),
-                radius_mm: *radius_mm,
-                start_angle_rad: start_angle_rad - angle,
-                end_angle_rad: end_angle_rad - angle,
-            }),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    strict_profile_contains(&rotated, [0.0; 2], margin)
-}
-
-/// Strict odd-even inclusion for closed line/circular-arc profiles. This
-/// rejects uncertain ray crossings, tangencies and boundary proximity rather
-/// than interpreting a numerical tie as inside. Spline profiles are not
-/// classified by this filter until their true trim interval is represented.
-pub(crate) fn strict_profile_contains(
-    loop_: &[RecoveredProfileCurve],
-    point: [f64; 2],
-    margin: f64,
-) -> Option<bool> {
-    if loop_.is_empty() || !point.iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    // Invalid or open profiles cannot establish a material contradiction.
-    for (index, curve) in loop_.iter().enumerate() {
-        if distance2(
-            curve.end_point()?,
-            loop_[(index + 1) % loop_.len()].start_point()?,
-        ) > margin
-        {
-            return None;
-        }
-    }
-
-    if let [
-        RecoveredProfileCurve::CircleArc {
-            center_mm,
-            radius_mm,
-            start_angle_rad,
-            end_angle_rad,
-            ..
-        },
-    ] = loop_
-        && (*end_angle_rad - *start_angle_rad).abs() >= TAU - DIR_TOL
-    {
-        let radial = distance2(point, *center_mm);
-        return ((radial - radius_mm).abs() > margin).then_some(radial < *radius_mm);
-    }
-    let mut crossings = 0_usize;
-    for curve in loop_ {
-        match curve {
-            RecoveredProfileCurve::Line {
-                start_mm: a,
-                end_mm: b,
-                ..
-            } => {
-                let edge = sub2(*b, *a);
-                let length2 = dot2(edge, edge);
-                if !length2.is_finite()
-                    || length2
-                        <= DEFAULT_STEP_RECOVERY_TOLERANCES
-                            .numerical_geometry_mm
-                            .powi(2)
-                {
-                    return None;
-                }
-                let t = (dot2(sub2(point, *a), edge) / length2).clamp(0.0, 1.0);
-                let nearest = [t.mul_add(edge[0], a[0]), t.mul_add(edge[1], a[1])];
-                if distance2(point, nearest) <= margin {
-                    return None;
-                }
-                // Intersections at an endpoint are uncertain unless they lie
-                // strictly to the left of the ray origin (no contribution).
-                if (point[1] - a[1]).abs() <= margin || (point[1] - b[1]).abs() <= margin {
-                    return None;
-                }
-                if (a[1] > point[1]) != (b[1] > point[1])
-                    && point[0] < a[0] + (point[1] - a[1]) * edge[0] / edge[1]
-                {
-                    crossings += 1;
-                }
-            }
-            RecoveredProfileCurve::CircleArc {
-                center_mm: center,
-                radius_mm: radius,
-                start_angle_rad: start,
-                end_angle_rad: end,
-                ..
-            } => {
-                if *radius <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-                    || !radius.is_finite()
-                {
-                    return None;
-                }
-                crossings +=
-                    circle_arc_ray_crossings(*center, *radius, *start, *end, point, margin)?;
-            }
-            RecoveredProfileCurve::Bezier { .. } | RecoveredProfileCurve::BSpline { .. } => {
-                return None;
-            }
-        }
-    }
-    Some(crossings % 2 == 1)
-}
-
-/// Analytic intersections of an arc with the positive horizontal ray.
-/// Refuse endpoint, tangent and boundary ambiguity instead of guessing.
-fn circle_arc_ray_crossings(
-    center: [f64; 2],
-    radius: f64,
-    start: f64,
-    end: f64,
-    point: [f64; 2],
-    margin: f64,
-) -> Option<usize> {
-    if !start.is_finite()
-        || !end.is_finite()
-        || (end - start).abs() <= DIR_TOL
-        || (end - start).abs() > TAU + DIR_TOL
-    {
-        return None;
-    }
-    let relative = sub2(point, center);
-    let radial = norm2(relative);
-    let full_circle = (end - start).abs() >= TAU - DIR_TOL;
-    let angle = relative[1].atan2(relative[0]);
-    if (radial - radius).abs() <= margin && (full_circle || angle_on_arc(angle, start, end, 0.0)) {
-        return None;
-    }
-    if !full_circle {
-        let a = [
-            radius.mul_add(start.cos(), center[0]),
-            radius.mul_add(start.sin(), center[1]),
-        ];
-        let b = [
-            radius.mul_add(end.cos(), center[0]),
-            radius.mul_add(end.sin(), center[1]),
-        ];
-        if distance2(point, a) <= margin
-            || distance2(point, b) <= margin
-            || (point[1] - a[1]).abs() <= margin
-            || (point[1] - b[1]).abs() <= margin
-        {
-            return None;
-        }
-    }
-    let dy = relative[1];
-    if dy.abs() >= radius - margin {
-        return ((dy.abs() - radius).abs() > margin).then_some(0);
-    }
-    let dx = dy.mul_add(-dy, radius * radius).sqrt();
-    Some(
-        [
-            (dy.atan2(dx), center[0] + dx),
-            (dy.atan2(-dx), center[0] - dx),
-        ]
-        .into_iter()
-        .filter(|&(theta, x)| x > point[0] && (full_circle || angle_on_arc(theta, start, end, 0.0)))
-        .count(),
-    )
-}
-
-pub(crate) fn angle_on_arc(angle: f64, start: f64, end: f64, tolerance: f64) -> bool {
-    let sweep = end - start;
-    if sweep >= 0.0 {
-        (angle - start).rem_euclid(TAU) <= sweep + tolerance
-    } else {
-        (start - angle).rem_euclid(TAU) <= -sweep + tolerance
-    }
 }
 
 fn complete_extrusion_faces(solid: &ReducedSolid) -> Option<Vec<FaceInfo>> {
@@ -1695,7 +1457,7 @@ fn convex_line_polygon(curves: &[RecoveredProfileCurve]) -> Option<(Vec<[f64; 2]
         points.push(*start_mm);
     }
 
-    let area = signed_area_curves(curves);
+    let area = signed_area_curves(curves)?;
     if !area.is_finite() || area.abs() <= NUMERICAL_GEOMETRY_MM * NUMERICAL_GEOMETRY_MM {
         return None;
     }
@@ -2272,7 +2034,7 @@ fn canonical_profile_loop(
         .collect::<Option<Vec<_>>>()?;
 
     if !curves.iter().any(RecoveredProfileCurve::is_spline) {
-        let area = signed_area_curves(&curves);
+        let area = signed_area_curves(&curves)?;
         let wrong_winding = if outer { area < 0.0 } else { area > 0.0 };
         if wrong_winding {
             curves = curves
@@ -2609,54 +2371,11 @@ fn point_angle_2d(point: [f64; 2], center: [f64; 2]) -> Option<f64> {
 /// admission criterion; every candidate is still independently checked
 /// against the whole source boundary.
 pub(crate) fn analytic_extrusion_volume(core: &RecoveredSolidExtrusion) -> Option<f64> {
-    if core.profile_loops().flatten().any(|curve| {
-        !matches!(
-            curve,
-            RecoveredProfileCurve::Line { .. } | RecoveredProfileCurve::CircleArc { .. }
-        )
-    }) {
-        return None;
-    }
-    let outer = signed_area_curves(&core.profile_curves).abs();
-    let holes: f64 = core
-        .inner_profile_loops
-        .iter()
-        .map(|loop_| signed_area_curves(loop_).abs())
-        .sum();
-    let volume = (outer - holes) * core.height_mm;
-    (volume.is_finite() && volume > 0.0).then_some(volume)
-}
-
-pub(crate) fn signed_area_curves(curves: &[RecoveredProfileCurve]) -> f64 {
-    curves
-        .iter()
-        .map(|curve| match curve {
-            RecoveredProfileCurve::Line {
-                start_mm, end_mm, ..
-            } => 0.5 * f64::mul_add(end_mm[0], -start_mm[1], start_mm[0] * end_mm[1]),
-            RecoveredProfileCurve::CircleArc {
-                center_mm,
-                radius_mm,
-                start_angle_rad,
-                end_angle_rad,
-                ..
-            } => {
-                let theta0 = *start_angle_rad;
-                let theta1 = *end_angle_rad;
-                let r = *radius_mm;
-                0.5 * f64::mul_add(
-                    r * r,
-                    theta1 - theta0,
-                    f64::mul_add(
-                        r * center_mm[1],
-                        -(theta1.cos() - theta0.cos()),
-                        r * center_mm[0] * (theta1.sin() - theta0.sin()),
-                    ),
-                )
-            }
-            RecoveredProfileCurve::Bezier { .. } | RecoveredProfileCurve::BSpline { .. } => 0.0,
-        })
-        .sum()
+    analytic_profile_volume(
+        &core.profile_curves,
+        &core.inner_profile_loops,
+        core.height_mm,
+    )
 }
 
 fn project2(point: [f64; 3], origin: [f64; 3], x_axis: [f64; 3], y_axis: [f64; 3]) -> [f64; 2] {
@@ -2771,15 +2490,9 @@ mod tests {
             start_angle_rad: 0.0,
             end_angle_rad: TAU,
         }];
-        assert_eq!(
-            strict_profile_contains(&full, [0.0, 0.0], 1.0e-7),
-            Some(true)
-        );
-        assert_eq!(
-            strict_profile_contains(&full, [3.0, 0.0], 1.0e-7),
-            Some(false)
-        );
-        assert_eq!(strict_profile_contains(&full, [2.0, 0.0], 1.0e-7), None);
+        assert_eq!(profile_contains(&full, [0.0, 0.0], 1.0e-7), Some(true));
+        assert_eq!(profile_contains(&full, [3.0, 0.0], 1.0e-7), Some(false));
+        assert_eq!(profile_contains(&full, [2.0, 0.0], 1.0e-7), None);
 
         for clockwise in [false, true] {
             let segment = vec![
@@ -2796,15 +2509,9 @@ mod tests {
                     end_angle_rad: if clockwise { 0.0 } else { PI },
                 },
             ];
-            assert_eq!(
-                strict_profile_contains(&segment, [0.0, 0.5], 1.0e-7),
-                Some(true),
-            );
-            assert_eq!(
-                strict_profile_contains(&segment, [0.0, -0.5], 1.0e-7),
-                Some(false),
-            );
-            assert_eq!(strict_profile_contains(&segment, [0.0, 1.0], 1.0e-7), None);
+            assert_eq!(profile_contains(&segment, [0.0, 0.5], 1.0e-7), Some(true),);
+            assert_eq!(profile_contains(&segment, [0.0, -0.5], 1.0e-7), Some(false),);
+            assert_eq!(profile_contains(&segment, [0.0, 1.0], 1.0e-7), None);
         }
     }
 
@@ -2869,20 +2576,11 @@ mod tests {
     fn strict_core_interior_observes_nonconvex_profiles_and_holes() {
         let rectangle = rectangle_loop(1, [0.0, 0.0], [4.0, 4.0]);
         let hole = rectangle_loop(10, [1.0, 1.0], [3.0, 3.0]);
+        assert_eq!(profile_contains(&rectangle, [0.5, 0.5], 1.0e-6), Some(true));
+        assert_eq!(profile_contains(&hole, [0.5, 0.5], 1.0e-6), Some(false));
+        assert_eq!(profile_contains(&rectangle, [0.0, 1.0], 1.0e-6), None);
         assert_eq!(
-            strict_profile_contains(&rectangle, [0.5, 0.5], 1.0e-6),
-            Some(true)
-        );
-        assert_eq!(
-            strict_profile_contains(&hole, [0.5, 0.5], 1.0e-6),
-            Some(false)
-        );
-        assert_eq!(
-            strict_profile_contains(&rectangle, [0.0, 1.0], 1.0e-6),
-            None
-        );
-        assert_eq!(
-            strict_profile_contains(&rectangle, [5.0, 1.0], 1.0e-6),
+            profile_contains(&rectangle, [5.0, 1.0], 1.0e-6),
             Some(false)
         );
         let concave = vec![
@@ -2893,14 +2591,8 @@ mod tests {
             profile_line(24, [1.0, 4.0], [0.0, 4.0]),
             profile_line(25, [0.0, 4.0], [0.0, 0.0]),
         ];
-        assert_eq!(
-            strict_profile_contains(&concave, [0.5, 3.5], 1.0e-6),
-            Some(true)
-        );
-        assert_eq!(
-            strict_profile_contains(&concave, [3.5, 3.5], 1.0e-6),
-            Some(false)
-        );
+        assert_eq!(profile_contains(&concave, [0.5, 3.5], 1.0e-6), Some(true));
+        assert_eq!(profile_contains(&concave, [3.5, 3.5], 1.0e-6), Some(false));
     }
 
     fn line_edge(
@@ -3162,6 +2854,9 @@ mod tests {
                 end_angle_rad: std::f64::consts::PI,
             },
         ];
-        assert!((signed_area_curves(&curves) - std::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+        assert!(
+            signed_area_curves(&curves)
+                .is_some_and(|area| (area - std::f64::consts::FRAC_PI_2).abs() < 1.0e-12)
+        );
     }
 }

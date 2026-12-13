@@ -133,9 +133,23 @@ fn revolved_line_with_shared_circular_caps_makes_closed_native_cylinder() {
 #[test]
 fn recovers_true_analytic_cylinder_from_128_triangles_with_cap_center_vertices() {
     let input = regular_cylinder(32, 3.0, 7.0, Vector3::unit_z());
-    let result = recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
+    let result = recover_cylindrical_feature(
+        &input,
+        CylinderRecoveryOptions::default(),
+        CylinderFeature::Solid,
+    )
+    .unwrap()
+    .expect("closed faceted cylinder should fit");
+    assert_eq!(result.feature, CylinderFeature::Solid);
+    assert!(
+        recover_cylindrical_feature(
+            &input,
+            CylinderRecoveryOptions::default(),
+            CylinderFeature::ThroughHole
+        )
         .unwrap()
-        .expect("closed faceted cylinder should fit");
+        .is_none()
+    );
     assert!((result.radius - 3.0).abs() < 1.0e-9);
     assert!((result.height - 7.0).abs() < 1.0e-9);
     assert!(result.source_signed_volume > 0.0);
@@ -144,7 +158,7 @@ fn recovers_true_analytic_cylinder_from_128_triangles_with_cap_center_vertices()
     assert!(result.max_surface_deviation < 0.05);
     assert_eq!(result.cap_source_face_indices[0].len(), 32);
     assert_eq!(result.cap_source_face_indices[1].len(), 32);
-    assert_eq!(result.lateral_source_face_indices.len(), 64);
+    assert_eq!(result.wall_source_face_indices.len(), 64);
     assert!(result.solid.is_geometric_consistent());
     let shell = &result.solid.boundaries()[0];
     assert_eq!(shell.shell_condition(), ShellCondition::Closed);
@@ -168,9 +182,13 @@ fn recovers_true_analytic_cylinder_from_128_triangles_with_cap_center_vertices()
 #[test]
 fn recovers_axis_along_y_with_nonzero_world_origin() {
     let input = regular_cylinder(24, 1.25, 4.0, Vector3::unit_y());
-    let result = recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-        .unwrap()
-        .expect("arbitrarily aligned cap normal should be supported");
+    let result = recover_cylindrical_feature(
+        &input,
+        CylinderRecoveryOptions::default(),
+        CylinderFeature::Solid,
+    )
+    .unwrap()
+    .expect("arbitrarily aligned cap normal should be supported");
     assert!((result.radius - 1.25).abs() < 1.0e-9);
     assert!((result.height - 4.0).abs() < 1.0e-9);
     assert!((result.axis - Vector3::unit_y()).magnitude() < 1.0e-9);
@@ -183,9 +201,13 @@ fn does_not_reinterpret_an_ellipse_as_a_cylinder() {
         vertex.x = f64::mul_add(vertex.x - 2.0, 1.2, 2.0);
     }
     assert!(
-        recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-            .unwrap()
-            .is_none()
+        recover_cylindrical_feature(
+            &input,
+            CylinderRecoveryOptions::default(),
+            CylinderFeature::Solid
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -198,7 +220,7 @@ fn chord_error_budget_controls_polygonal_to_smooth_conversion() {
         ..Default::default()
     };
     assert!(
-        recover_cylindrical_solid(&input, options)
+        recover_cylindrical_feature(&input, options, CylinderFeature::Solid)
             .unwrap()
             .is_none()
     );
@@ -206,7 +228,9 @@ fn chord_error_budget_controls_polygonal_to_smooth_conversion() {
         max_surface_deviation: 0.3,
         ..options
     };
-    let result = recover_cylindrical_solid(&input, options).unwrap().unwrap();
+    let result = recover_cylindrical_feature(&input, options, CylinderFeature::Solid)
+        .unwrap()
+        .unwrap();
     assert!(result.max_surface_deviation > 0.2);
     assert!(result.max_surface_deviation < 0.3);
 }
@@ -219,9 +243,13 @@ fn does_not_hide_noncoaxial_ring_offset() {
     }
     input.positions_mut()[65].x += 0.01;
     assert!(
-        recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-            .unwrap()
-            .is_none()
+        recover_cylindrical_feature(
+            &input,
+            CylinderRecoveryOptions::default(),
+            CylinderFeature::Solid
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -243,9 +271,13 @@ fn open_cylindrical_sleeve_is_not_claimed_as_a_closed_solid() {
     )
     .unwrap();
     assert!(
-        recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-            .unwrap()
-            .is_none()
+        recover_cylindrical_feature(
+            &input,
+            CylinderRecoveryOptions::default(),
+            CylinderFeature::Solid
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -257,7 +289,7 @@ fn rejects_invalid_cylinder_fit_parameters() {
         ..Default::default()
     };
     assert!(matches!(
-        recover_cylindrical_solid(&input, options),
+        recover_cylindrical_feature(&input, options, CylinderFeature::Solid),
         Err(MeshRecoveryError::InvalidCylinderOptions)
     ));
 }
@@ -265,10 +297,14 @@ fn rejects_invalid_cylinder_fit_parameters() {
 #[test]
 fn recovers_three_axial_sections_even_with_staggered_intermediate_rings() {
     let input = segmented_cylinder(32, 2.0, 5.0, Vector3::unit_z(), 3, true);
-    let result = recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-        .unwrap()
-        .expect("intermediate axial levels must not prevent analytic recovery");
-    assert_eq!(result.lateral_source_face_indices.len(), 192);
+    let result = recover_cylindrical_feature(
+        &input,
+        CylinderRecoveryOptions::default(),
+        CylinderFeature::Solid,
+    )
+    .unwrap()
+    .expect("intermediate axial levels must not prevent analytic recovery");
+    assert_eq!(result.wall_source_face_indices.len(), 192);
     assert_eq!(result.cap_source_face_indices[0].len(), 32);
     assert_eq!(result.cap_source_face_indices[1].len(), 32);
     assert!((result.radius - 2.0).abs() < 1.0e-9);
@@ -286,8 +322,57 @@ fn rejects_radially_bulged_middle_ring() {
         point.y = f64::mul_add(point.y + 3.0, 1.03, -3.0);
     }
     assert!(
-        recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
-            .unwrap()
-            .is_none()
+        recover_cylindrical_feature(
+            &input,
+            CylinderRecoveryOptions::default(),
+            CylinderFeature::Solid
+        )
+        .unwrap()
+        .is_none()
     );
+}
+
+#[test]
+fn filled_oblique_polygon_cannot_hide_behind_small_edge_angles() {
+    // All vertices lie on a unit cylinder and on the plane z = 2 + x.
+    // The full polygon intersects the axis, although every edge spans
+    // less than 30 degrees (and the samples have zero radial residual).
+    let fit = CylinderFit {
+        patch_indices: [0, 1],
+        centers: [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 4.0)],
+        axis: Vector3::unit_z(),
+        radius: 1.0,
+        height: 4.0,
+        max_ring_residual: 0.0,
+        max_ring_step: TAU / 16.0,
+        radial_start: Vector3::unit_x(),
+    };
+    let angles = (0..16).map(|i| TAU * f64::from(i) / 16.0).chain([0.1]);
+    let mut angles = angles.collect::<Vec<_>>();
+    angles.sort_by(f64::total_cmp);
+    let points = angles
+        .into_iter()
+        .map(|angle| {
+            let (sin, cos) = angle.sin_cos();
+            Point3::new(cos, sin, 2.0 + cos)
+        })
+        .collect::<Vec<_>>();
+    let polygon = super::super::input_polygon_from_ids(
+        &points,
+        (0..points.len()).rev().collect(),
+        0,
+        1.0e-12,
+    )
+    .expect("one valid planar polygon with the outward-facing winding");
+    let deviation = fit
+        .facet_deviation(&points, &polygon, 1.0e-12, true)
+        .expect("vertex geometry and facing match, so measure filled facet");
+    assert!(deviation >= 1.0 - 1.0e-12, "axis lies in filled polygon");
+    assert!(fit.ring_deviation() < 0.02);
+}
+
+#[test]
+fn coplanar_wall_refinement_does_not_change_cylindrical_feature() {
+    let mesh = regular_cylinder(32, 3.0, 7.0, Vector3::unit_z());
+    super::super::tests::assert_wall_refinement_preserves_feature(&mesh, 2, CylinderFeature::Solid);
 }

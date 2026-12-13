@@ -1,7 +1,9 @@
 use crate::step_entities::{
     ClampedKnotLayout, entity_ref_list, finite_numeric_list, integer_value, positive_integer_list,
 };
-use crate::step_graph::{ReferenceGraph, build_index, simple_record, simple_record_mut};
+use crate::step_graph::{
+    ReferenceGraph, build_index, indexed_entity, simple_record, simple_record_mut,
+};
 use std::collections::HashMap;
 use step_p21::ast::{EntityInstance, Parameter, Record};
 
@@ -102,9 +104,8 @@ fn parameter_usage_is_safe(
     // uses the surface in its actual topological face carrier slot.
     graph.inbound().get(&curve).is_some_and(|parents| {
         parents.iter().all(|parent| {
-            index
-                .get(parent)
-                .and_then(|&position| simple_record(&entities[position]))
+            indexed_entity(*parent, entities, index)
+                .and_then(simple_record)
                 .is_some_and(|record| {
                     record.name == "EDGE_CURVE"
                         || graph.references_only_in_slot(

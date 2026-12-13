@@ -8,7 +8,10 @@
 use super::source_incidence::FaceIncidence;
 use crate::{
     brep::{CurveSupport, CylinderSupport, OrientedEdgeUse, SurfaceSupport},
-    math3::{canonical_unit_direction, cross, distance, dot, norm, normalize, sub},
+    math3::{
+        canonical_unit_direction, cross, distance, dot, norm, normalize,
+        point_to_unit_line_distance, sub,
+    },
     reduced_brep::{ReducedFace, ReducedSolid},
     solid_extrusions::{RecoveredSolidExtrusion, source_boundary_edge_witness_points},
 };
@@ -125,7 +128,7 @@ pub(super) fn coaxial(first: CylinderSupport, second: CylinderSupport) -> bool {
         return false;
     };
     norm(cross(a, b)) <= DIRECTION
-        && norm(cross(sub(second.axis_origin_mm, first.axis_origin_mm), a)) <= LENGTH
+        && point_to_unit_line_distance(second.axis_origin_mm, first.axis_origin_mm, a) <= LENGTH
 }
 
 fn same_cylinder(first: CylinderSupport, second: CylinderSupport) -> bool {

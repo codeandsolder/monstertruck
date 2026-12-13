@@ -173,10 +173,10 @@ fn normalize_intrinsic_parameter(value: f64, (min, max): (f64, f64)) -> Option<f
         return None;
     }
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
-    let slack = (policy.healing_projection_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-        min.abs().max(max.abs()),
-        policy.healing_projection_parameter_relative * span,
-    );
+    let slack = monstertruck_core::tolerance::parameter_interval_slack(
+        (min, max),
+        policy.native_parameter_relative,
+    )?;
     if value < min {
         (min - value <= slack).then_some(min)
     } else if value > max {
@@ -340,11 +340,10 @@ fn trim_parameter_slack((first, last): (f64, f64)) -> Option<f64> {
         return None;
     }
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
-    let slack = (policy.trim_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-        first.abs().max(last.abs()),
-        span * policy.trim_parameter_relative,
-    );
-    slack.is_finite().then_some(slack)
+    monstertruck_core::tolerance::parameter_interval_slack(
+        (first, last),
+        policy.native_parameter_relative,
+    )
 }
 
 fn oriented_trim_segment<C, T>(

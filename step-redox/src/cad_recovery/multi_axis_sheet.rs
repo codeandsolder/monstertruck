@@ -12,10 +12,10 @@ use crate::brep::{CurveSupport, SurfaceSupport};
 use crate::cad_kernel::CadKernel;
 use crate::formed_sheet::{self, FormedSheetEvidence, SheetCylinderPair};
 use crate::math3::{add, cross, dot, mul, norm, normalize, sub};
+use crate::profile_curves::analytic_profile_area;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::solid_extrusions::{
-    RecoveredSourceCapExtrusion, cap_contains, signed_area_curves,
-    source_cap_extrusion_proposal_at_station,
+    RecoveredSourceCapExtrusion, cap_contains, source_cap_extrusion_proposal_at_station,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -64,7 +64,10 @@ fn face_station(face: &ReducedFace, axis: [f64; 3]) -> Option<[f64; 2]> {
     (high >= low).then_some([low, high])
 }
 
-fn group_cap(solid: &ReducedSolid, group: &BendGroup<'_>) -> Option<RecoveredSourceCapExtrusion> {
+fn group_caps(
+    solid: &ReducedSolid,
+    group: &BendGroup<'_>,
+) -> Option<Vec<RecoveredSourceCapExtrusion>> {
     let axis = group.axis;
     let face_ids = group
         .pairs
@@ -129,29 +132,29 @@ fn group_cap(solid: &ReducedSolid, group: &BendGroup<'_>) -> Option<RecoveredSou
         else {
             continue;
         };
-        let area = signed_area_curves(&cap.profile_curves).abs()
-            - cap
-                .inner_profile_loops
-                .iter()
-                .map(|ring| signed_area_curves(ring).abs())
-                .sum::<f64>();
+        let Some(area) = analytic_profile_area(&cap.profile_curves, &cap.inner_profile_loops)
+        else {
+            continue;
+        };
         if area > LENGTH * LENGTH {
             candidates.push((area, cap));
         }
     }
-    candidates
-        .into_iter()
-        .max_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| b.1.cap_face_id.cmp(&a.1.cap_face_id))
-        })
-        .map(|(_, cap)| cap)
+    // Area is a ranking heuristic, not evidence that the opposite cap
+    // produces an inferior constructive representation. In particular,
+    // a rounding difference between equal areas can select different
+    // parameterizations of the same volume.
+    candidates.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.cap_face_id.cmp(&b.1.cap_face_id))
+    });
+    (!candidates.is_empty()).then(|| candidates.into_iter().map(|(_, cap)| cap).collect())
 }
 
 fn remaining_plane_caps(
     solid: &ReducedSolid,
     evidence: &FormedSheetEvidence,
-    bend_caps: &[RecoveredSourceCapExtrusion],
+    bend_caps: &[&RecoveredSourceCapExtrusion],
 ) -> Option<Vec<RecoveredSourceCapExtrusion>> {
     let mut caps = Vec::new();
     for pair in &evidence.plane_pairs {
@@ -179,10 +182,10 @@ fn remaining_plane_caps(
     Some(caps)
 }
 
-fn recover_caps(
+fn bend_cap_choices(
     evidence: &FormedSheetEvidence,
     solid: &ReducedSolid,
-) -> Option<Vec<RecoveredSourceCapExtrusion>> {
+) -> Option<Vec<Vec<RecoveredSourceCapExtrusion>>> {
     let mut groups = groups(evidence)?;
     if evidence.paired_cylindrical_faces != evidence.cylindrical_faces
         || !evidence.patch_graph_connected
@@ -192,21 +195,46 @@ fn recover_caps(
     // Start on a simple bend group; attach its planar flange before more
     // complicated branched groups. Prefer contact continuity over face IDs.
     groups.sort_by_key(|g| g.pairs.len());
-    let mut bend_caps = groups
+    groups
         .iter()
-        .map(|g| group_cap(solid, g))
-        .collect::<Option<Vec<_>>>()?;
-    let planar = remaining_plane_caps(solid, evidence, &bend_caps)?;
-    let remaining = bend_caps.split_off(1);
-    bend_caps.extend(planar);
-    bend_caps.extend(remaining);
-    Some(bend_caps)
+        .map(|group| group_caps(solid, group))
+        .collect()
+}
+
+/// Visit the ranked combinations lazily. Prefer alternatives in the first
+/// (simplest) group before changing the next group. Each combination must
+/// independently account for the remaining planar material and pass the
+/// complete source proof; no area comparison can replace that proof.
+fn cap_selections(
+    choices: &[Vec<RecoveredSourceCapExtrusion>],
+) -> impl Iterator<Item = Vec<&RecoveredSourceCapExtrusion>> {
+    let mut next = (!choices.is_empty() && choices.iter().all(|group| !group.is_empty()))
+        .then(|| vec![0; choices.len()]);
+    std::iter::from_fn(move || {
+        let mut indices = next.take()?;
+        let caps = choices
+            .iter()
+            .zip(&indices)
+            .map(|(group, &index)| &group[index])
+            .collect();
+        let has_next = indices.iter_mut().zip(choices).any(|(index, group)| {
+            *index += 1;
+            if *index < group.len() {
+                true
+            } else {
+                *index = 0;
+                false
+            }
+        });
+        next = has_next.then_some(indices);
+        Some(caps)
+    })
 }
 
 /// A common assembly frame determined by the terminal and branch directions,
 /// not by world coordinate signs. Keep the original exact local sketches.
 fn assembly_frame(
-    caps: &[RecoveredSourceCapExtrusion],
+    caps: &[&RecoveredSourceCapExtrusion],
     solid: &ReducedSolid,
 ) -> Option<AssemblyFrame> {
     let first = caps.first()?;
@@ -250,30 +278,39 @@ pub(super) fn recover<K: CadKernel>(
     if solid.validate_closed_topology().is_none() {
         return Ok(None);
     }
-    let Some(caps) = recover_caps(&evidence, solid) else {
+    let Some(choices) = bend_cap_choices(&evidence, solid) else {
         return Ok(None);
     };
-    let frame = assembly_frame(&caps, solid);
-    let mut selected = None;
-    for frame in std::iter::once(None).chain(frame.map(Some)) {
-        if let Some((model, root)) = proven_cap_assembly(&caps, frame, source, ceiling)? {
-            selected = Some((model, root));
-            break;
+    for bend_caps in cap_selections(&choices) {
+        let Some(planar) = remaining_plane_caps(solid, &evidence, &bend_caps) else {
+            continue;
+        };
+        let Some((&first, remaining)) = bend_caps.split_first() else {
+            continue;
+        };
+        let mut caps = Vec::with_capacity(bend_caps.len() + planar.len());
+        caps.push(first);
+        caps.extend(&planar);
+        caps.extend_from_slice(remaining);
+        let frame = assembly_frame(&caps, solid);
+        for frame in std::iter::once(None).chain(frame.map(Some)) {
+            if let Some((mut model, root)) =
+                proven_cap_assembly(caps.iter().copied(), frame, source, ceiling)?
+            {
+                let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
+                return Ok(Some(CadFragment {
+                    source: CadFragmentSource::FormedSheetExtrusionUnion {
+                        solid_id,
+                        face_ids,
+                        cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
+                    },
+                    model,
+                    root,
+                }));
+            }
         }
     }
-    let Some((mut model, root)) = selected else {
-        return Ok(None);
-    };
-    let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
-    Ok(Some(CadFragment {
-        source: CadFragmentSource::FormedSheetExtrusionUnion {
-            solid_id,
-            face_ids,
-            cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
-        },
-        model,
-        root,
-    }))
+    Ok(None)
 }
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {

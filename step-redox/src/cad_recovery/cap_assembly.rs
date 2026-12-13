@@ -55,13 +55,13 @@ impl AssemblyFrame {
     }
 }
 
-fn compose_caps(
-    caps: &[RecoveredSourceCapExtrusion],
+fn compose_caps<'a>(
+    caps: impl IntoIterator<Item = &'a RecoveredSourceCapExtrusion>,
     frame: Option<AssemblyFrame>,
     replacement: Option<(usize, &Profile2d)>,
 ) -> Result<(CadModel, NodeId)> {
     let models = caps
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, cap)| {
             let (mut model, root) = frame.map_or_else(
@@ -100,8 +100,8 @@ fn compose_caps(
     Ok((model, root))
 }
 /// Replay an exact cap assembly and admit it only after full source proof.
-pub(super) fn proven_cap_assembly<K: crate::cad_kernel::CadKernel>(
-    caps: &[RecoveredSourceCapExtrusion],
+pub(super) fn proven_cap_assembly<'a, K: crate::cad_kernel::CadKernel>(
+    caps: impl IntoIterator<Item = &'a RecoveredSourceCapExtrusion>,
     frame: Option<AssemblyFrame>,
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
