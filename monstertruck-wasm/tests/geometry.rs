@@ -18,9 +18,11 @@ fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) -> Result<()
     let polygon = solid.to_polygon(0.01);
     let original_bounds = polygon.bounding_box();
     assert_near(&original_bounds, bounds, tolerance);
-    let buffer = polygon.to_buffer().ok_or("valid indexed render mesh")?;
-    let vertices = buffer.vertex_buffer();
-    let indices = buffer.index_buffer();
+    let mut buffer = polygon.to_buffer().ok_or("valid indexed render mesh")?;
+    let vertices = buffer.take_vertex_buffer();
+    let indices = buffer.take_index_buffer();
+    assert_eq!(buffer.vertex_buffer_size(), 0);
+    assert_eq!(buffer.index_buffer_size(), 0);
     assert_ne!(
         indices,
         [] as [u32; 0],
@@ -45,7 +47,7 @@ fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) -> Result<()
             .to_buffer()
             .ok_or("round-trip render mesh")?
             .index_buffer_size(),
-        buffer.index_buffer_size()
+        indices.len() * size_of::<u32>()
     );
     Ok(())
 }

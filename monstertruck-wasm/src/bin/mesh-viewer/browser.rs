@@ -170,12 +170,12 @@ impl Viewer {
     }
 
     fn upload(&mut self) -> Result<(), JsValue> {
-        let buffer = self
+        let mut buffer = self
             .mesh
             .to_buffer()
             .ok_or_else(|| error("Cannot pack mesh"))?;
-        let vertices = Float32Array::from(buffer.vertex_buffer().as_slice());
-        let indices = Uint32Array::from(buffer.index_buffer().as_slice());
+        let vertices = Float32Array::from(buffer.take_vertex_buffer().as_slice());
+        let indices = Uint32Array::from(buffer.take_index_buffer().as_slice());
         self.count =
             i32::try_from(indices.length()).map_err(|_| error("Mesh exceeds WebGL draw limit"))?;
         self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&self.vertices));
