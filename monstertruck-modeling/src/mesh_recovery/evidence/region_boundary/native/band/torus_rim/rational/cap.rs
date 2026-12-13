@@ -8,7 +8,7 @@ use super::super::super::{
 use super::super::{OrientedRim, chart_obstacles, signed_delta};
 use super::{BandContext, Frame, Rejection, Ring, rim::LiftedRim, simplicity};
 use crate::mesh_recovery::{RegionTrimLoops, SurfaceCarrier};
-use crate::{Edge, InnerSpace, Point3, Vector3, builder};
+use crate::{Edge, Point3, Vector3, builder};
 use robust::{Coord, orient2d};
 use std::f64::consts::FRAC_PI_2;
 
@@ -18,8 +18,8 @@ use std::f64::consts::FRAC_PI_2;
 fn hits_ray(vertices: [Vector3; 3], basis: [Vector3; 3], direction: f64) -> bool {
     let [horizontal, vertical, axis] = basis;
     let [a, b, c] = vertices.map(|p| Coord {
-        x: p.dot(horizontal),
-        y: p.dot(vertical),
+        x: p.dot(&horizontal),
+        y: p.dot(&vertical),
     });
     let zero = Coord { x: 0.0, y: 0.0 };
     let weights = [
@@ -39,7 +39,7 @@ fn hits_ray(vertices: [Vector3; 3], basis: [Vector3; 3], direction: f64) -> bool
     let height = weights
         .iter()
         .zip(vertices)
-        .fold(0.0, |height, (&w, p)| w.mul_add(p.dot(axis), height))
+        .fold(0.0, |height, (&w, p)| w.mul_add(p.dot(&axis), height))
         / sum;
     height.is_finite() && direction * height > 0.0
 }
@@ -58,7 +58,7 @@ impl BandContext<'_> {
             let support = self.evidence.planar_supports.get(id)?;
             // A zero radial area strip may belong to a sphere after
             // tessellation seam repair; a reversed regular facet may not.
-            let oriented = (support.origin - center).dot(support.normal)
+            let oriented = (support.origin - center).dot(&support.normal)
                 * if self.outward { 1.0 } else { -1.0 };
             if !oriented.is_finite() || oriented < -self.options.intersection_tolerance {
                 return None;
@@ -113,7 +113,7 @@ impl BandContext<'_> {
                                 .source_polygon_vertices(polygon)
                                 .is_some_and(|ids| {
                                     ids.iter().any(|&id| {
-                                        (self.positions[id] - tip).magnitude()
+                                        (self.positions[id] - tip).norm()
                                             <= self.options.max_vertex_displacement
                                     })
                                 })
@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     #[test]
     fn pole_ray_may_hit_inside_a_facet_without_a_pole_vertex() {
-        let basis = [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()];
+        let basis = [Vector3::x(), Vector3::y(), Vector3::z()];
         let vertices = [
             Vector3::new(-1., -1., 1.),
             Vector3::new(1., -1., 1.),
@@ -247,7 +247,7 @@ mod tests {
         ));
         assert!(!hits_ray(vertices, basis, -1.0));
         assert!(!hits_ray(
-            vertices.map(|p| p + Vector3::unit_x() * 2.0),
+            vertices.map(|p| p + Vector3::x() * 2.0),
             basis,
             1.0
         ));

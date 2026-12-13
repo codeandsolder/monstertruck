@@ -478,7 +478,7 @@ impl EllipseFrame {
         }
         let frame = CircularArcFrame::new(
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             self.radius,
             front,
             tolerance,

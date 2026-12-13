@@ -28,14 +28,14 @@ struct Meridian {
 
 impl Meridian {
     fn new(line: Line<Point3>, origin: Point3, axis: Vector3) -> Option<Self> {
-        let axis_length = axis.magnitude();
+        let axis_length = axis.norm();
         if !axis_length.is_finite() || axis_length <= 0.0 {
             return None;
         }
         let axis = axis / axis_length;
-        let foot = |point: Point3| origin + axis * (point - origin).dot(axis);
+        let foot = |point: Point3| origin + axis * (point - origin).dot(&axis);
         let radial = [line.0 - foot(line.0), line.1 - foot(line.1)];
-        let lengths = radial.map(InnerSpace::magnitude);
+        let lengths = radial.map(|v| v.norm());
         // A cone may begin exactly at the singular apex. Use the other
         // meridian end when the first radial direction is roundoff-sized.
         let second = lengths[0] <= 64.0 * f64::EPSILON * lengths[1];
@@ -46,10 +46,10 @@ impl Meridian {
         }
         let reference = radial[index] / radius;
         let derivative = line.1 - line.0;
-        let length = derivative.magnitude();
-        let axial_step = derivative.dot(axis);
-        let radial_step = derivative.dot(reference);
-        let tangential = derivative.dot(axis.cross(reference));
+        let length = derivative.norm();
+        let axial_step = derivative.dot(&axis);
+        let radial_step = derivative.dot(&reference);
+        let tangential = derivative.dot(&axis.cross(&reference));
         if !length.is_finite()
             || !axial_step.is_finite()
             || axial_step.abs() <= 1.0e-11 * length
@@ -87,24 +87,20 @@ struct CircularPlacement {
 
 impl CircularPlacement {
     fn new(transform: Matrix4, meridian: &Meridian) -> Option<Self> {
-        let columns = [transform.x, transform.y, transform.z, transform.w];
-        if columns
-            .into_iter()
-            .flat_map(|p| [p.x, p.y, p.z, p.w])
-            .any(|x| !x.is_finite())
-            || transform.x.w != 0.0
-            || transform.y.w != 0.0
-            || transform.z.w != 0.0
-            || transform.w.w == 0.0
+        if transform.iter().copied().any(|x| !x.is_finite())
+            || transform[(3, 0)] != 0.0
+            || transform[(3, 1)] != 0.0
+            || transform[(3, 2)] != 0.0
+            || transform[(3, 3)] == 0.0
         {
             return None;
         }
-        let vector = |v| transform.transform_vector(v) / transform.w.w;
+        let vector = |v| transform.apply_vector(v) / transform[(3, 3)];
         let reference = vector(meridian.reference);
-        let tangent = vector(meridian.axis.cross(meridian.reference));
+        let tangent = vector(meridian.axis.cross(&meridian.reference));
         let axis = vector(meridian.axis);
         let [radial_scale, tangent_scale, axial_scale] =
-            [reference, tangent, axis].map(InnerSpace::magnitude);
+            [reference, tangent, axis].map(|v| v.norm());
         if [radial_scale, tangent_scale, axial_scale]
             .into_iter()
             .any(|x| !x.is_finite() || x <= 0.0)
@@ -118,15 +114,15 @@ impl CircularPlacement {
         ];
         let eps = 1.0e-11;
         if (radial_scale - tangent_scale).abs() > eps * radial_scale.max(tangent_scale)
-            || reference.dot(tangent).abs() > eps
-            || reference.dot(axis).abs() > eps
-            || tangent.dot(axis).abs() > eps
+            || reference.dot(&tangent).abs() > eps
+            || reference.dot(&axis).abs() > eps
+            || tangent.dot(&axis).abs() > eps
         {
             // Distinct axial scaling is allowed; elliptic and sheared
             // cross-sections are not elementary circular STEP surfaces.
             return None;
         }
-        let angular_sign = reference.cross(tangent).dot(axis).signum();
+        let angular_sign = reference.cross(&tangent).dot(&axis).signum();
         Some(Self {
             axis,
             reference,
@@ -150,7 +146,7 @@ impl LinearRevolutionFrame {
         let axial_step = meridian.axial_step * placement.axial_scale;
         let radius = meridian.radius * placement.radial_scale;
         let semi_angle = (meridian.radial_step * placement.radial_scale / axial_step).atan();
-        let location = transform.transform_point(meridian.foot);
+        let location = transform.apply_point(meridian.foot);
         if !radius.is_finite()
             || radius <= 0.0
             || !semi_angle.is_finite()
@@ -179,7 +175,7 @@ impl LinearRevolutionFrame {
             reference: placement.reference,
             radius,
             semi_angle: semi_angle.abs(),
-            uv: Matrix3::from_cols(first, second, offset),
+            uv: Matrix3::from_columns(&[first, second, offset]),
         })
     }
 }
@@ -228,12 +224,16 @@ mod tests {
             let profile = Line(Point3::new(front, 0.0, 2.0), Point3::new(back, 0.0, 6.0));
             for reflection in [-1.0, 1.0] {
                 for reversed in [false, true] {
-                    let transform = Matrix4::from_translation(Vector3::new(1.0, 5.0, 3.0))
-                        * Matrix4::from_nonuniform_scale(2.0, 2.0 * reflection, 4.0);
+                    let transform = Matrix4::new_translation(&Vector3::new(1.0, 5.0, 3.0))
+                        * Matrix4::new_nonuniform_scaling(&Vector3::new(
+                            2.0,
+                            2.0 * reflection,
+                            4.0,
+                        ));
                     let mut revolution = Processor::new(RevolutionSurface::by_revolution(
                         Curve::Line(profile),
                         Point3::origin(),
-                        Vector3::unit_z(),
+                        Vector3::z(),
                     ))
                     .transformed(transform);
                     if reversed {
@@ -280,9 +280,9 @@ mod tests {
                         let uv = Line(p0, p1).evaluate(t);
                         let point = native.evaluate(t);
                         let radial = Vector3::new(point.x - 1.0, point.y - 5.0, 0.0);
-                        if radial.magnitude() > KERNEL_EPSILON {
+                        if radial.norm() > KERNEL_EPSILON {
                             assert_eq!(
-                                surface.normal(uv.x, uv.y).dot(radial) > 0.0,
+                                surface.normal(uv.x, uv.y).dot(&radial) > 0.0,
                                 surface.same_sense()
                             );
                         }

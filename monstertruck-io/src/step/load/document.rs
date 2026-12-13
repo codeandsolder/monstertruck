@@ -181,7 +181,7 @@ impl ResolvedStepDocument {
         section: usize,
         matrix: &super::convert::NodeMatrix,
     ) -> Result<super::Matrix4, LoadError> {
-        use super::{SquareMatrix, convert::NodeMatrix};
+        use super::convert::NodeMatrix;
         match matrix {
             NodeMatrix::Identity => Ok(super::Matrix4::identity()),
             NodeMatrix::Transform(placement) => {

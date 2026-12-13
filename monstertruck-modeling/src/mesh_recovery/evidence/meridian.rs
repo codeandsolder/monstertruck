@@ -4,7 +4,7 @@
 
 use super::super::sample_fit::fit_circle_2d;
 use super::{MeshEvidence, spatial::source_meridian_samples};
-use crate::{InnerSpace, Point3, Vector3};
+use crate::{Point3, Vector3};
 use std::ops::Range;
 
 /// Independent measured circular meridian of a rotational carrier.
@@ -82,7 +82,7 @@ pub fn measure_circular_meridian(
 ) -> Option<CircularMeridianEvidence> {
     if !resolution.is_finite()
         || resolution < 0.0
-        || !(0.0..=64.0 * f64::EPSILON).contains(&(axis.magnitude2() - 1.0).abs())
+        || !(0.0..=64.0 * f64::EPSILON).contains(&(axis.norm_squared() - 1.0).abs())
         || support_ids.windows(2).any(|ids| ids[0] >= ids[1])
     {
         return None;
@@ -349,12 +349,12 @@ fn measure_normals(
             let Some(normal) = circular_profile_normal(centroid, axis, radial_center) else {
                 continue;
             };
-            let dot = normal.dot(support.normal);
+            let dot = normal.dot(&support.normal);
             result.positive |= dot > 0.0;
             result.negative |= dot < 0.0;
             result.max_angle = result
                 .max_angle
-                .max(normal.cross(support.normal).magnitude().atan2(dot.abs()));
+                .max(normal.cross(&support.normal).norm().atan2(dot.abs()));
             result.samples += 1;
         }
     }
@@ -368,17 +368,17 @@ pub(super) fn circular_profile_normal(
     axis: Vector3,
     radial_center: f64,
 ) -> Option<Vector3> {
-    let axial = delta.dot(axis);
+    let axial = delta.dot(&axis);
     let radial = delta - axis * axial;
-    let radius = radial.magnitude();
+    let radius = radial.norm();
     if radial_center == 0.0 {
-        return (delta.magnitude2() > 0.0).then(|| delta.normalize());
+        return (delta.norm_squared() > 0.0).then(|| delta.normalize());
     }
     if radius <= 0.0 {
         return None;
     }
     let gradient = axis * axial + radial * ((radius - radial_center) / radius);
-    (gradient.magnitude2() > 0.0).then(|| gradient.normalize())
+    (gradient.norm_squared() > 0.0).then(|| gradient.normalize())
 }
 
 #[cfg(test)]
@@ -452,7 +452,7 @@ mod tests {
             .iter()
             .find(|axis| {
                 axis.stations.len() >= minimum_stations
-                    && axis.axis.cross(Vector3::unit_z()).magnitude() < 1.0e-8
+                    && axis.axis.cross(&Vector3::z()).norm() < 1.0e-8
                     && axis.origin.x.hypot(axis.origin.y) < 1.0e-8
             })
             .ok_or("independent axis")?;
@@ -481,8 +481,8 @@ mod tests {
         let options = graph_options();
         let origin = Point3::new(0.0, 0.0, 0.0);
         for axis in [
-            Vector3::unit_z(),
-            Vector3::unit_x(),
+            Vector3::z(),
+            Vector3::x(),
             Vector3::new(1.0, 2.0, 3.0).normalize(),
         ] {
             let graph =
@@ -496,7 +496,7 @@ mod tests {
                 .iter()
                 .map(|&point| {
                     let delta = point - origin;
-                    (delta.dot(axis), delta.cross(axis).magnitude())
+                    (delta.dot(&axis), delta.cross(&axis).norm())
                 })
                 .collect::<Vec<_>>();
             let eager = cluster_meridian(&samples, options.station_resolution);
@@ -544,8 +544,8 @@ mod tests {
                     transition.repeated,
                     sufficiently_sampled
                         && members.iter().any(|&id| normal
-                            .cross(evidence.planar_supports[id].normal)
-                            .magnitude()
+                            .cross(&evidence.planar_supports[id].normal)
+                            .norm()
                             > options.normal_tolerance_radians.sin())
                 );
             }
@@ -576,7 +576,7 @@ mod tests {
         let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
         let boundary = RegionBoundaryIndex::new(&evidence)?;
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let options = graph_options();
         let full =
             MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
@@ -725,7 +725,7 @@ mod tests {
         let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
         let options = graph_options();
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let full =
             MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
         assert_eq!(full.stations().len(), 3);
@@ -775,7 +775,7 @@ mod tests {
         let (count, fast) = discovery_graph(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("sampled discovery graph")?;
@@ -820,7 +820,7 @@ mod tests {
         let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: -2.0,
             profile_radius: 3.0,
         };
@@ -859,7 +859,7 @@ mod tests {
         let graph = MeridianStationGraph::new(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("graph")?;
@@ -931,7 +931,7 @@ mod tests {
         assert!(
             (f64::mul_add(
                 slope,
-                (Point3::new(0.0, 0.0, 0.0) - origin).dot(axis),
+                (Point3::new(0.0, 0.0, 0.0) - origin).dot(&axis),
                 radius_at_origin
             ) - 1.0)
                 .abs()
@@ -996,7 +996,7 @@ mod tests {
         let graph = MeridianStationGraph::new(
             &baseline,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("graph")?;
@@ -1005,7 +1005,7 @@ mod tests {
         let (_, fast) = discovery_graph(
             &baseline,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("discovery graph")?;
@@ -1041,7 +1041,7 @@ mod tests {
         let graph = MeridianStationGraph::new(
             &refined,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("refined graph")?;
@@ -1066,7 +1066,7 @@ mod tests {
         let graph = MeridianStationGraph::new(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("graph")?;
@@ -1160,7 +1160,7 @@ mod tests {
         let graph = MeridianStationGraph::new(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             graph_options(),
         )
         .ok_or("graph")?;
@@ -1181,7 +1181,7 @@ mod tests {
             &evidence,
             &supports,
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             1.0e-10,
         )
         .ok_or("missing circular profile")?;
@@ -1208,7 +1208,7 @@ mod tests {
                 &evidence,
                 &supports,
                 Point3::new(0.0, 0.0, 0.0),
-                Vector3::unit_z(),
+                Vector3::z(),
                 1.0e-10
             )
             .is_none()

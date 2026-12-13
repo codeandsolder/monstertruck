@@ -111,7 +111,7 @@ impl RationalScrewGroove {
         let axis = self.motion.axis();
         let radial = self.radial_direction;
         let y_axis = -axis * self.motion.angle_rad().signum();
-        let z_axis = radial.cross(y_axis);
+        let z_axis = radial.cross(&(y_axis));
         for point in &mut points {
             point[1] *= -self.motion.angle_rad().signum();
         }
@@ -198,7 +198,7 @@ fn aligned_strip(
             let section = if reverse {
                 chart
                     .section
-                    .map(|p| motion.end_transform().transform_point(p))
+                    .map(|p| motion.end_transform().transform_point(&(p)))
             } else {
                 chart.section
             };
@@ -261,9 +261,9 @@ fn coaxial_mouth(
     let axis = Vector3::from(cylinder.axis);
     let origin = Point3::from(cylinder.axis_origin_mm);
     face.surface_forward
-        && axis.cross(motion.axis()).magnitude()
+        && axis.cross(&(motion.axis())).norm()
             <= monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
-        && (origin - motion.origin()).cross(motion.axis()).magnitude() <= tolerance
+        && (origin - motion.origin()).cross(&(motion.axis())).norm() <= tolerance
         && (cylinder.radius_mm - radius).abs() <= tolerance
 }
 
@@ -343,19 +343,20 @@ fn connected_profile(
     let origin = motion.origin();
     let axis = motion.axis();
     let first = points[0] - origin;
-    let radial = first - axis * axis.dot(first);
-    let radius = radial.magnitude();
+    let radial = first - axis * axis.dot(&(first));
+    let radius = radial.norm();
     if radius <= tolerance {
         return None;
     }
     let radial_direction = radial / radius;
-    let normal = axis.cross(radial_direction);
+    let normal = axis.cross(&(radial_direction));
     let meridian_mm = points
         .iter()
         .map(|point| {
             let local = *point - origin;
-            let r = radial_direction.dot(local);
-            (r > tolerance && normal.dot(local).abs() <= tolerance).then_some([r, axis.dot(local)])
+            let r = radial_direction.dot(&(local));
+            (r > tolerance && normal.dot(&(local)).abs() <= tolerance)
+                .then_some([r, axis.dot(&(local))])
         })
         .collect::<Option<Vec<_>>>()?;
     let last = *meridian_mm.last()?;
@@ -803,7 +804,7 @@ mod tests {
         .ok_or_else(|| anyhow::anyhow!("invalid reversed screw motion"))?;
         reversed.radial_direction = motion
             .end_transform()
-            .transform_vector(groove.radial_direction);
+            .transform_vector(&(groove.radial_direction));
         for point in &mut reversed.meridian_mm {
             point[1] += motion.axial_travel_mm();
         }
@@ -883,7 +884,7 @@ mod tests {
                     groove.motion.origin().into(),
                     radial.into(),
                     axis.into(),
-                    radial.cross(axis).into(),
+                    radial.cross(&(axis)).into(),
                 ),
                 child: revolve,
             });

@@ -5,7 +5,7 @@ use super::super::{
     ItemDefinedTransformation, LoadError, Matrix3, Matrix4, Name,
     NextAssemblyUsageOccurrenceHolder, NodeEntity, PlaceHolder, ProductDefinitionHolder,
     ShapeDefinitionRepresentationHolder, ShapeRepresentationRelationshipHolder, ShellLoadReport,
-    SquareMatrix, StepConvertingError, StepModelSpace, Table,
+    StepConvertingError, StepModelSpace, Table,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -54,12 +54,12 @@ impl StepPlacement {
         let matrix = self.operator.matrix_in_spaces(spaces[0], spaces[1])?;
         let result = if self.reversed {
             matrix
-                .invert()
+                .try_inverse()
                 .ok_or("failed to invert assembly relationship")?
         } else {
             matrix
         };
-        if (0..4).any(|column| (0..4).any(|row| !result[column][row].is_finite())) {
+        if (0..4).any(|column| (0..4).any(|row| !result[(row, column)].is_finite())) {
             return Err("nonfinite assembly relationship".into());
         }
         Ok(result)
@@ -87,7 +87,7 @@ impl TryFrom<&NodeMatrix> for Matrix3 {
                 let matrix = Self::try_from(&placement.operator)?;
                 if placement.reversed {
                     matrix
-                        .invert()
+                        .try_inverse()
                         .ok_or_else(|| "failed to invert assembly relationship".into())
                 } else {
                     Ok(matrix)

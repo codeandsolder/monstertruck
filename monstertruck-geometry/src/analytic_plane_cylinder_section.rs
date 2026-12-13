@@ -52,8 +52,8 @@ impl PlaneCylinderSection {
         else {
             return None;
         };
-        let al = axis.magnitude();
-        let nl = normal.magnitude();
+        let al = axis.norm();
+        let nl = normal.norm();
         if ![
             origin.x,
             origin.y,
@@ -106,7 +106,7 @@ impl PlaneCylinderSection {
 
     fn radial(self, p: Point3) -> Vector3 {
         let delta = p - self.origin;
-        delta - self.axis * delta.dot(self.axis)
+        delta - self.axis * delta.dot(&self.axis)
     }
 
     const fn supports(self) -> [AnalyticSupport; 2] {
@@ -132,7 +132,7 @@ impl PlaneCylinderSection {
     }
 
     fn plane_project(self, p: Point3) -> Point3 {
-        p + self.axis * ((self.plane_origin - p).dot(self.normal) / self.axis.dot(self.normal))
+        p + self.axis * ((self.plane_origin - p).dot(&self.normal) / self.axis.dot(&self.normal))
     }
 
     // An axial section consists of at most two generators. The entire
@@ -141,22 +141,22 @@ impl PlaneCylinderSection {
         let start = *points.first()?;
         let end = *points.last()?;
         let delta = end - start;
-        let length = delta.dot(self.axis);
-        if length.abs() <= tolerance || (delta - self.axis * length).magnitude() > tolerance {
+        let length = delta.dot(&self.axis);
+        if length.abs() <= tolerance || (delta - self.axis * length).norm() > tolerance {
             return None;
         }
         let sign = length.signum();
         let mut previous = 0.;
-        let direction = delta / delta.magnitude();
+        let direction = delta / delta.norm();
         for &p in points {
-            let station = (p - start).dot(direction);
-            let residual = (p - start - direction * station).magnitude();
+            let station = (p - start).dot(&direction);
+            let residual = (p - start - direction * station).norm();
             if !station.is_finite()
                 || !residual.is_finite()
                 || residual > tolerance
                 || station + tolerance < previous
-                || station > delta.magnitude() + tolerance
-                || (p - start).dot(self.axis) * sign < -tolerance
+                || station > delta.norm() + tolerance
+                || (p - start).dot(&self.axis) * sign < -tolerance
             {
                 return None;
             }
@@ -179,10 +179,10 @@ impl PlaneCylinderSection {
     ) -> Option<NurbsCurve<Vector4>> {
         let center = self.plane_project(self.origin);
         let x = self.radial(*points.first()?).normalize();
-        let y = self.axis.cross(x);
+        let y = self.axis.cross(&x);
         let project =
-            |v: Vector3| v - self.axis * (v.dot(self.normal) / self.axis.dot(self.normal));
-        let major_bound = self.radius / self.axis.dot(self.normal).abs();
+            |v: Vector3| v - self.axis * (v.dot(&self.normal) / self.axis.dot(&self.normal));
+        let major_bound = self.radius / self.axis.dot(&self.normal).abs();
         let mut previous = x;
         let mut sweep = 0.0_f64;
         let mut direction = 0.0_f64;
@@ -192,11 +192,14 @@ impl PlaneCylinderSection {
             let radial = self.radial(point);
             let ray = radial.normalize();
             let lifted = self.plane_project(self.origin + ray * self.radius);
-            let error = (lifted - point).magnitude();
+            let error = (lifted - point).norm();
             if !error.is_finite() || error > trace_tol {
                 return None;
             }
-            let step = self.axis.dot(previous.cross(ray)).atan2(previous.dot(ray));
+            let step = self
+                .axis
+                .dot(&(previous.cross(&ray)))
+                .atan2(previous.dot(&ray));
             if !step.is_finite() || step.abs() > FRAC_PI_2 {
                 return None;
             }
@@ -205,7 +208,7 @@ impl PlaneCylinderSection {
                 // in azimuth. Its exact section arc stays within sagitta plus
                 // the maximum of the two measured endpoint displacements.
                 if step.abs() <= 64. * f64::EPSILON {
-                    if (point - last).magnitude() > trace_tol {
+                    if (point - last).norm() > trace_tol {
                         return None;
                     }
                 } else {
@@ -259,23 +262,23 @@ impl PlaneCylinderSection {
             || ![trace_tolerance, chord_tolerance, proof_tolerance]
                 .into_iter()
                 .all(|v| v.is_finite() && v > 0.)
-            || (trace[0] - endpoints[0]).magnitude() > trace_tolerance
-            || (*trace.last()? - endpoints[1]).magnitude() > trace_tolerance
+            || (trace[0] - endpoints[0]).norm() > trace_tolerance
+            || (*trace.last()? - endpoints[1]).norm() > trace_tolerance
         {
             return None;
         }
         let mut points = trace.to_vec();
         points[0] = endpoints[0];
         *points.last_mut()? = endpoints[1];
-        let axial = self.axis.dot(self.normal).abs()
+        let axial = self.axis.dot(&self.normal).abs()
             <= monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.analytic_curve_axis_unit;
         let curve = if axial {
             self.generator(&points, trace_tolerance)?
         } else {
             self.ellipse(&points, trace_tolerance, chord_tolerance)?
         };
-        if (curve.front() - endpoints[0]).magnitude() > proof_tolerance
-            || (curve.back() - endpoints[1]).magnitude() > proof_tolerance
+        if (curve.front() - endpoints[0]).norm() > proof_tolerance
+            || (curve.back() - endpoints[1]).norm() > proof_tolerance
             || !self.certify(&curve, proof_tolerance)
         {
             return None;
@@ -308,7 +311,7 @@ mod tests {
             },
             AnalyticSupport::Cylinder {
                 origin: Point3::new(1., 2., 3.),
-                axis: Vector3::unit_z(),
+                axis: Vector3::z(),
                 radius: 0.5,
             },
         )
@@ -317,7 +320,7 @@ mod tests {
 
     #[test]
     fn exact_section_retains_directed_major_and_minor_branches() {
-        for normal in [Vector3::unit_z(), Vector3::new(0.2, 0.4, 1.).normalize()] {
+        for normal in [Vector3::z(), Vector3::new(0.2, 0.4, 1.).normalize()] {
             let section = section(normal);
             for sweep in [0.8, -0.8, 4., -4., TAU, -TAU] {
                 let trace = (0..=64)
@@ -335,8 +338,7 @@ mod tests {
                 assert!(section.certify(&curve, 1e-8));
                 let middle = section.radial(curve.evaluate(0.5)).normalize();
                 assert!(
-                    (middle - Vector3::new((sweep * 0.5).cos(), (sweep * 0.5).sin(), 0.))
-                        .magnitude()
+                    (middle - Vector3::new((sweep * 0.5).cos(), (sweep * 0.5).sin(), 0.)).norm()
                         < 1e-8
                 );
                 let mut reversed = trace.clone();
@@ -347,7 +349,7 @@ mod tests {
                         .is_none()
                 );
                 let mut wrong = endpoints;
-                wrong[1] += Vector3::unit_z() * 0.01;
+                wrong[1] += Vector3::z() * 0.01;
                 assert!(
                     section
                         .curve_from_trace(&trace, wrong, 1e-8, 1e-3, 1e-8)
@@ -355,7 +357,7 @@ mod tests {
                 );
             }
         }
-        let section = section(Vector3::unit_y());
+        let section = section(Vector3::y());
         let points = [
             Point3::new(1.5, 2., 3.),
             Point3::new(1.5, 2., 4.),

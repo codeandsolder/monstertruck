@@ -9,7 +9,7 @@ use super::{
     triangulate_oriented,
 };
 use crate::{
-    InnerSpace, KERNEL_EPSILON, Point3, Vector3,
+    KERNEL_EPSILON, Point3, Vector3,
     mesh_recovery::{
         AnalyticRecoveryError, NativeRecoveryOptions, RecoveredAnalyticMesh, SurfaceCarrier,
         candidate_mesh::assemble, edge_key, input_polygon_from_ids, sample_fit::fit_circle,
@@ -168,12 +168,12 @@ impl PlaneFrame {
         let axis = ring
             .iter()
             .map(|&v| points[v] - origin)
-            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
+            .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
         let n = ring
             .iter()
-            .map(|&v| axis.cross(points[v] - origin))
-            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
-        let magnitude = n.magnitude();
+            .map(|&v| axis.cross(&(points[v] - origin)))
+            .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
+        let magnitude = n.norm();
         if !magnitude.is_finite() || magnitude <= 0.0 {
             return None;
         }
@@ -186,7 +186,7 @@ impl PlaneFrame {
             .then_some(result)
     }
 
-    fn height(self, p: Point3) -> f64 { (p - self.origin).dot(self.normal).abs() }
+    fn height(self, p: Point3) -> f64 { (p - self.origin).dot(&self.normal).abs() }
 }
 
 // Remove only the connected observed coplanar patch touching this open
@@ -262,7 +262,7 @@ fn opposed_paths(points: &[Point3], ring: &[usize]) -> Option<[Vec<usize>; 2]> {
         .filter(|&i| {
             let p = points[ring[i]];
             (points[ring[(i + ring.len() - 1) % ring.len()]] - p)
-                .dot(points[ring[(i + 1) % ring.len()]] - p)
+                .dot(&(points[ring[(i + 1) % ring.len()]] - p))
                 > 0.0
         })
         .collect::<Vec<_>>();
@@ -295,12 +295,12 @@ impl Chart {
         axis: Vector3,
         limit: f64,
     ) -> Option<Self> {
-        if plane.normal.dot(axis).abs() <= 0.01 {
+        if plane.normal.dot(&axis).abs() <= 0.01 {
             return None;
         }
         let (center, radius) = fit_circle(points, ids, axis)?;
         let center =
-            center + axis * ((plane.origin - center).dot(plane.normal) / axis.dot(plane.normal));
+            center + axis * ((plane.origin - center).dot(&plane.normal) / axis.dot(&plane.normal));
         let result = Self {
             center,
             axis,
@@ -311,23 +311,23 @@ impl Chart {
             && radius > limit
             && ids
                 .iter()
-                .all(|&v| (result.radial(points[v]).magnitude() - radius).abs() <= limit))
+                .all(|&v| (result.radial(points[v]).norm() - radius).abs() <= limit))
         .then_some(result)
     }
 
     fn radial(self, p: Point3) -> Vector3 {
         let d = p - self.center;
-        d - self.axis * d.dot(self.axis)
+        d - self.axis * d.dot(&self.axis)
     }
 
     fn ray(self, radial: Vector3) -> Vector3 {
         let unit = radial.normalize();
-        unit - self.axis * (unit.dot(self.plane.normal) / self.axis.dot(self.plane.normal))
+        unit - self.axis * (unit.dot(&self.plane.normal) / self.axis.dot(&self.plane.normal))
     }
 
     fn step(self, a: Point3, b: Point3) -> f64 {
         let (a, b) = (self.radial(a), self.radial(b));
-        self.axis.dot(a.cross(b)).atan2(a.dot(b))
+        self.axis.dot(&a.cross(&b)).atan2(a.dot(&b))
     }
 
     fn stations(self, points: &[Point3], path: &[usize], sign: f64) -> Option<Vec<f64>> {
@@ -602,7 +602,7 @@ fn find_proposals(
             // Do not admit a narrow-gap hypothesis if the original samples
             // are already too far apart in the common transverse chart.
             if ordered[1].iter().any(|&v| {
-                (chart.radial(points[v]).magnitude() - chart.radius).abs()
+                (chart.radial(points[v]).norm() - chart.radius).abs()
                     > options.max_strip_width + tolerance
             }) {
                 continue;
@@ -629,7 +629,7 @@ fn find_proposals(
                 };
                 let width = stations
                     .iter()
-                    .map(|s| (chart.radial(s.points[0]) - chart.radial(s.points[1])).magnitude())
+                    .map(|s| (chart.radial(s.points[0]) - chart.radial(s.points[1])).norm())
                     .fold(0.0_f64, f64::max);
                 // Both paths must retain a resolvable separation.
                 if width <= tolerance || width > options.max_strip_width {
@@ -1231,7 +1231,7 @@ mod tests {
     fn strip_completion_merges_independent_station_grids() -> Result<(), &'static str> {
         let plane = PlaneFrame {
             origin: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::unit_z(),
+            normal: Vector3::z(),
         };
         let mut positions = vec![arc(0, 1, 0.0, 0.0), arc(1, 1, 0.0, 0.0)];
         let mut paths = [vec![0], vec![0]];
@@ -1242,11 +1242,11 @@ mod tests {
             }
             paths[side].push(1);
         }
-        let chart = Chart::fit(&positions, &paths[0], plane, Vector3::unit_z(), 1e-7)
+        let chart = Chart::fit(&positions, &paths[0], plane, Vector3::z(), 1e-7)
             .ok_or("circular master")?;
         let carrier = SurfaceCarrier::LinearRevolution {
             origin: Point3::new(0.0, 0.001, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0_f64.hypot(0.001),
             slope: 0.0,
         };

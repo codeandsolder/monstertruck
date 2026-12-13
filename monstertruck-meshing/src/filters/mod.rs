@@ -1,7 +1,7 @@
 use crate::{
-    Adjacency, BoundingBox, ElementWise, EuclideanSpace, Faces, InnerSpace, Matrix3, MetricSpace,
-    Point3, PolygonMesh, SquareMatrix, StandardVertex, Tolerance, Vector2, Vector3, Vertex, Zero,
-    face_normal, nonpositive_tolerance,
+    Adjacency, AffinePoint, BoundingBox, ComponentWise, Faces, Matrix3, MetricSpace, Point3,
+    PolygonMesh, StandardVertex, Tolerance, Vector2, Vector3, Vertex, Zero, face_normal,
+    nonpositive_tolerance,
 };
 
 mod normal_filters;

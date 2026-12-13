@@ -1,6 +1,4 @@
-use super::{
-    Faces, InnerSpace, Point3, PolygonMesh, Tolerance, Vector3, Vertex, Zero, face_normal,
-};
+use super::{Faces, Point3, PolygonMesh, Tolerance, Vector3, Vertex, Zero, face_normal};
 use monstertruck_mesh::NormalUpdate;
 #[cfg(test)]
 use monstertruck_mesh::StandardAttributes;
@@ -34,7 +32,7 @@ pub trait NormalFilters {
     /// ).expect("valid example mesh");
     ///
     /// mesh.normalize_normals();
-    /// assert!(mesh.normals()[0].magnitude().near(&1.0));
+    /// assert!(mesh.normals()[0].norm().near(&1.0));
     /// assert_eq!(mesh.faces()[0][1].nor, None);
     /// ```
     fn normalize_normals(&mut self) -> &mut Self;
@@ -191,7 +189,10 @@ pub trait NormalFilters {
 
 impl NormalFilters for PolygonMesh {
     fn normalize_normals(&mut self) -> &mut Self {
-        let _ = self.transform_normals(Vector3::normalize, |normal| normal.magnitude2().near(&1.0));
+        let _ = self.transform_normals(
+            |normal| normal.normalize(),
+            |normal| normal.norm_squared().near(&1.0),
+        );
         self
     }
     fn make_face_compatible_to_normal(&mut self) -> &mut Self {
@@ -204,7 +205,7 @@ impl NormalFilters for PolygonMesh {
                         .unwrap_or_else(Vector3::zero)
             });
             face_normal(&attributes.positions, face)
-                .is_some_and(|face_normal| normal.dot(face_normal) < 0.0)
+                .is_some_and(|face_normal| normal.dot(&face_normal) < 0.0)
         });
         self
     }
@@ -218,7 +219,7 @@ impl NormalFilters for PolygonMesh {
                     let index = edit.face_indices(face_id)[corner];
                     let index = index.and_then(|idx| {
                         let normal = edit.normal(idx)?;
-                        if normal.dot(face_normal) < 0.0 {
+                        if normal.dot(&face_normal) < 0.0 {
                             Some(edit.push(-normal))
                         } else {
                             Some(idx)
@@ -328,7 +329,7 @@ fn add_to_vnmap(
                 .iter()
                 .fold(Vector3::zero(), |sum, x| sum + x.normal)
                 .normalize();
-            if face_normal.normal.dot(normal) > inf {
+            if face_normal.normal.dot(&normal) > inf {
                 vec.push(face_normal);
                 return;
             }
@@ -393,7 +394,7 @@ mod totality_tests {
         let mut mesh = PolygonMesh::new_unchecked(
             StandardAttributes {
                 positions: vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
-                normals: vec![Vector3::unit_z()],
+                normals: vec![Vector3::z()],
                 ..Default::default()
             },
             faces,

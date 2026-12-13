@@ -37,7 +37,7 @@ impl Frame {
             origin: groove.motion.origin(),
             axis,
             x,
-            y: axis.cross(x),
+            y: axis.cross(&(x)),
         }
     }
 
@@ -45,7 +45,7 @@ impl Frame {
         let x = self.x * angle.cos() + self.y * angle.sin();
         Self {
             x,
-            y: self.axis.cross(x),
+            y: self.axis.cross(&(x)),
             ..self
         }
     }
@@ -58,7 +58,7 @@ impl Frame {
 
     fn angle(self, point: [f64; 3]) -> f64 {
         let p = Point3::from(point) - self.origin;
-        p.dot(self.y).atan2(p.dot(self.x)).rem_euclid(TAU)
+        p.dot(&(self.y)).atan2(p.dot(&(self.x))).rem_euclid(TAU)
     }
 
     fn circle(self, meridian: [f64; 2]) -> CircleSupport {
@@ -298,14 +298,16 @@ fn external_ring(
             Point3::from(source_circle.center_mm).distance(Point3::from(circle.center_mm)) <= TOL
                 && (source_circle.radius_mm - circle.radius_mm).abs() <= TOL
                 && Vector3::from(source_circle.normal)
-                    .cross(frame.axis)
-                    .magnitude()
+                    .cross(&(frame.axis))
+                    .norm()
                     <= TOL,
             "external rim is not on the restored exact circle"
         );
         let sweep = circle_edge_sweep(e, source_circle, TOL)
             .context("invalid bounded stock rim")?
-            * Vector3::from(source_circle.normal).dot(frame.axis).signum();
+            * Vector3::from(source_circle.normal)
+                .dot(&(frame.axis))
+                .signum();
         ensure!(
             sweep.is_finite() && sweep.abs() > angular_tol && sweep.abs() <= TAU + angular_tol,
             "invalid stock rim sweep"

@@ -47,7 +47,7 @@ fn resolve(
                 match document.physical_placement(section, edge.matrix()) {
                     Ok(matrix) => (
                         Some(std::array::from_fn(|row| {
-                            std::array::from_fn(|column| matrix[column][row])
+                            std::array::from_fn(|column| matrix[(row, column)])
                         })),
                         None,
                     ),
