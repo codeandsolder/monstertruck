@@ -158,13 +158,12 @@ fn matches_path(path: &OccurrencePath, occurrences: &[&Occurrence]) -> bool {
 }
 
 fn compose(parent: World, local: Transform) -> World {
-    match parent? {
-        Some(parent) => parent
+    parent?.map_or(Ok(Some(local)), |parent| {
+        parent
             .compose(local)
             .map(Some)
-            .map_err(|_| "invalid composed placement"),
-        None => Ok(Some(local)),
-    }
+            .map_err(|_| "invalid composed placement")
+    })
 }
 
 impl<'a> Path<'a> {
