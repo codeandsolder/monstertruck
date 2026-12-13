@@ -1,12 +1,12 @@
-use super::{BasisWindow, Deserialize, KnotVector, Result, Tolerance, inv_or_zero};
+use super::{BasisValues, BasisWindow, Deserialize, KnotVector, Result, Tolerance, inv_or_zero};
 use crate::errors::Error;
-use smallvec::SmallVec;
 use std::slice::SliceIndex;
 use std::vec::Vec;
 
 /// The ordinary recurrence uses reciprocal multiplication. A subnormal
 /// nonzero interval can have an overflowing reciprocal even though its
 /// dimensionless basis weight is perfectly representable.
+#[inline]
 fn basis_weight(numerator: f64, interval: f64) -> f64 {
     if interval == 0.0 {
         return 0.0;
@@ -317,58 +317,153 @@ impl KnotVector {
             return BasisWindow::empty(last_knot - degree);
         }
 
-        let span = {
-            // For a parameter below the range, use the final occurrence of the
-            // first knot. This is exactly what `floor(self[0])` returned before,
-            // but does not make a second partial lookup on an invariant.
-            let span = self
-                .floor(t)
-                .unwrap_or_else(|| self.multiplicity(0).saturating_sub(1));
-            if span == last_knot {
-                last_knot.saturating_sub(self.multiplicity(last_knot))
-            } else {
-                span
-            }
-        };
-
+        let span = self.basis_span(t);
         let start = span.saturating_sub(degree);
-        // The Cox-de Boor recurrence reads `eval[offset]` and `eval[offset + 1]`; an
-        // extra trailing slot avoids a bounds check on the final iteration.
-        let mut eval: SmallVec<[f64; 32]> = smallvec::smallvec![0.0; degree + 2];
+        let mut eval = Self::basis_seed(degree, span, start);
+        for order in 1..=degree - der_rank {
+            self.basis_step(&mut eval, start, span, order, t);
+        }
+        for order in degree - der_rank + 1..=degree {
+            self.basis_derivative_step(&mut eval, start, span, order);
+        }
+        self.finish_basis(degree, start, eval)
+    }
+
+    /// Compute successive derivative ranks from the shared ordinary basis
+    /// recurrence. Each rank follows the same sequence of arithmetic as a
+    /// separate evaluation, including repeated knots and extrapolation.
+    pub(crate) fn basis_derivatives_unchecked<const N: usize>(
+        &self,
+        degree: usize,
+        t: f64,
+    ) -> [BasisWindow; N] {
+        let total = self.len() - 1 - degree;
+        let mut windows = std::array::from_fn(|_| BasisWindow::empty(total));
+        self.fill_basis_derivatives(degree, t, &mut windows);
+        windows
+    }
+
+    /// Runtime-order counterpart of the fixed-size surface evaluator.
+    /// Polynomial ranks beyond the degree are identically zero.
+    pub(super) fn basis_derivative_windows(
+        &self,
+        degree: usize,
+        order: usize,
+        t: f64,
+    ) -> smallvec::SmallVec<[BasisWindow; 3]> {
+        let total = self.len() - 1 - degree;
+        let mut windows = smallvec::SmallVec::new();
+        windows.resize_with(order.min(degree) + 1, || BasisWindow::empty(total));
+        self.fill_basis_derivatives(degree, t, &mut windows);
+        windows
+    }
+
+    #[inline]
+    fn fill_basis_derivatives(&self, degree: usize, t: f64, windows: &mut [BasisWindow]) {
+        let total = self.len() - 1 - degree;
+        let span = self.basis_span(t);
+        let start = span.saturating_sub(degree);
+        let Some((value, derivatives)) = windows.split_first_mut() else {
+            return;
+        };
+        // The value window is also the ordinary recurrence workspace. Write
+        // derivative windows directly into their output slots; avoid moving
+        // the full inline SmallVec storage through temporary return values.
+        value.start = start;
+        value.values.resize(degree + 2, 0.0);
+        value.values[span - start] = 1.0;
+        let length = usize::min(degree + 1, total - start);
+        for order in 0..degree {
+            if order != 0 {
+                self.basis_step(&mut value.values, start, span, order, t);
+            }
+            let rank = degree - order;
+            if let Some(derivative) = derivatives.get_mut(rank - 1) {
+                derivative.start = start;
+                derivative.values.extend_from_slice(&value.values);
+                for derivative_order in order + 1..=degree {
+                    self.basis_derivative_step(
+                        &mut derivative.values,
+                        start,
+                        span,
+                        derivative_order,
+                    );
+                }
+                derivative.values.truncate(length);
+            }
+        }
+        if degree != 0 {
+            self.basis_step(&mut value.values, start, span, degree, t);
+        }
+        value.values.truncate(length);
+    }
+
+    /// Owning splines have already validated finite, ordered knots. A
+    /// partition search finds the final occurrence even at repeated knots.
+    #[inline]
+    fn basis_span(&self, t: f64) -> usize {
+        let last = self.len() - 1;
+        let span = self
+            .partition_point(|&knot| knot <= t)
+            .checked_sub(1)
+            .unwrap_or_else(|| {
+                self.partition_point(|&knot| knot == self[0])
+                    .saturating_sub(1)
+            });
+        if span == last {
+            self.partition_point(|&knot| knot < self[last])
+                .saturating_sub(1)
+        } else {
+            span
+        }
+    }
+
+    #[inline]
+
+    fn basis_seed(degree: usize, span: usize, start: usize) -> BasisValues {
+        // A trailing sentinel permits the same recurrence at the final span.
+        let mut eval = smallvec::smallvec![0.0; degree + 2];
         eval[span - start] = 1.0;
+        eval
+    }
 
-        for order in 1..=(degree - der_rank) {
-            let base = span.saturating_sub(order);
-            let delta = self[base + order] - self[base];
-            let mut left_weight = basis_weight(t - self[base], delta);
-            for basis_index in base..=usize::min(span, last_knot - order - 1) {
-                let delta = self[basis_index + order + 1] - self[basis_index + 1];
-                let right_weight = basis_weight(self[basis_index + order + 1] - t, delta);
-                let offset = basis_index - start;
-                eval[offset] = right_weight.mul_add(eval[offset + 1], left_weight * eval[offset]);
-                left_weight = 1.0 - right_weight;
-            }
+    #[inline]
+
+    fn basis_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize, t: f64) {
+        let base = span.saturating_sub(order);
+        let delta = self[base + order] - self[base];
+        let mut left_weight = basis_weight(t - self[base], delta);
+        for basis_index in base..=usize::min(span, self.len() - order - 2) {
+            let delta = self[basis_index + order + 1] - self[basis_index + 1];
+            let right_weight = basis_weight(self[basis_index + order + 1] - t, delta);
+            let offset = basis_index - start;
+            eval[offset] = right_weight.mul_add(eval[offset + 1], left_weight * eval[offset]);
+            left_weight = 1.0 - right_weight;
         }
+    }
 
-        for order in (degree - der_rank + 1)..=degree {
-            let base = span.saturating_sub(order);
-            let delta = self[base + order] - self[base];
-            let mut left_weight = inv_or_zero(delta);
-            for basis_index in base..=usize::min(span, last_knot - order - 1) {
-                let delta = self[basis_index + order + 1] - self[basis_index + 1];
-                let right_weight = inv_or_zero(delta);
-                let offset = basis_index - start;
-                eval[offset] = right_weight.mul_add(-eval[offset + 1], left_weight * eval[offset])
-                    * crate::usize_to_f64(order);
-                left_weight = right_weight;
-            }
+    #[inline]
+
+    fn basis_derivative_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize) {
+        let base = span.saturating_sub(order);
+        let delta = self[base + order] - self[base];
+        let mut left_weight = inv_or_zero(delta);
+        for basis_index in base..=usize::min(span, self.len() - order - 2) {
+            let delta = self[basis_index + order + 1] - self[basis_index + 1];
+            let right_weight = inv_or_zero(delta);
+            let offset = basis_index - start;
+            eval[offset] = right_weight.mul_add(-eval[offset + 1], left_weight * eval[offset])
+                * crate::usize_to_f64(order);
+            left_weight = right_weight;
         }
+    }
 
-        // Drop the trailing sentinel and any tail beyond the active window
-        // when the evaluation lands near the end of the parameter range.
-        eval.truncate(usize::min(degree + 1, (last_knot - degree) - start));
+    #[inline]
 
-        BasisWindow::new(start, eval, last_knot - degree)
+    fn finish_basis(&self, degree: usize, start: usize, mut eval: BasisValues) -> BasisWindow {
+        let total = self.len() - 1 - degree;
+        eval.truncate(usize::min(degree + 1, total - start));
+        BasisWindow::new(start, eval, total)
     }
 
     #[doc(hidden)]
@@ -782,5 +877,81 @@ impl<'de> Deserialize<'de> for KnotVector {
     where D: serde::Deserializer<'de> {
         let vec = Vec::<f64>::deserialize(deserializer)?;
         Self::try_from(vec).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod fused_basis_tests {
+    use super::*;
+
+    #[test]
+    fn cubic_bezier_basis_and_derivatives_have_closed_form() {
+        let knots = KnotVector::bezier_knot(3);
+        for t in [-0.1_f64, 0.0, 0.25, 0.5, 0.75, 1.0, 1.1] {
+            let [value, first, second] = knots.basis_derivatives_unchecked::<3>(3, t);
+            let q = 1.0 - t;
+            let expected = [
+                [q * q * q, 3.0 * t * q * q, 3.0 * t * t * q, t * t * t],
+                [
+                    -3.0 * q * q,
+                    3.0 * q * (1.0 - 3.0 * t),
+                    3.0 * t * (2.0 - 3.0 * t),
+                    3.0 * t * t,
+                ],
+                [6.0 * q, 18.0 * t - 12.0, 6.0 - 18.0 * t, 6.0 * t],
+            ];
+            for (window, expected) in [value, first, second].into_iter().zip(expected) {
+                assert_eq!(window.start_index(), 0);
+                for (&actual, expected) in window.values().iter().zip(expected) {
+                    assert!((actual - expected).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn high_degree_bezier_basis_and_derivatives_remain_supported() {
+        let degree = 12;
+        let knots = KnotVector::bezier_knot(degree);
+        let t = 0.25_f64;
+        let q = 1.0 - t;
+        let [value, first, second] = knots.basis_derivatives_unchecked::<3>(degree, t);
+        // Independent Bernstein closed form and its first two derivatives.
+        let mut binomial = 1.0_f64;
+        for (i, ((&b, &d), &dd)) in value
+            .values()
+            .iter()
+            .zip(first.values())
+            .zip(second.values())
+            .enumerate()
+        {
+            let x = crate::usize_to_f64(i);
+            let y = crate::usize_to_f64(degree - i);
+            let expected = binomial * t.powf(x) * q.powf(y);
+            let slope = x / t - y / q;
+            assert!((b - expected).abs() < 1e-12);
+            assert!((d - expected * slope).abs() < 1e-11);
+            assert!((dd - expected * (slope * slope - x / (t * t) - y / (q * q))).abs() < 1e-10);
+            binomial *= y / (x + 1.0);
+        }
+        assert_eq!(value.len(), degree + 1);
+        assert_eq!(first.len(), degree + 1);
+        assert_eq!(second.len(), degree + 1);
+    }
+
+    #[test]
+    fn derivative_windows_preserve_repeated_knot_limits_and_degree_zero() {
+        let knots = KnotVector::from(vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 1.0, 1.0, 1.0]);
+        for t in [0.0, 0.125, 0.25, 0.5, 0.75, 1.0] {
+            let windows = knots.basis_derivatives_unchecked::<3>(2, t);
+            assert!((windows[0].values().iter().sum::<f64>() - 1.0).abs() < 1e-12);
+            for window in &windows[1..] {
+                assert!(window.values().iter().sum::<f64>().abs() < 1e-12);
+            }
+        }
+        let knots = KnotVector::from(vec![0.0, 0.5, 1.0]);
+        let [value, first, second] = knots.basis_derivatives_unchecked::<3>(0, 0.5);
+        assert_eq!(value.to_full_values(), [0.0, 1.0]);
+        assert!(first.is_empty() && second.is_empty());
     }
 }
