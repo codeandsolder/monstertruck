@@ -654,24 +654,6 @@ mod monstertruck_adapter {
         })
     }
 
-    /// Homogeneous spline control weights are defined only up to a shared
-    /// positive scale. Normalize edges and faces identically before comparing
-    /// their exact source profiles.
-    fn native_spline_weights(raw: &[f64]) -> Option<Vec<f64>> {
-        let scale = *raw.first()?;
-        if !scale.is_finite() || scale <= 0.0 {
-            return None;
-        }
-        let normalized = raw.iter().map(|weight| weight / scale).collect::<Vec<_>>();
-        if normalized
-            .iter()
-            .any(|weight| !weight.is_finite() || *weight <= 0.0)
-        {
-            return None;
-        }
-        Some(normalized)
-    }
-
     /// Extract an actual Euclidean control point, not a homogeneous pole.
     fn native_net_point(point: Vector4) -> Option<Point3> {
         if ![point.x, point.y, point.z, point.w]
@@ -917,9 +899,9 @@ mod monstertruck_adapter {
             }),
             Curve3D::NurbsCurve(spline) => {
                 let points = spline.control_points();
-                if points.iter().any(|p| p.w <= 0.0 || !p.w.is_finite()) {
+                let Some(weights) = brep::normalize_weights(points.iter().map(|p| p.w)) else {
                     return CurveSupport::Other { entity_id: id };
-                }
+                };
                 CurveSupport::BSpline(brep::BSplineSupport {
                     degree: spline.degree(),
                     control_points_mm: points
@@ -927,17 +909,10 @@ mod monstertruck_adapter {
                         .map(|p| [p.x / p.w, p.y / p.w, p.z / p.w])
                         .collect(),
                     knots: spline.knot_vector().iter().copied().collect(),
-                    weights: {
-                        let Some(weights) =
-                            native_spline_weights(&points.iter().map(|p| p.w).collect::<Vec<_>>())
-                        else {
-                            return CurveSupport::Other { entity_id: id };
-                        };
-                        weights
-                            .iter()
-                            .any(|weight| (weight - 1.0).abs() > 1.0e-12)
-                            .then_some(weights)
-                    },
+                    weights: weights
+                        .iter()
+                        .any(|weight| (weight - 1.0).abs() > 1.0e-12)
+                        .then_some(weights),
                 })
             }
             _ => CurveSupport::Other { entity_id: id },
