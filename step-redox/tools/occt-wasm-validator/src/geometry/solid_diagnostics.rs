@@ -1,7 +1,7 @@
 //! Independent single-solid diagnostics. Import entity IDs from OCCT's parsed
 //! STEP model, never textual order or an approximate shape correspondence.
 use crate::{
-    geometry::{self, boolean::result_volume},
+    geometry::{self, boolean::MaterialResidual},
     paired_volume,
 };
 use anyhow::{Context, Result, ensure};
@@ -174,40 +174,6 @@ fn max_abs_difference<const N: usize>(a: [f64; N], b: [f64; N]) -> Result<f64> {
 }
 
 #[derive(Debug, Serialize)]
-struct BooleanResidual {
-    a_minus_b: Option<f64>,
-    b_minus_a: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    a_minus_b_error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    b_minus_a_error: Option<String>,
-}
-
-fn directed_cut(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> Result<f64> {
-    let shape = kernel.cut(a, b)?;
-    ensure!(
-        kernel.is_valid(shape)?,
-        "Boolean cut produced an invalid BRep"
-    );
-    Ok(result_volume(kernel, shape)?.abs())
-}
-
-fn boolean_residual(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> BooleanResidual {
-    let mut run = |lhs, rhs| match directed_cut(kernel, lhs, rhs) {
-        Ok(volume) => (Some(volume), None),
-        Err(error) => (None, Some(format!("{error:#}"))),
-    };
-    let (a_minus_b, a_minus_b_error) = run(a, b);
-    let (b_minus_a, b_minus_a_error) = run(b, a);
-    BooleanResidual {
-        a_minus_b,
-        b_minus_a,
-        a_minus_b_error,
-        b_minus_a_error,
-    }
-}
-
-#[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum PairedDiagnostic {
     Measured(Box<paired_volume::PairedVolume>),
@@ -238,8 +204,20 @@ struct Report {
     adaptive_volume: AdaptiveAgreement,
     paired_absolute_volume: PairedDiagnostic,
     errors: Errors,
-    boolean_residual_volume: BooleanResidual,
+    boolean_residual_volume: MaterialResidual,
     tolerances: Tolerances,
+}
+
+impl Report {
+    fn exit_code(&self) -> ExitCode {
+        if self.geometry_equal {
+            ExitCode::SUCCESS
+        } else if self.boolean_residual_volume.exit_code() == ExitCode::FAILURE {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn compare(kernel: &mut OcctKernel, a: Selected, b: Selected, face_flux: bool) -> Result<Report> {
@@ -260,17 +238,17 @@ fn compare(kernel: &mut OcctKernel, a: Selected, b: Selected, face_flux: bool) -
     // This deliberately does not require matching face counts: valid
     // subdivided surfaces can represent exactly the same material.
     let adaptive = adaptive_agreement(kernel, a.shape, b.shape)?;
-    let residual = boolean_residual(kernel, a.shape, b.shape);
     let boolean_tolerance = volume_tolerance(measured_a.metrics.volume, measured_b.metrics.volume);
-    let geometry_equal = adaptive.consistent
-        && measured_a.brep_valid
-        && measured_b.brep_valid
-        && residual
-            .a_minus_b
-            .is_some_and(|value| value <= boolean_tolerance)
-        && residual
-            .b_minus_a
-            .is_some_and(|value| value <= boolean_tolerance);
+    let residual = MaterialResidual::measure(
+        kernel,
+        a.shape,
+        b.shape,
+        [measured_a.metrics.volume, measured_b.metrics.volume],
+        measured_a.brep_valid && measured_b.brep_valid,
+        boolean_tolerance,
+    );
+    let geometry_equal =
+        adaptive.consistent && measured_a.brep_valid && measured_b.brep_valid && residual.pass;
     // Paired absolute integration is a stricter independent diagnostic,
     // never a replacement for the established adaptive/Boolean decision.
     let paired =
@@ -309,11 +287,7 @@ pub fn run(args: &SolidArgs) -> Result<ExitCode> {
     let b = load_selected(&mut kernel, &args.candidate, args.candidate_entity_id)?;
     let report = compare(&mut kernel, a, b, args.face_flux)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(if report.geometry_equal {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(report.exit_code())
 }
 
 #[cfg(test)]
@@ -334,8 +308,16 @@ mod tests {
         let whole = kernel.make_box(2., 3., 4.)?;
         let equal = compare(&mut kernel, selected(whole), selected(whole), false)?;
         assert!(equal.geometry_equal);
+        assert_eq!(equal.exit_code(), ExitCode::SUCCESS);
         assert!(equal.adaptive_volume.consistent);
-        assert_eq!(equal.boolean_residual_volume.a_minus_b, Some(0.));
+        assert_eq!(
+            equal
+                .boolean_residual_volume
+                .partition
+                .reference_minus_candidate
+                .value(),
+            Some(0.)
+        );
         assert!(matches!(
             equal.paired_absolute_volume,
             PairedDiagnostic::Measured(_)
@@ -349,11 +331,14 @@ mod tests {
         let shifted = kernel.translate(whole, 0.5, 0., 0.)?;
         let negative = compare(&mut kernel, selected(whole), selected(shifted), false)?;
         assert!(!negative.geometry_equal);
+        assert_eq!(negative.exit_code(), ExitCode::FAILURE);
         assert!(negative.adaptive_volume.consistent); // same volume but wrong material placement
         assert!(
             (negative
                 .boolean_residual_volume
-                .a_minus_b
+                .partition
+                .reference_minus_candidate
+                .value()
                 .context("missing cut")?
                 - 6.)
                 .abs()
