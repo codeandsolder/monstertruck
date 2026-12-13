@@ -501,6 +501,17 @@ impl<P: ControlPoint<f64>> ParametricCurve for BsplineCurve<P> {
     #[inline]
     fn evaluate(&self, t: f64) -> P { P::from_vec(self.derivative_n(0, t)) }
     #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (P, P::Diff) {
+        let [value, tangent] = self.derivative_window::<2>(t);
+        (P::from_vec(value), tangent)
+    }
+    #[inline]
+    fn evaluate_with_second_derivatives(&self, t: f64) -> (P, P::Diff, P::Diff) {
+        let [value, tangent, curvature] = self.derivative_window::<3>(t);
+        (P::from_vec(value), tangent, curvature)
+    }
+
+    #[inline]
     fn derivative(&self, t: f64) -> P::Diff { self.derivative_n(1, t) }
     #[inline]
     fn derivative_2(&self, t: f64) -> P::Diff { self.derivative_n(2, t) }
