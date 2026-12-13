@@ -52,14 +52,14 @@ fn midpoint_pole(controls: &[IntervalControl]) -> Option<Point3> {
     project(*work.first()?)
 }
 
-fn fraction(a: Point3, b: Point3, p: Point3) -> Option<f64> {
-    let d = b - a;
-    let length2 = d.magnitude2();
+fn fraction(start: Point3, end: Point3, point: Point3) -> Option<f64> {
+    let direction = end - start;
+    let length2 = direction.magnitude2();
     if !(length2.is_finite() && length2 > 0.0) {
         return None;
     }
-    let f = (p - a).dot(d) / length2;
-    f.is_finite().then(|| f.clamp(0.0, 1.0))
+    let fraction = (point - start).dot(direction) / length2;
+    fraction.is_finite().then(|| fraction.clamp(0.0, 1.0))
 }
 
 fn fractions(
@@ -83,7 +83,7 @@ fn fractions(
         midpoint_pole(candidate)?,
     )?;
     let [w0, w1, w2] = [a[0][3].mid(), a[1][3].mid(), a[2][3].mid()];
-    let f1 = (mid.mul_add(w0 + 2.0 * w1 + w2, -w0 * start) - w2 * end) / (2.0 * w1);
+    let f1 = w2.mul_add(-end, mid.mul_add(2.0_f64.mul_add(w1, w0) + w2, -w0 * start)) / (2.0 * w1);
     f1.is_finite().then_some([start, f1.clamp(0.0, 1.0), end])
 }
 

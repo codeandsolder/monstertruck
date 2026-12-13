@@ -100,7 +100,7 @@ impl Proof {
     }
 
     fn visit_domain(&mut self, net: &Net, depth: usize, mask: Option<TriangleMask>) -> Option<()> {
-        if mask.is_some_and(|mask| mask.outside()) {
+        if mask.is_some_and(facet::TriangleMask::outside) {
             return Some(());
         }
         let width = net.first()?.len();

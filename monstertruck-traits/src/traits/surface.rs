@@ -19,15 +19,15 @@ pub trait ParametricSurface: Clone {
     /// Evaluates the surface at `(u, v)`, returning the point `S(u, v)`.
     fn evaluate(&self, u: f64, v: f64) -> Self::Point;
     /// Returns `∂S/∂u` at `(u, v)`.
-    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector;
+    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }
     /// Returns `∂S/∂v` at `(u, v)`.
-    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector;
+    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 1, u, v) }
     /// Returns `∂²S/∂u²` at `(u, v)`.
-    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector;
+    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(2, 0, u, v) }
     /// Returns `∂²S/∂u∂v` at `(u, v)`.
-    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector;
+    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 1, u, v) }
     /// Returns `∂²S/∂v²` at `(u, v)`.
-    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector;
+    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 2, u, v) }
     /// Evaluate the point and its first derivatives at the same parameter.
     ///
     /// Implementors with a shared basis/evaluation kernel can override this

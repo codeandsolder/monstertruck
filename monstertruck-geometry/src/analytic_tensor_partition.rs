@@ -146,7 +146,7 @@ pub fn extract(
 
 /// Extract polynomial controls directly with unit homogeneous weights,
 /// without first cloning and rationalizing the original B-spline surface.
-pub(crate) fn extract_polynomial(
+pub fn extract_polynomial(
     surface: &BsplineSurface<Point3>,
     u: &[f64],
     v: &[f64],
@@ -228,7 +228,7 @@ pub fn split(net: &Net, along_u: bool) -> Option<[Net; 2]> {
 
 /// Restrict a tensor Bernstein patch without knot snapping or re-extracting
 /// the whole original surface. An unchanged rectangle retains its borrow.
-pub(crate) fn restrict<'a>(
+pub fn restrict<'a>(
     net: &'a Net,
     source: [[f64; 2]; 2],
     target: [[f64; 2]; 2],

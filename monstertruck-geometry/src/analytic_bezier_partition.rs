@@ -295,16 +295,18 @@ fn subdivide_at(
 
 /// Restrict an already enclosed Bernstein span to an exact input subinterval.
 /// A zero-width subinterval is its constant one-sided boundary value.
-pub(crate) fn restrict_controls(
+pub fn restrict_controls(
     values: &[IntervalControl],
     source: [f64; 2],
     target: [f64; 2],
 ) -> Option<Vec<IntervalControl>> {
-    if ![source[0], source[1], target[0], target[1]]
+    if !([source[0], source[1], target[0], target[1]]
         .into_iter()
         .all(f64::is_finite)
-        || !(source[0] <= target[0] && target[0] <= target[1] && target[1] <= source[1])
-        || source[0] >= source[1]
+        && source[0] <= target[0]
+        && target[0] <= target[1]
+        && target[1] <= source[1]
+        && source[0] < source[1])
     {
         return None;
     }
@@ -588,10 +590,12 @@ pub fn restrict_rational_curve(
         .iter()
         .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
         .collect::<Vec<_>>();
-    if !(lo.is_finite() && hi.is_finite() && lo < hi)
-        || !points
+    if !(lo.is_finite()
+        && hi.is_finite()
+        && lo < hi
+        && points
             .iter()
-            .all(|p| p.iter().all(|v| v.finite()) && p[3].lo > 0.0)
+            .all(|p| p.iter().all(|v| v.finite()) && p[3].lo > 0.0))
     {
         return None;
     }
