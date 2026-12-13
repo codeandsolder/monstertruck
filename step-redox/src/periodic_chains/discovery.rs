@@ -287,140 +287,184 @@ struct GapClass {
     edges: usize,
 }
 
-type Census = BTreeMap<GapClass, Vec<(f64, u64)>>;
-
-fn census(geoms: &FxHashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
-    let mut out = Census::new();
-    for id in ids {
-        let face = &geoms[id];
-        out.entry(GapClass {
-            surface: face.surface_type,
-            edges: face.edges.len(),
-        })
-        .or_default()
-        .push((face.span[axis], *id));
-    }
-    for row in out.values_mut() {
-        row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    }
-    out
+/// Candidate-invariant gap evidence in the exact class/span/ID order used
+/// by the census. Every trial then sorts only compact indices, not whole
+/// geometry records or independently allocated class maps.
+struct CensusFace {
+    class: GapClass,
+    span: f64,
+    id: u64,
+    center: [f64; 3],
 }
 
-/// Maximum deviation across aligned census members. A single comparison
-/// supplies both numerical and source-accuracy votes; mismatched classes
-/// or nonfinite differences cannot support either census.
-fn census_deviation(a: &Census, b: &Census) -> Option<f64> {
-    if a.len() != b.len() {
-        return None;
+pub(super) struct GapCensus {
+    faces: Vec<CensusFace>,
+    by_id: FxHashMap<u64, usize>,
+    rows: Vec<Vec<usize>>,
+}
+
+impl GapCensus {
+    pub(super) fn new(
+        geoms: &FxHashMap<u64, FaceGeom>,
+        ids: impl Iterator<Item = u64>,
+        axis: usize,
+    ) -> Self {
+        let mut faces = ids
+            .map(|id| {
+                let face = &geoms[&id];
+                CensusFace {
+                    class: GapClass {
+                        surface: face.surface_type,
+                        edges: face.edges.len(),
+                    },
+                    span: face.span[axis],
+                    id,
+                    center: face.center,
+                }
+            })
+            .collect::<Vec<_>>();
+        faces.sort_unstable_by(|a, b| {
+            a.class
+                .cmp(&b.class)
+                .then_with(|| a.span.total_cmp(&b.span))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let by_id = faces
+            .iter()
+            .enumerate()
+            .map(|(index, face)| (face.id, index))
+            .collect();
+        Self {
+            faces,
+            by_id,
+            rows: Vec::new(),
+        }
     }
-    let mut maximum = 0.0_f64;
-    for ((ak, av), (bk, bv)) in a.iter().zip(b) {
-        if ak != bk || av.len() != bv.len() {
+
+    /// Maximum deviation across aligned classes and spans. The flat sorted
+    /// sequence also encodes every class's cardinality.
+    fn deviation(&self, a: &[usize], b: &[usize]) -> Option<f64> {
+        if a.len() != b.len() {
             return None;
         }
-        for (a, b) in av.iter().zip(bv) {
-            let difference = (a.0 - b.0).abs();
+        let mut maximum = 0.0_f64;
+        for (&a, &b) in a.iter().zip(b) {
+            let a = &self.faces[a];
+            let b = &self.faces[b];
+            if a.class != b.class {
+                return None;
+            }
+            let difference = (a.span - b.span).abs();
             if difference.is_nan() {
                 return None;
             }
             maximum = maximum.max(difference);
         }
+        Some(maximum)
     }
-    Some(maximum)
-}
 
-/// Pick the most-supported continuous gap census, then select matching
-/// members from every gap. Geometry near the translated source position
-/// wins over unrelated same-span faces. The complete bounded proof still
-/// checks the selected patch, including its shared site seams.
-pub(super) fn gap_membership(
-    geoms: &FxHashMap<u64, FaceGeom>,
-    candidates: &[Vec<u64>],
-    axis: usize,
-    pitch: f64,
-    tolerance: f64,
-) -> Vec<Vec<u64>> {
-    let censuses = candidates
-        .iter()
-        .map(|ids| census(geoms, ids, axis))
-        .collect::<Vec<_>>();
-    let mut votes = vec![(0usize, 0usize); censuses.len()];
-    // Census agreement is symmetric. Compare each unordered pair once,
-    // retaining self-votes and the original earliest-index tie break.
-    for (i, a) in censuses.iter().enumerate() {
-        for (j, b) in censuses.iter().enumerate().skip(i) {
-            let Some(deviation) = census_deviation(a, b) else {
+    /// Refresh only rows whose exact candidate lists changed. This retains
+    /// the original class order, span ordering, vote ranking and tie policy.
+    pub(super) fn membership(
+        &mut self,
+        candidates: &[Vec<u64>],
+        previous: Option<&[Vec<u64>]>,
+        axis: usize,
+        pitch: f64,
+        tolerance: f64,
+    ) -> Vec<Vec<u64>> {
+        let old_len = self.rows.len();
+        self.rows.resize_with(candidates.len(), Vec::new);
+        for (index, (row, ids)) in self.rows.iter_mut().zip(candidates).enumerate() {
+            if index < old_len && previous.and_then(|rows| rows.get(index)) == Some(ids) {
                 continue;
-            };
-            let within = usize::from(deviation <= tolerance);
-            let exact = usize::from(deviation <= NUMERICAL_GEOMETRY_TOL_MM);
-            votes[i].0 += within;
-            votes[i].1 += exact;
-            if i != j {
-                votes[j].0 += within;
-                votes[j].1 += exact;
             }
+            row.clear();
+            row.extend(ids.iter().map(|id| self.by_id[id]));
+            row.sort_unstable();
         }
-    }
-    let Some((reference_index, _)) = votes
-        .into_iter()
-        .enumerate()
-        .max_by_key(|&(i, (within, exact))| (within, exact, std::cmp::Reverse(i)))
-    else {
-        return Vec::new();
-    };
-    let reference = &censuses[reference_index];
-    censuses
-        .iter()
-        .enumerate()
-        .map(|(i, target)| {
-            let Some(steps) = crate::numeric::exact_usize_to_f64(i)
-                .zip(crate::numeric::exact_usize_to_f64(reference_index))
-                .map(|(a, b)| a - b)
-            else {
-                return Vec::new();
-            };
-            let mut shift = [0.; 3];
-            shift[axis] = steps * pitch;
-            let mut selected = Vec::new();
-            for (class, source) in reference {
-                let Some(row) = target.get(class) else {
+        let mut votes = vec![(0usize, 0usize); self.rows.len()];
+        for (i, a) in self.rows.iter().enumerate() {
+            for (j, b) in self.rows.iter().enumerate().skip(i) {
+                let Some(deviation) = self.deviation(a, b) else {
                     continue;
                 };
-                let mut used = vec![false; row.len()];
-                for &(span, id) in source {
-                    let expected = add(geoms[&id].center, shift);
-                    // Census rows are sorted by span. Use the same subtraction
-                    // as the narrow-phase tolerance check to preserve endpoints.
-                    let lo = row.partition_point(|&(other, _)| span - other > tolerance);
-                    let hi = row.partition_point(|&(other, _)| other - span <= tolerance);
-                    let candidate = (lo..hi)
-                        .filter(|&j| !used[j])
-                        .filter_map(|j| {
-                            let (other_span, other_id) = row[j];
-                            let error = (span - other_span).abs();
-                            (error <= tolerance).then(|| {
-                                (
-                                    j,
-                                    other_id,
-                                    distance(expected, geoms[&other_id].center),
-                                    error,
-                                )
-                            })
-                        })
-                        .min_by(|a, b| {
-                            a.2.total_cmp(&b.2)
-                                .then_with(|| a.3.total_cmp(&b.3))
-                                .then_with(|| a.1.cmp(&b.1))
-                        });
-                    if let Some((j, id, _, _)) = candidate {
-                        used[j] = true;
-                        selected.push(id);
-                    }
+                let within = usize::from(deviation <= tolerance);
+                let exact = usize::from(deviation <= NUMERICAL_GEOMETRY_TOL_MM);
+                votes[i].0 += within;
+                votes[i].1 += exact;
+                if i != j {
+                    votes[j].0 += within;
+                    votes[j].1 += exact;
                 }
             }
-            selected.sort_unstable();
-            selected
-        })
-        .collect()
+        }
+        let Some((reference_index, _)) = votes
+            .into_iter()
+            .enumerate()
+            .max_by_key(|&(i, (within, exact))| (within, exact, std::cmp::Reverse(i)))
+        else {
+            return Vec::new();
+        };
+        let reference = &self.rows[reference_index];
+        let mut used = Vec::new();
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(i, target)| {
+                let Some(steps) = crate::numeric::exact_usize_to_f64(i)
+                    .zip(crate::numeric::exact_usize_to_f64(reference_index))
+                    .map(|(a, b)| a - b)
+                else {
+                    return Vec::new();
+                };
+                let mut shift = [0.; 3];
+                shift[axis] = steps * pitch;
+                let mut selected = Vec::new();
+                for source in
+                    reference.chunk_by(|&a, &b| self.faces[a].class == self.faces[b].class)
+                {
+                    let class = &self.faces[source[0]].class;
+                    let start = target.partition_point(|&index| self.faces[index].class < *class);
+                    let end = target.partition_point(|&index| self.faces[index].class <= *class);
+                    let row = &target[start..end];
+                    if row.is_empty() {
+                        continue;
+                    }
+                    used.clear();
+                    used.resize(row.len(), false);
+                    for &index in source {
+                        let source = &self.faces[index];
+                        let expected = add(source.center, shift);
+                        let lo = row.partition_point(|&index| {
+                            source.span - self.faces[index].span > tolerance
+                        });
+                        let hi = row.partition_point(|&index| {
+                            self.faces[index].span - source.span <= tolerance
+                        });
+                        let candidate = (lo..hi)
+                            .filter(|&j| !used[j])
+                            .filter_map(|j| {
+                                let target = &self.faces[row[j]];
+                                let error = (source.span - target.span).abs();
+                                (error <= tolerance).then(|| {
+                                    (j, target.id, distance(expected, target.center), error)
+                                })
+                            })
+                            .min_by(|a, b| {
+                                a.2.total_cmp(&b.2)
+                                    .then_with(|| a.3.total_cmp(&b.3))
+                                    .then_with(|| a.1.cmp(&b.1))
+                            });
+                        if let Some((j, id, _, _)) = candidate {
+                            used[j] = true;
+                            selected.push(id);
+                        }
+                    }
+                }
+                selected.sort_unstable();
+                selected
+            })
+            .collect()
+    }
 }

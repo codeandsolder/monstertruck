@@ -17,7 +17,7 @@ use step_p21::ast::EntityInstance;
 mod discovery;
 pub(crate) mod resize_proof;
 use discovery::{
-    ShapeAgreementCache, gap_membership, intrinsic_groups, proposed_axes, translation_rows,
+    GapCensus, ShapeAgreementCache, intrinsic_groups, proposed_axes, translation_rows,
 };
 mod translation;
 pub use resize_proof::PeriodicResizeBoundaryProof;
@@ -738,7 +738,7 @@ fn choose_partition(
         if seed.is_none() {
             seed = Some(PartitionSeed::new(geoms, candidate)?);
         }
-        let seed = seed.as_ref()?;
+        let seed = seed.as_mut()?;
         let memo = classify_gaps(
             geoms,
             &centers,
@@ -1024,6 +1024,7 @@ struct PartitionSeed {
     remaining: FxHashSet<u64>,
     axial: Vec<AxialFace>,
     ordered_centers: std::cell::OnceCell<Vec<f64>>,
+    gap_census: Option<GapCensus>,
 }
 
 impl PartitionSeed {
@@ -1082,6 +1083,7 @@ impl PartitionSeed {
             remaining,
             axial,
             ordered_centers: std::cell::OnceCell::new(),
+            gap_census: None,
         })
     }
 }
@@ -1184,7 +1186,7 @@ fn classify_gaps<'a>(
     geoms: &FxHashMap<u64, FaceGeom>,
     centers: &[f64],
     candidate: &LatticeCandidate,
-    seed: &PartitionSeed,
+    seed: &mut PartitionSeed,
     gap_candidates: &mut [Vec<u64>],
     gap_memo: &'a mut Option<GapMemo>,
 ) -> Option<&'a mut GapMemo> {
@@ -1234,15 +1236,24 @@ fn classify_gaps<'a>(
         .as_ref()
         .is_none_or(|memo| memo.candidates.as_slice() != &*gap_candidates)
     {
-        let mut gaps = gap_membership(geoms, gap_candidates, axis, pitch, tolerance);
+        let remaining = &seed.remaining;
+        let census = seed
+            .gap_census
+            .get_or_insert_with(|| GapCensus::new(geoms, remaining.iter().copied(), axis));
+        let gaps = census.membership(
+            gap_candidates,
+            gap_memo.as_ref().map(|memo| memo.candidates.as_slice()),
+            axis,
+            pitch,
+            tolerance,
+        );
         let mut gap_of = FxHashMap::<u64, usize>::default();
         let mut fixed = seed.remaining.clone();
-        for (index, faces) in gaps.iter_mut().enumerate() {
+        for (index, faces) in gaps.iter().enumerate() {
             for &face in faces.iter() {
                 gap_of.insert(face, index);
                 fixed.remove(&face);
             }
-            faces.sort_unstable();
         }
         let fixed_centers = if gap_of.len() <= fixed.len() {
             FixedCenterCensus::Excluded(
@@ -2321,10 +2332,43 @@ mod tests {
             candidates.push(vec![id]);
         }
         assert_eq!(
-            gap_membership(&geoms, &candidates, 0, 2.54, GEOM_TOL_MM),
+            GapCensus::new(&geoms, geoms.keys().copied(), 0).membership(
+                &candidates,
+                None,
+                0,
+                2.54,
+                GEOM_TOL_MM
+            ),
             candidates
         );
         Ok(())
+    }
+
+    #[test]
+    fn gap_census_reuses_unchanged_rows_but_reselects_changed_membership() {
+        let mut geoms = FxHashMap::default();
+        for (id, center) in [
+            (1, [0., 0., 0.]),
+            (2, [0., 1., 0.]),
+            (3, [5., 0., 0.]),
+            (4, [5., 1., 0.]),
+            (5, [10., 0., 0.]),
+            (6, [10., 1., 0.]),
+            (7, [10., 10., 0.]),
+        ] {
+            geoms.insert(id, test_face(id, center));
+        }
+        let mut census = GapCensus::new(&geoms, geoms.keys().copied(), 0);
+        let before = vec![vec![2, 1], vec![3, 4], vec![7, 6, 5]];
+        assert_eq!(
+            census.membership(&before, None, 0, 5., GEOM_TOL_MM),
+            [vec![1, 2], vec![3, 4], vec![5, 6]]
+        );
+        let changed = vec![vec![2, 1], vec![3, 4], vec![7, 6]];
+        assert_eq!(
+            census.membership(&changed, Some(&before), 0, 5., GEOM_TOL_MM),
+            [vec![1, 2], vec![3, 4], vec![6, 7]]
+        );
     }
 
     fn overlay_partition(offsets: &[f64]) -> (Partition, FxHashSet<u64>) {
@@ -2386,6 +2430,7 @@ mod tests {
                 })
                 .collect(),
             ordered_centers: std::cell::OnceCell::new(),
+            gap_census: None,
         };
         // Removing the two extreme gap faces leaves the exact endpoints
         // inside the middle interval, along with the unordered observation.
