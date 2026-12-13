@@ -1,5 +1,4 @@
-import {installFileDrop} from "./file-drop.js";
-import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,WorkerClient,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
+import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,WorkerClient,installFileDrop,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
 import {inspectionView} from "./viewport.js";
 await initInspectionModel();
 const $ = id => document.getElementById(id);
@@ -330,7 +329,7 @@ $("exportReport").onclick=()=>{
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 $("welcomeSample").onclick=()=>openSample();
 $("sample").onchange=()=>{const name=$("sample").value;$("sample").value="";if(name)void openSample(name);};
-installFileDrop({mode:"step",input:$("file"),open:openFile,onError:activity});
+installFileDrop("step",$("file"),openFile,activity);
 
 function closure(keys) {
   const seen=new Set(),pending=[...keys];

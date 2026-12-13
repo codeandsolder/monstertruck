@@ -44,7 +44,7 @@ pub struct BudgetCatalogue {
 
 /// New projected errors for an unchanged retained geometry cut.
 /// The caller keeps all geometry, identity and measurement ownership.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ReprojectedCut {
     pub errors: Vec<f64>,
     pub max_error_px: f64,
@@ -101,7 +101,7 @@ impl BudgetPoint {
 }
 
 /// Monotone step function over all reachable finite error thresholds.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct BudgetCurve {
     source: usize,
     points: Vec<BudgetPoint>,

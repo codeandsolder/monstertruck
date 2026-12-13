@@ -1,8 +1,12 @@
 //! Retained browser presentation shared by both inspection applications.
+mod file_drop;
+mod handoff;
 mod sketch;
 mod virtual_rows;
+mod wire;
 pub mod worker;
 
+pub use file_drop::install_file_drop;
 pub use sketch::{profile_sketches_for_node, render_profile_sketches};
 pub use virtual_rows::VirtualRows;
 
@@ -24,7 +28,7 @@ fn element(doc: &Document, tag: &str, class: &str, text: Option<&str>) -> Result
     Ok(node)
 }
 
-fn svg(doc: &Document, tag: &str, attributes: &[(&str, &str)]) -> Result<Element, JsValue> {
+pub fn svg(doc: &Document, tag: &str, attributes: &[(&str, &str)]) -> Result<Element, JsValue> {
     let node = doc.create_element_ns(Some("http://www.w3.org/2000/svg"), tag)?;
     for (name, value) in attributes {
         node.set_attribute(name, value)?;

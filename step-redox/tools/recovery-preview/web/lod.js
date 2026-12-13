@@ -1,9 +1,7 @@
-import {BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
-import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
-import initInspectionModel,{VirtualRows,WorkerClient} from "./pkg/model/monstertruck_inspection_model.js";
-import initLod,{LodBudgetCatalogue,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
+import initInspectionModel,{VirtualRows,WorkerClient,installFileDrop} from "./pkg/model/monstertruck_inspection_model.js";
+import initLod,{LodBudgetCatalogue,BudgetPlot,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
 await Promise.all([initLod(),initInspectionModel()]);
 const $=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
@@ -78,7 +76,7 @@ function makeCurve(scale,scope){
   return {handle,source:handle.source,points:JSON.parse(handle.points())};
 }
 function releaseCurves(){
-  plot.setCurve(null);
+  plot.clear();
   if(curve&&curve!==curveSignature?.whole)curve.handle.free();
   curveSignature?.whole.handle.free();
   curve=null;curveSignature=null;
@@ -101,7 +99,7 @@ function refreshThresholds(){
     if(!reuse)previous?.whole.handle.free();
     curve=next;
     curveSignature={summary,scale,scope,whole};
-    plot.setCurve(curve);
+    plot.setCurve(curve.handle);
     $("triangleBudget").max=String(curve.source);
     if(previous?.summary!==summary||previous.scope!==scope){
       $("triangleBudget").value=String(Math.max(1,Math.round(curve.source/2)));
@@ -318,7 +316,7 @@ for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 
 function sample(){void openFile(new File([demo_asset()],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
 for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=sample;}
-installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
+installFileDrop("lod",$("file"),input=>openFile(input),activity);
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
   const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,viewport_camera:view.camera,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};

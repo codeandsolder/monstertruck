@@ -1,9 +1,12 @@
 //! Shared browser worker transport. Metadata is structured-cloned; bulk
 //! geometry and source data transfer ownership of their typed-array buffers.
-use super::error;
-use js_sys::{Array, ArrayBuffer, Float32Array, Function, Reflect, Uint8Array, Uint32Array};
+pub use super::wire::{decode, encode, field};
+use super::{
+    error,
+    wire::{error_text, set},
+};
+use js_sys::{Array, ArrayBuffer, Float32Array, Function, Uint8Array, Uint32Array};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -12,29 +15,6 @@ use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{
     DedicatedWorkerGlobalScope, ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType,
 };
-
-pub fn encode(value: &impl Serialize) -> Result<JsValue, JsValue> {
-    js_sys::JSON::parse(&serde_json::to_string(value).map_err(error)?)
-}
-
-pub fn decode<T: DeserializeOwned>(value: &JsValue) -> Result<T, JsValue> {
-    let json = js_sys::JSON::stringify(value)?
-        .as_string()
-        .ok_or_else(|| error("Expected worker metadata"))?;
-    serde_json::from_str(&json).map_err(error)
-}
-
-pub fn field(value: &JsValue, key: &str) -> Result<JsValue, JsValue> {
-    Reflect::get(value, &JsValue::from_str(key))
-}
-
-fn set(value: &JsValue, key: &str, data: &JsValue) -> Result<(), JsValue> {
-    if Reflect::set(value, &JsValue::from_str(key), data)? {
-        Ok(())
-    } else {
-        Err(error("Cannot set worker message field"))
-    }
-}
 
 pub fn source_bytes(message: &JsValue) -> Result<Vec<u8>, JsValue> {
     let buffer: ArrayBuffer = field(message, "bytes")?.dyn_into()?;
@@ -90,13 +70,6 @@ impl WorkerPort {
         buffers.push(&groups.buffer());
         self.0.post_message_with_transfer(&message, &buffers)
     }
-}
-
-fn error_text(value: &JsValue) -> String {
-    value
-        .as_string()
-        .or_else(|| field(value, "message").ok()?.as_string())
-        .unwrap_or_else(|| format!("{value:?}"))
 }
 
 struct Pending {

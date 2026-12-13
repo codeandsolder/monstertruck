@@ -1,15 +1,8 @@
+use super::wire::decode;
 use super::{document, element, error, svg};
 use crate::sketch::{ProfileSketch, SketchNode, profile_sketches};
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 use web_sys::{Document, Element};
-
-fn decode<T: serde::de::DeserializeOwned>(value: &JsValue) -> Result<T, JsValue> {
-    let json = js_sys::JSON::stringify(value)?;
-    let json = json
-        .as_string()
-        .ok_or_else(|| error("Expected JSON value"))?;
-    serde_json::from_str(&json).map_err(error)
-}
 
 #[wasm_bindgen(js_name = profileSketchesForNode)]
 pub fn profile_sketches_for_node(nodes: &JsValue, id: Option<usize>) -> Result<JsValue, JsValue> {
