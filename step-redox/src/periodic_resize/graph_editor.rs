@@ -2,14 +2,14 @@ use super::{entity_ref, entity_ref_list, list_params, numeric_value};
 use crate::instances::StyleRef;
 use crate::math3::{add, cross, dot, norm, scale};
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    visit_entity_refs,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    rewrite_entity_refs, set_entity_id, simple_record, simple_record_mut, visit_entity_refs,
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter, Record};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Traversal {
@@ -64,21 +64,18 @@ impl<'a> GraphEditor<'a> {
     }
 
     pub(super) fn entity_type(&self, id: u64) -> Option<&str> {
-        let idx = *self.index.get(&id)?;
-        match &self.entities[idx] {
+        match indexed_entity(id, self.entities, &self.index)? {
             EntityInstance::Simple { record, .. } => Some(record.name.as_str()),
             EntityInstance::Complex { .. } => Some("COMPLEX"),
         }
     }
 
     pub(super) fn simple_record(&self, id: u64) -> Option<&Record> {
-        let idx = *self.index.get(&id)?;
-        simple_record(&self.entities[idx])
+        simple_record(indexed_entity(id, self.entities, &self.index)?)
     }
 
     pub(super) fn simple_record_mut(&mut self, id: u64) -> Option<&mut Record> {
-        let idx = *self.index.get(&id)?;
-        simple_record_mut(&mut self.entities[idx])
+        simple_record_mut(indexed_entity_mut(id, self.entities, &self.index)?)
     }
 
     pub(super) fn push_simple(&mut self, name: &str, params: Vec<Parameter>) -> Result<u64> {
@@ -274,10 +271,9 @@ impl<'a> GraphEditor<'a> {
         let cloned_ids = ids.iter().copied().collect::<HashSet<_>>();
         let mut origins = HashSet::<u64>::new();
         for &old in ids {
-            let idx = *old_index
-                .get(&old)
+            let entity = indexed_entity(old, self.entities, old_index)
                 .ok_or_else(|| anyhow!("clone graph missing entity #{old}"))?;
-            let Some(record) = simple_record(&self.entities[idx]) else {
+            let Some(record) = simple_record(entity) else {
                 continue;
             };
             if !matches!(record.name.as_str(), "CURVE_REPLICA" | "SURFACE_REPLICA") {
@@ -297,10 +293,9 @@ impl<'a> GraphEditor<'a> {
                     record.name
                 );
             }
-            let transform_index = *old_index
-                .get(&transform)
+            let transform_entity = indexed_entity(transform, self.entities, old_index)
                 .ok_or_else(|| anyhow!("missing replica transformation #{transform}"))?;
-            let transform_record = simple_record(&self.entities[transform_index])
+            let transform_record = simple_record(transform_entity)
                 .ok_or_else(|| anyhow!("replica transformation #{transform} is complex"))?;
             if transform_record.name != "CARTESIAN_TRANSFORMATION_OPERATOR_3D" {
                 bail!(
@@ -340,11 +335,10 @@ impl<'a> GraphEditor<'a> {
         // section here, even though it immediately discarded every parent
         // outside `cloned_ids`.  Stay inside the closure we are about to clone.
         for &parent in cloned_ids {
-            let parent_index = *old_index
-                .get(&parent)
+            let parent_entity = indexed_entity(parent, self.entities, old_index)
                 .ok_or_else(|| anyhow!("missing cloned parent #{parent}"))?;
             let mut referenced_origin = None;
-            visit_entity_refs(&self.entities[parent_index], &mut |child| {
+            visit_entity_refs(parent_entity, &mut |child| {
                 if referenced_origin.is_none() && origins.contains(&child) {
                     referenced_origin = Some(child);
                 }
@@ -352,7 +346,7 @@ impl<'a> GraphEditor<'a> {
             let Some(origin) = referenced_origin else {
                 continue;
             };
-            let Some(parent_record) = simple_record(&self.entities[parent_index]) else {
+            let Some(parent_record) = simple_record(parent_entity) else {
                 bail!(
                     "replica transform origin #{origin} is shared with complex cloned parent #{parent}"
                 );
@@ -400,13 +394,11 @@ impl<'a> GraphEditor<'a> {
 
         let mut clones = Vec::with_capacity(ids.len());
         for &old in &ids {
-            let idx = *self
-                .index
-                .get(&old)
-                .ok_or_else(|| anyhow!("clone graph missing entity #{old}"))?;
-            let mut entity = self.entities[idx].clone();
+            let mut entity = indexed_entity(old, self.entities, &self.index)
+                .ok_or_else(|| anyhow!("clone graph missing entity #{old}"))?
+                .clone();
             set_entity_id(&mut entity, mapping[&old]);
-            remap_entity_refs(&mut entity, &mapping);
+            rewrite_entity_refs(&mut entity, &mapping);
             if !relative_transform_origins.contains(&old) {
                 translate_cartesian_point(&mut entity, delta)?;
             }
@@ -963,39 +955,4 @@ fn translate_cartesian_point(entity: &mut EntityInstance, delta: [f64; 3]) -> Re
         *coord = Parameter::Real(translated);
     }
     Ok(())
-}
-
-fn remap_entity_refs(entity: &mut EntityInstance, mapping: &HashMap<u64, u64>) {
-    match entity {
-        EntityInstance::Simple { record, .. } => remap_param_refs(&mut record.parameter, mapping),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &mut subsuper.0 {
-                remap_param_refs(&mut record.parameter, mapping);
-            }
-        }
-    }
-}
-
-fn remap_param_refs(param: &mut Parameter, mapping: &HashMap<u64, u64>) {
-    match param {
-        Parameter::Ref(Name::Entity(id)) => {
-            if let Some(new) = mapping.get(id) {
-                *id = *new;
-            }
-        }
-        Parameter::List(items) => {
-            for item in items {
-                remap_param_refs(item, mapping);
-            }
-        }
-        Parameter::Typed { parameter, .. } => remap_param_refs(parameter, mapping),
-        _ => {}
-    }
-}
-
-const fn set_entity_id(entity: &mut EntityInstance, id: u64) {
-    match entity {
-        EntityInstance::Simple { id: current, .. }
-        | EntityInstance::Complex { id: current, .. } => *current = id,
-    }
 }

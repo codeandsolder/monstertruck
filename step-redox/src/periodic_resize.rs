@@ -1,7 +1,9 @@
 use crate::math3::normalize as normalize3;
 use crate::numeric::exact_usize_to_f64;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
-use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
+use crate::step_graph::{
+    ReferenceGraph, build_index, entity_id, indexed_entity, simple_record, visit_entity_refs,
+};
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
@@ -86,13 +88,13 @@ fn collect_style_container_parents(
             bail!("STYLED_ITEM #{} has no presentation container", style.id);
         }
         for &parent in &parents {
-            let Some(&idx) = index.get(&parent) else {
+            let Some(entity) = indexed_entity(parent, entities, index) else {
                 bail!(
                     "STYLED_ITEM #{} references missing parent #{parent}",
                     style.id
                 );
             };
-            let Some(record) = simple_record(&entities[idx]) else {
+            let Some(record) = simple_record(entity) else {
                 bail!(
                     "STYLED_ITEM #{} has complex presentation parent #{parent}",
                     style.id
@@ -125,10 +127,10 @@ fn require_face_only_direct_styles(
         if !styles_by_target.contains_key(&target) {
             continue;
         }
-        let Some(&idx) = index.get(&target) else {
+        let Some(entity) = indexed_entity(target, entities, index) else {
             bail!("styled target #{target} is missing");
         };
-        let Some(record) = simple_record(&entities[idx]) else {
+        let Some(record) = simple_record(entity) else {
             bail!("styled moved target #{target} is complex");
         };
         if record.name != "ADVANCED_FACE" {

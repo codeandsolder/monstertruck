@@ -87,7 +87,7 @@ proptest! {
         let p0 = Point3::from(p0);
         let p1 = Point3::from(p1);
         let p2 = Point3::from(p2);
-        let c = circum_center(p0, p1, p2);
+        let c = arc_through_three_points(p0, p1, p2).expect("nondegenerate circle").center;
 
         // The point `c` exists at the same distance from the three points.
         let d0 = c.distance2(p0);
@@ -158,13 +158,13 @@ proptest! {
 
         // Any sample is co-circular with the endpoints. Reconstruct the
         // reference circle from a *well-separated* triple -- the two
-        // endpoints and the arc midpoint -- because `circum_center` is
+        // endpoints and the arc midpoint -- because three-point circle reconstruction is
         // catastrophically ill-conditioned once its three inputs are nearly
         // coincident. Sampling the arc at a `t` arbitrarily close to 0 or 1
         // lands the sample right on top of an endpoint, so `t` must never
         // feed the reconstruction basis; it only picks the point under test.
         let mid = curve.evaluate(f64::midpoint(t0, t1));
-        let origin = circum_center(p0, p1, mid);
+        let origin = arc_through_three_points(p0, p1, mid).expect("nondegenerate circle").center;
         let radius = origin.distance(p0);
         let p2 = curve.evaluate(f64::mul_add(t, t1, (1.0 - t) * t0));
         // `p2` lies on that circle to within a radius-relative tolerance:

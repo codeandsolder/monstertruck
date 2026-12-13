@@ -12,7 +12,7 @@ use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_bspline_curve_on_support,
     analytic_radial_deviation::bound_nurbs_radial_deviation,
 };
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Copy, Debug)]
 struct Linear {
@@ -381,7 +381,11 @@ pub struct ContactLinearSectionEvidence {
 
 impl ContactLinearSectionEvidence {
     pub(super) fn angular_step(self, a: Point3, b: Point3) -> Option<f64> {
-        Some((self.frame.angle(b)? - self.frame.angle(a)? + PI).rem_euclid(TAU) - PI)
+        Some(monstertruck_core::scalar::signed_periodic_delta(
+            self.frame.angle(a)?,
+            self.frame.angle(b)?,
+            TAU,
+        ))
     }
     pub(super) fn projected(self, point: Point3) -> Option<Point3> {
         self.frame

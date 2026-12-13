@@ -7,9 +7,10 @@ use crate::step_entities::{
     styled_items_by_target as styles_by_target, vertex_point,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    undirected_components, visit_entity_refs,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    simple_record, simple_record_mut, undirected_components, visit_entity_refs,
 };
+use monstertruck_core::disjoint_set::SparseDisjointSet;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -76,51 +77,6 @@ struct ComponentPlan {
     rep: u64,
     style_assignment: Vec<u64>,
     old_styles: Vec<u64>,
-}
-
-#[derive(Debug, Default)]
-struct UnionFind {
-    parent: HashMap<u64, u64>,
-}
-
-impl UnionFind {
-    fn find(&mut self, id: u64) -> u64 {
-        // Follow parents iteratively: descending union order can produce a
-        // long chain before its first lookup. Compress that chain in place.
-        let mut root = id;
-        while let Some(&parent) = self.parent.get(&root) {
-            if parent == root {
-                break;
-            }
-            root = parent;
-        }
-        let mut current = id;
-        while current != root {
-            let parent = self.parent.insert(current, root).unwrap_or(root);
-            current = parent;
-        }
-        root
-    }
-
-    fn union(&mut self, a: u64, b: u64) {
-        let mut a = self.find(a);
-        let mut b = self.find(b);
-        if a == b {
-            return;
-        }
-        if b < a {
-            std::mem::swap(&mut a, &mut b);
-        }
-        self.parent.insert(b, a);
-    }
-
-    fn mapped(&mut self, id: u64) -> u64 {
-        if self.parent.contains_key(&id) {
-            self.find(id)
-        } else {
-            id
-        }
-    }
 }
 
 /// Construct a transaction only when unambiguous, presentation-neutral
@@ -199,8 +155,8 @@ fn find_partition_interfaces(
     // face style is evidence that the face may be authored/visible semantics.
     let mut buckets: BTreeMap<FaceKey, Vec<FaceCandidate>> = BTreeMap::new();
     for (&solid, &shell) in solid_shell {
-        let &shell_idx = index.get(&shell)?;
-        for face in direct_refs_of_type(&entities[shell_idx], entities, index, "ADVANCED_FACE") {
+        let shell_entity = indexed_entity(shell, entities, index)?;
+        for face in direct_refs_of_type(shell_entity, entities, index, "ADVANCED_FACE") {
             if styles_by_target.contains_key(&face) {
                 continue;
             }
@@ -328,11 +284,11 @@ fn build_component_plan(
             topology_ok = false;
             break;
         };
-        let Some(&sh_idx) = index.get(&shell) else {
+        let Some(shell_entity) = indexed_entity(shell, entities, index) else {
             topology_ok = false;
             break;
         };
-        for face in direct_refs_of_type(&entities[sh_idx], entities, index, "ADVANCED_FACE") {
+        for face in direct_refs_of_type(shell_entity, entities, index, "ADVANCED_FACE") {
             if !drop_faces.contains(&face) && retained_seen.insert(face) {
                 retained_faces.push(face);
             }
@@ -357,10 +313,10 @@ fn interface_unions(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     plans: &[ComponentPlan],
-) -> Option<(UnionFind, UnionFind)> {
+) -> Option<(SparseDisjointSet<u64>, SparseDisjointSet<u64>)> {
     // Union only topology proven equivalent by matched interface faces.
-    let mut vertex_uf = UnionFind::default();
-    let mut edge_uf = UnionFind::default();
+    let mut vertex_uf = SparseDisjointSet::default();
+    let mut edge_uf = SparseDisjointSet::default();
     for plan in plans {
         for interface in &plan.interfaces {
             let a_edges = keyed_face_edges(interface.a_face, entities, index)?;
@@ -496,8 +452,8 @@ fn oriented_edge_updates(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     plans: &[ComponentPlan],
-    vertex_uf: &mut UnionFind,
-    edge_uf: &mut UnionFind,
+    vertex_uf: &mut SparseDisjointSet<u64>,
+    edge_uf: &mut SparseDisjointSet<u64>,
 ) -> Option<HashMap<u64, (u64, bool)>> {
     // Only live exterior loops need seam edge substitution. Rewriting the
     // soon-to-be-deleted interface loops would orphan their duplicate edges
@@ -523,7 +479,7 @@ fn oriented_edge_updates(
             continue;
         }
         let edge = oriented_edge_element(record)?;
-        let canonical = edge_uf.mapped(edge);
+        let canonical = edge_uf.find(edge);
         if canonical == edge {
             continue;
         }
@@ -531,10 +487,10 @@ fn oriented_edge_updates(
         let [v0, v1] = edge_vertices(edge, entities, index)?;
         let forward = oriented_edge_orientation(record)?;
         let (start, end) = if forward { (v0, v1) } else { (v1, v0) };
-        let want = (vertex_uf.mapped(start), vertex_uf.mapped(end));
+        let want = (vertex_uf.find(start), vertex_uf.find(end));
 
         let [c0, c1] = edge_vertices(canonical, entities, index)?;
-        let got = (vertex_uf.mapped(c0), vertex_uf.mapped(c1));
+        let got = (vertex_uf.find(c0), vertex_uf.find(c1));
         let orientation = if want == got && want.0 == want.1 {
             // Endpoints cannot distinguish the two traversal directions on a
             // closed edge. A transitive union must not turn an open edge
@@ -558,7 +514,7 @@ fn oriented_edge_updates(
 
 fn rewrite_partition_edges(
     entities: &mut [EntityInstance],
-    vertex_uf: &mut UnionFind,
+    vertex_uf: &mut SparseDisjointSet<u64>,
     oe_updates: &HashMap<u64, (u64, bool)>,
 ) -> Option<()> {
     for entity in entities.iter_mut() {
@@ -659,8 +615,10 @@ impl PartitionEmission {
     fn retarget(&self, entities: &mut [EntityInstance]) -> Option<()> {
         let current_index = build_index(entities);
         for (rep, mapping) in &self.rep_replacements {
-            let &idx = current_index.get(rep)?;
-            replace_representation_items(&mut entities[idx], mapping)?;
+            replace_representation_items(
+                indexed_entity_mut(*rep, entities, &current_index)?,
+                mapping,
+            )?;
         }
 
         for entity in entities.iter_mut() {
@@ -726,7 +684,7 @@ fn face_signature(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<(FaceKey, [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let record = simple_record(indexed_entity(face, entities, index)?)?;
     if record.name != "ADVANCED_FACE" {
         return None;
     }
@@ -768,7 +726,7 @@ fn bound_key(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<BoundKey> {
-    let entity = entities.get(*index.get(&bound)?)?;
+    let entity = indexed_entity(bound, entities, index)?;
     let record = simple_record(entity)?;
     let kind = match record.name.as_str() {
         "FACE_OUTER_BOUND" => 0,
@@ -779,7 +737,7 @@ fn bound_key(
     if loops.len() != 1 {
         return None;
     }
-    let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+    let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
     let Parameter::List(params) = &loop_record.parameter else {
         return None;
     };
@@ -787,7 +745,7 @@ fn bound_key(
 
     let mut edges = Vec::new();
     for oe in oes {
-        let oe_record = simple_record(entities.get(*index.get(&oe)?)?)?;
+        let oe_record = simple_record(indexed_entity(oe, entities, index)?)?;
         let edge = oriented_edge_element(oe_record)?;
         edges.push(edge_key(edge, entities, index)?);
     }
@@ -800,19 +758,19 @@ fn face_oriented_edges(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
-    let face_record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let face_record = simple_record(indexed_entity(face, entities, index)?)?;
     let Parameter::List(params) = &face_record.parameter else {
         return None;
     };
     let bounds = entity_ref_list(params.get(1)?)?;
     let mut out = Vec::new();
     for bound in bounds {
-        let bound_entity = entities.get(*index.get(&bound)?)?;
+        let bound_entity = indexed_entity(bound, entities, index)?;
         let loops = direct_refs_of_type(bound_entity, entities, index, "EDGE_LOOP");
         if loops.len() != 1 {
             return None;
         }
-        let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+        let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
         let Parameter::List(loop_params) = &loop_record.parameter else {
             return None;
         };
@@ -826,7 +784,7 @@ fn keyed_face_edges(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<BTreeMap<EdgeKey, (u64, u64)>> {
-    let face_record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let face_record = simple_record(indexed_entity(face, entities, index)?)?;
     let Parameter::List(params) = &face_record.parameter else {
         return None;
     };
@@ -834,18 +792,18 @@ fn keyed_face_edges(
     let mut out = BTreeMap::new();
 
     for bound in bounds {
-        let bound_entity = entities.get(*index.get(&bound)?)?;
+        let bound_entity = indexed_entity(bound, entities, index)?;
         let loops = direct_refs_of_type(bound_entity, entities, index, "EDGE_LOOP");
         if loops.len() != 1 {
             return None;
         }
-        let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+        let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
         let Parameter::List(loop_params) = &loop_record.parameter else {
             return None;
         };
         let oes = entity_ref_list(loop_params.get(1)?)?;
         for oe in oes {
-            let oe_record = simple_record(entities.get(*index.get(&oe)?)?)?;
+            let oe_record = simple_record(indexed_entity(oe, entities, index)?)?;
             let edge = oriented_edge_element(oe_record)?;
             let key = edge_key(edge, entities, index)?;
             // Repeated identical edge geometry inside one face would make the
@@ -872,12 +830,12 @@ fn edge_key(
         ends.swap(0, 1);
     }
 
-    let edge_record = simple_record(entities.get(*index.get(&edge)?)?)?;
+    let edge_record = simple_record(indexed_entity(edge, entities, index)?)?;
     let Parameter::List(params) = &edge_record.parameter else {
         return None;
     };
     let geom = entity_ref_value(params.get(3)?)?;
-    let geom_record = simple_record(entities.get(*index.get(&geom)?)?)?;
+    let geom_record = simple_record(indexed_entity(geom, entities, index)?)?;
 
     match geom_record.name.as_str() {
         "LINE" if v0 != v1 => Some(EdgeKey::Line { ends }),
@@ -910,7 +868,7 @@ fn plane_key(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([i64; 3], i64, [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&plane)?)?)?;
+    let record = simple_record(indexed_entity(plane, entities, index)?)?;
     if record.name != "PLANE" {
         return None;
     }
@@ -933,7 +891,7 @@ fn axis_location_and_axis(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&placement)?)?)?;
+    let record = simple_record(indexed_entity(placement, entities, index)?)?;
     if record.name != "AXIS2_PLACEMENT_3D" {
         return None;
     }
@@ -945,7 +903,7 @@ fn axis_location_and_axis(
     Some((point, axis))
 }
 
-fn rewrite_edge_vertices(record: &mut Record, uf: &mut UnionFind) -> Option<()> {
+fn rewrite_edge_vertices(record: &mut Record, uf: &mut SparseDisjointSet<u64>) -> Option<()> {
     let Parameter::List(params) = &mut record.parameter else {
         return None;
     };
@@ -954,8 +912,8 @@ fn rewrite_edge_vertices(record: &mut Record, uf: &mut UnionFind) -> Option<()> 
     }
     let v0 = entity_ref_value(&params[1])?;
     let v1 = entity_ref_value(&params[2])?;
-    params[1] = entity_ref(uf.mapped(v0));
-    params[2] = entity_ref(uf.mapped(v1));
+    params[1] = entity_ref(uf.find(v0));
+    params[2] = entity_ref(uf.find(v1));
     Some(())
 }
 
@@ -1054,9 +1012,8 @@ fn direct_refs_of_type(
 ) -> Vec<u64> {
     let mut refs = Vec::new();
     visit_entity_refs(entity, &mut |id| {
-        if index
-            .get(&id)
-            .and_then(|idx| simple_record(&entities[*idx]))
+        if indexed_entity(id, entities, index)
+            .and_then(simple_record)
             .is_some_and(|record| record.name == wanted)
         {
             refs.push(id);
@@ -1481,24 +1438,5 @@ mod tests {
             }
         }
         Ok(())
-    }
-
-    #[test]
-    fn union_find_handles_deep_descending_unions_iteratively() {
-        let mut uf = UnionFind::default();
-        for id in (1..=100_000).rev() {
-            uf.union(id, id - 1);
-        }
-        assert_eq!(uf.find(100_000), 0);
-        assert_eq!(uf.mapped(50_000), 0);
-    }
-
-    #[test]
-    fn union_find_uses_stable_smallest_root() {
-        let mut uf = UnionFind::default();
-        uf.union(20, 10);
-        uf.union(30, 20);
-        assert_eq!(uf.find(30), 10);
-        assert_eq!(uf.find(20), 10);
     }
 }

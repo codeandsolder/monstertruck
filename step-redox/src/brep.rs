@@ -5,12 +5,13 @@ use crate::step_entities::{
     enumeration_bool as parse_enumeration_bool, finite_numeric_list, named_entity_parameters,
     normalized_expanded_knots, number, positive_integer_list, vertex_point as parse_vertex_point,
 };
-use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut};
+use crate::step_graph::{entity_ref_value, indexed_entity, simple_record, simple_record_mut};
 use crate::surface_recovery;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
@@ -475,7 +476,7 @@ pub fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop
 }
 
 /// Enumerate eligible manifold bodies once in source entity order.
-pub fn manifold_solid_ids(entities: &[EntityInstance]) -> Vec<u64> {
+pub fn manifold_solid_ids(entities: &(impl EntityRecords + ?Sized)) -> Vec<u64> {
     entities
         .iter()
         .filter_map(|entity| {
@@ -487,7 +488,7 @@ pub fn manifold_solid_ids(entities: &[EntityInstance]) -> Vec<u64> {
 
 pub fn solid_face_ids(
     solid_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
     manifold_solid_face_ids(solid_id, entities, index)
@@ -499,12 +500,11 @@ pub fn solid_face_ids(
 /// by silently ignoring foreign references or duplicate face instances.
 pub fn strict_closed_shell_faces(
     solid_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<u64>, String> {
-    let record = index
-        .get(&solid_id)
-        .and_then(|&position| simple_record(&entities[position]))
+    let record = indexed_entity(solid_id, entities, index)
+        .and_then(simple_record)
         .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
     if record.name != "MANIFOLD_SOLID_BREP" {
         return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
@@ -516,9 +516,8 @@ pub fn strict_closed_shell_faces(
         .get(1)
         .and_then(entity_ref_value)
         .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
-    let shell = index
-        .get(&shell_id)
-        .and_then(|&position| simple_record(&entities[position]))
+    let shell = indexed_entity(shell_id, entities, index)
+        .and_then(simple_record)
         .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
     if shell.name != "CLOSED_SHELL" {
         return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
@@ -537,9 +536,8 @@ pub fn strict_closed_shell_faces(
     for member in members {
         let face_id = entity_ref_value(member)
             .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
-        let face = index
-            .get(&face_id)
-            .and_then(|&position| simple_record(&entities[position]))
+        let face = indexed_entity(face_id, entities, index)
+            .and_then(simple_record)
             .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
         if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
             return Err(format!(
@@ -556,11 +554,11 @@ pub fn strict_closed_shell_faces(
 
 pub fn face_loops(
     face_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<Vec<FaceLoop>> {
-    let record = simple_record(&entities[*index.get(&face_id)?])?;
+    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
     if record.name != "ADVANCED_FACE" && record.name != "FACE_SURFACE" {
         return None;
     }
@@ -578,11 +576,11 @@ pub fn face_loops(
 
 pub fn ordered_bound_loop(
     bound_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<FaceLoop> {
-    let record = simple_record(&entities[*index.get(&bound_id)?])?;
+    let record = simple_record(indexed_entity(bound_id, entities, index)?)?;
     let outer = match record.name.as_str() {
         "FACE_OUTER_BOUND" => true,
         "FACE_BOUND" => false,
@@ -594,7 +592,7 @@ pub fn ordered_bound_loop(
     let loop_id = entity_ref_value(params.get(1)?)?;
     let orientation = enumeration_bool(params.get(2)?)?;
 
-    let loop_record = simple_record(&entities[*index.get(&loop_id)?])?;
+    let loop_record = simple_record(indexed_entity(loop_id, entities, index)?)?;
     if loop_record.name != "EDGE_LOOP" {
         return None;
     }
@@ -621,7 +619,7 @@ pub fn ordered_bound_loop(
 
 pub fn oriented_edge_use(
     oriented_edge_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<OrientedEdgeUse> {
@@ -665,14 +663,12 @@ pub fn oriented_edge_use(
 )]
 pub fn surface_support(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
     space: StepModelSpace,
 ) -> SurfaceSupport {
-    if let Some(record) = index
-        .get(&surface_id)
-        .and_then(|&idx| simple_record(&entities[idx]))
+    if let Some(record) = indexed_entity(surface_id, entities, index).and_then(simple_record)
         && let Parameter::List(params) = &record.parameter
     {
         match record.name.as_str() {
@@ -888,7 +884,7 @@ pub fn surface_support(
 
 pub fn curve_support(
     curve_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> CurveSupport {
@@ -900,7 +896,7 @@ pub fn curve_support(
 /// ordinary feature recognizers must still use `curve_support`.
 pub fn curve_geometry_for_incidence_proof(
     curve_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> CurveSupport {
@@ -909,7 +905,7 @@ pub fn curve_geometry_for_incidence_proof(
 
 fn curve_support_inner(
     curve_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     wrapper_depth: usize,
     require_simple: bool,
@@ -920,12 +916,11 @@ fn curve_support_inner(
             entity_id: curve_id,
         };
     }
-    let Some(&entity_index) = index.get(&curve_id) else {
+    let Some(entity) = indexed_entity(curve_id, entities, index) else {
         return CurveSupport::Other {
             entity_id: curve_id,
         };
     };
-    let entity = &entities[entity_index];
 
     if let Some(record) = simple_record(entity)
         && matches!(
@@ -955,7 +950,7 @@ fn curve_support_inner(
                     let origin_mm =
                         cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
                     let vector_id = entity_ref_value(params.get(2)?)?;
-                    let vector = simple_record(&entities[*index.get(&vector_id)?])?;
+                    let vector = simple_record(indexed_entity(vector_id, entities, index)?)?;
                     if vector.name != "VECTOR" {
                         return None;
                     }
@@ -1018,7 +1013,7 @@ fn curve_support_inner(
 
 fn parse_simple_bspline(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     require_simple: bool,
     space: StepModelSpace,
@@ -1081,7 +1076,7 @@ fn parse_simple_bspline(
 
 fn parse_complex_rational_bspline(
     subsuper: &SubSuperRecord,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     require_simple: bool,
     space: StepModelSpace,
@@ -1177,7 +1172,7 @@ fn valid_spline_flag(parameter: &Parameter, require_simple: bool) -> bool {
 
 fn control_points_3d(
     parameter: &Parameter,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<Vec<[f64; 3]>> {
@@ -1213,28 +1208,14 @@ fn normalize_weights(weights: Vec<f64>) -> Option<Vec<f64>> {
 
 pub fn axis2_placement_3d(
     placement_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let placement = simple_record(&entities[*index.get(&placement_id)?])?;
-    if placement.name != "AXIS2_PLACEMENT_3D" {
-        return None;
-    }
-    let Parameter::List(params) = &placement.parameter else {
-        return None;
-    };
-    let origin_mm = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
-    let axis = match params.get(2)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(2)?)?, entities, index)?
-        }
-        Parameter::Omitted | Parameter::NotProvided => [0.0, 0.0, 1.0],
-        _ => return None,
-    };
-    let axis = normalize(axis)?;
+    let params = named_entity_parameters(placement_id, "AXIS2_PLACEMENT_3D", entities, index)?;
+    let (origin_mm, axis) = placement_origin_axis(params, entities, index)?;
     let raw_x = match params.get(3)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(3)?)?, entities, index)?
+        reference @ Parameter::Ref(_) => {
+            direction_components(entity_ref_value(reference)?, entities, index)?
         }
         Parameter::Omitted | Parameter::NotProvided => default_ref_direction(axis),
         _ => return None,
@@ -1245,30 +1226,32 @@ pub fn axis2_placement_3d(
 
 pub fn axis1_placement(
     placement_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let placement = simple_record(&entities[*index.get(&placement_id)?])?;
-    if placement.name != "AXIS1_PLACEMENT" {
-        return None;
-    }
-    let Parameter::List(params) = &placement.parameter else {
-        return None;
-    };
-    let origin_mm = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
+    let params = named_entity_parameters(placement_id, "AXIS1_PLACEMENT", entities, index)?;
+    placement_origin_axis(params, entities, index)
+}
+
+fn placement_origin_axis(
+    params: &[Parameter],
+    entities: &(impl EntityRecords + ?Sized),
+    index: &HashMap<u64, usize>,
+) -> Option<([f64; 3], [f64; 3])> {
+    let origin = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
     let axis = match params.get(2)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(2)?)?, entities, index)?
+        reference @ Parameter::Ref(_) => {
+            direction_components(entity_ref_value(reference)?, entities, index)?
         }
         Parameter::Omitted | Parameter::NotProvided => [0.0, 0.0, 1.0],
         _ => return None,
     };
-    Some((origin_mm, normalize(axis)?))
+    Some((origin, axis))
 }
 
 pub fn direction_components(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     normalize(raw_direction_components(id, entities, index)?)
@@ -1276,7 +1259,7 @@ pub fn direction_components(
 
 pub fn vertex_point(
     vertex_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     parse_vertex_point(vertex_id, entities, index)
@@ -1298,10 +1281,10 @@ fn normalize(vector: [f64; 3]) -> Option<[f64; 3]> { normalize3(vector, DIRECTIO
 
 pub fn manifold_shell(
     solid_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<u64> {
-    let record = simple_record(&entities[*index.get(&solid_id)?])?;
+    let record = simple_record(indexed_entity(solid_id, entities, index)?)?;
     if record.name != "MANIFOLD_SOLID_BREP" {
         return None;
     }
@@ -1313,10 +1296,10 @@ pub fn manifold_shell(
 
 pub fn face_surface(
     face_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<u64> {
-    let record = simple_record(&entities[*index.get(&face_id)?])?;
+    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
     if record.name != "ADVANCED_FACE" && record.name != "FACE_SURFACE" {
         return None;
     }
@@ -1328,10 +1311,10 @@ pub fn face_surface(
 
 pub fn face_sense(
     face_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<String> {
-    let record = simple_record(&entities[*index.get(&face_id)?])?;
+    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
     let Parameter::List(params) = &record.parameter else {
         return None;
     };
@@ -1340,10 +1323,10 @@ pub fn face_sense(
 
 pub fn face_edge_curves(
     face_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<HashSet<u64>> {
-    let record = simple_record(&entities[*index.get(&face_id)?])?;
+    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
     let Parameter::List(params) = &record.parameter else {
         return None;
     };
@@ -1362,7 +1345,7 @@ pub fn face_edge_curves(
 
 pub fn bound_loop_edges(
     bound_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<(u64, HashSet<u64>, String)> {
     let loop_ = ordered_bound_loop(bound_id, entities, index, StepModelSpace::AUTHORED)?;
@@ -1376,13 +1359,13 @@ pub fn bound_loop_edges(
 pub fn matching_plane_bound(
     plane_face: u64,
     interface_edges: &HashSet<u64>,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<(u64, u64, String)> {
     let bounds = ref_list_param(plane_face, 1, entities, index)?;
     let mut matched = None;
     for bound in bounds {
-        let record = simple_record(&entities[*index.get(&bound)?])?;
+        let record = simple_record(indexed_entity(bound, entities, index)?)?;
         if record.name != "FACE_BOUND" {
             continue;
         }
@@ -1402,10 +1385,10 @@ pub fn matching_plane_bound(
 pub fn ref_list_param(
     id: u64,
     param_index: usize,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     let Parameter::List(params) = &record.parameter else {
         return None;
     };
@@ -1471,6 +1454,33 @@ pub fn toggle_tf(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::step_graph::entity_id;
+
+    #[test]
+    fn source_face_and_shell_reads_reject_stale_indices() -> anyhow::Result<()> {
+        let entities = [
+            "#1=MANIFOLD_SOLID_BREP('',#2);".parse::<EntityInstance>()?,
+            "#2=CLOSED_SHELL('',(#3));".parse()?,
+            "#3=ADVANCED_FACE('',(),#5,.T.);".parse()?,
+            "#4=ADVANCED_FACE('',(),#6,.T.);".parse()?,
+        ];
+        let mut index = crate::step_graph::build_index(&entities);
+        assert_eq!(face_surface(3, &entities, &index), Some(5));
+        assert_eq!(
+            strict_closed_shell_faces(1, &entities, &index).ok(),
+            Some(vec![3])
+        );
+        index.insert(3, 3);
+        assert!(face_surface(3, &entities, &index).is_none());
+        assert!(strict_closed_shell_faces(1, &entities, &index).is_err());
+        index.insert(3, usize::MAX);
+        assert!(face_loops(3, &entities, &index, StepModelSpace::AUTHORED).is_none());
+        assert!(strict_closed_shell_faces(1, &entities, &index).is_err());
+        assert!(matches!(
+            curve_support(3, &entities, &index, StepModelSpace::AUTHORED),
+            CurveSupport::Other { entity_id: 3 }
+        ));
+        Ok(())
+    }
 
     #[test]
     fn manufacturer_cones_use_declared_plane_angle_context() -> anyhow::Result<()> {
