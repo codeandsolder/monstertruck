@@ -608,14 +608,14 @@ mod tests {
     }
 
     #[test]
-    fn real_terminal_sectors_preserve_adjacent_planar_material() -> Result<()> {
-        // Extracted from corpus 0101b0aa92694b96a10579aa783a53aa,
-        // solid #29507 (canonical fingerprint cada31717e7308ef753ffd1c406a7580).
-        // The two acute slot rounds end at planar faces with opposite-
-        // orientation coplanar neighbors. Simple endpoint rewrites open
-        // both neighbors; their original bounded rectangles must survive.
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
+    fn authored_terminal_sectors_preserve_adjacent_planar_material() -> Result<()> {
+        // A finite plate with a lanced tab attached at one end of a
+        // rectangular slot. The two concentric bends meet planar slot
+        // walls that oppose their coplanar terminal caps. Removing either
+        // round must preserve both original 4 x 1 mm slot wall domains.
+        // The independently authored 3-4-5 bend has sharp intersections
+        // at x=radius/3 and z=0,2 mm.
+        let bytes = include_bytes!("../../validation/fixtures/synthetic_lanced_tab.step");
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -623,9 +623,31 @@ mod tests {
         let load = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one real slot body");
+            anyhow::bail!("expected one authored lanced tab");
         };
-        for source_round in [232, 661] {
+        let authored_face = |name: &str| -> Result<u64> {
+            use step_p21::ast::Parameter;
+            let ids = document.as_ref().data[loaded.source.data_section]
+                .entities
+                .iter()
+                .filter_map(|entity| {
+                    let record = crate::step_graph::simple_record(entity)?;
+                    let Parameter::List(params) = &record.parameter else {
+                        return None;
+                    };
+                    (record.name == "ADVANCED_FACE"
+                        && matches!(params.first(), Some(Parameter::String(value)) if value == name))
+                    .then(|| crate::step_graph::entity_id(entity))
+                })
+                .collect::<Vec<_>>();
+            let [id] = ids.as_slice() else {
+                anyhow::bail!("missing or ambiguous authored face {name}");
+            };
+            Ok(*id)
+        };
+        let neighbors = [authored_face("slot wall 0")?, authored_face("slot wall 1")?];
+        for (name, radius) in [("bend 0", 2.), ("bend 1", 1.)] {
+            let source_round = authored_face(name)?;
             let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
             kernel.normalize_edited_source(&mut edited)?;
             let before = kernel.inspect_edited_source(&edited)?;
@@ -636,8 +658,22 @@ mod tests {
                 .filter(|item| item.treatment_face_id == target && item.carrier_pair_unique)
                 .collect::<Vec<_>>();
             let [item] = selected.as_slice() else {
-                anyhow::bail!("expected one certified round for #{source_round}: {selected:?}");
+                anyhow::bail!("expected one certified round for {name}: {selected:?}");
             };
+            let crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm } =
+                &item.virtual_edge
+            else {
+                anyhow::bail!("expected a straight virtual bend edge");
+            };
+            for z in [0., 2.] {
+                let expected = [radius / 3., 2. - radius, z];
+                assert!(
+                    [*start_mm, *end_mm]
+                        .into_iter()
+                        .any(|actual| distance(actual, expected) <= GEOM_TOL_MM),
+                    "wrong sharp bend intersection: {item:?}"
+                );
+            }
             let lookup = super::super::NativeTreatmentTopology::new(&reduced);
             let patch = super::super::plan_edge_treatment_patch(
                 &reduced,
@@ -647,16 +683,12 @@ mod tests {
             )?;
             kernel
                 .apply_edited_source_patches(&mut edited, &[patch])
-                .with_context(|| {
-                    format!(
-                        "real slot round #{source_round} did not preserve the closed native shell"
-                    )
-                })?;
+                .with_context(|| format!("{name} did not preserve the closed native shell"))?;
             let after = kernel.inspect_edited_source(&edited)?;
             assert_eq!(after.boundary_shells, 1);
             assert_eq!(after.faces + 1, before.faces);
             let rebuilt = kernel.edited_source_reduced_brep(&edited)?;
-            for neighbor in [262, 1166] {
+            for neighbor in neighbors {
                 let id = source_face(&before, neighbor)?;
                 assert_eq!(source_face(&after, neighbor)?, id);
                 assert_same_line_boundary(face(&reduced, id)?, face(&rebuilt, id)?)?;
