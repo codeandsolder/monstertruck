@@ -6288,6 +6288,48 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn check_edited_round_sweep(
+        input: &[u8],
+        name: &str,
+        kernel: &NoSourceSnapshotKernel,
+    ) -> Result<()> {
+        // The edited-native replay must reconstruct the same complete
+        // swept host without going through a serialized STEP snapshot.
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            bail!("{name}: expected one imported solid");
+        };
+        loaded
+            .topology_provenance
+            .as_ref()
+            .context("round sweep source topology unavailable")?;
+        let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = native_peels::Journal::default()
+            .finish(
+                kernel,
+                &mut edited,
+                &native_peels::ReplayTarget {
+                    source: loaded.source,
+                    proof: None,
+                    mode: ReplayMode::General,
+                },
+                native_peels::NextPeel::Boundary,
+                None,
+            )?
+            .with_context(|| format!("{name}: no native swept host"))?;
+        assert!(matches!(
+            native.source,
+            CadFragmentSource::SolidSweep { closed: false, .. }
+        ));
+        let rebuilt = kernel.evaluate(&native.model, native.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn synthetic_round_sweeps_recover_across_source_chart_partitions() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
@@ -6307,39 +6349,7 @@ END-ISO-10303-21;
                 12,
             ),
         ] {
-            // The edited-native replay must reconstruct the same complete
-            // swept host without going through a serialized STEP snapshot.
-            let document = kernel.resolve_source_exchange(
-                monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
-            )?;
-            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-            let [loaded] = load.solids.as_slice() else {
-                bail!("{name}: expected one imported solid");
-            };
-            loaded
-                .topology_provenance
-                .as_ref()
-                .context("round sweep source topology unavailable")?;
-            let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
-            let native = native_peels::Journal::default()
-                .finish(
-                    &kernel,
-                    &mut edited,
-                    &native_peels::ReplayTarget {
-                        source: loaded.source,
-                        proof: None,
-                        mode: ReplayMode::General,
-                    },
-                    native_peels::NextPeel::Boundary,
-                    None,
-                )?
-                .with_context(|| format!("{name}: no native swept host"))?;
-            assert!(matches!(
-                native.source,
-                CadFragmentSource::SolidSweep { closed: false, .. }
-            ));
-            let rebuilt = kernel.evaluate(&native.model, native.root)?;
-            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
+            check_edited_round_sweep(input, name, &kernel)?;
             let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
             assert_eq!(report.body_count, 1, "{name}");
             assert_eq!(
