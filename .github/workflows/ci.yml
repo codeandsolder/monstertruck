@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   native:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
     with:
       checkout-submodules: "true"
       rustflags: "-D warnings"
@@ -36,7 +36,7 @@ jobs:
       test-suites: |
         [{"name":"cpu","cargo":["--locked","-p","monstertruck-core","-p","monstertruck-traits","-p","monstertruck-geometry","-p","monstertruck-topology","-p","monstertruck-mesh","-p","monstertruck-mesh-lod","-p","monstertruck-planar","-p","monstertruck-meshing","-p","monstertruck-modeling","-p","monstertruck-solid","-p","monstertruck-healing","-p","monstertruck-fillet","-p","monstertruck-io","--features","derive","--features","polynomial","--features","monstertruck-modeling/font","--features","monstertruck-io/iges"],"doctests":["--locked","-p","monstertruck-core","-p","monstertruck-traits","-p","monstertruck-geometry","-p","monstertruck-topology","-p","monstertruck-mesh","-p","monstertruck-mesh-lod","-p","monstertruck-planar","-p","monstertruck-meshing","-p","monstertruck-modeling","-p","monstertruck-solid","-p","monstertruck-healing","-p","monstertruck-fillet","-p","monstertruck-io","--features","derive","--features","polynomial","--features","monstertruck-modeling/font","--features","monstertruck-io/iges"]}]
   wasm:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
     with:
       checkout-submodules: "true"
       rust-targets: wasm32-unknown-unknown
@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         id: compiler
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
@@ -65,11 +65,11 @@ jobs:
         with:
           tool: cargo-rdme@${{ steps.rdme.outputs.version }}
       - run: just readme-check
-      - uses: codeandsolder/ci-workflows/.github/actions/actionlint-policy@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+      - uses: codeandsolder/ci-workflows/.github/actions/actionlint-policy@e0099d643d3bd62901541df037f76f2e9743a33c # main
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
   duplicates:
-    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -99,7 +99,7 @@ jobs:
       - name: Resolve repository compiler
         if: steps.scope.outputs.required == 'true'
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         if: steps.scope.outputs.required == 'true'
         with:
@@ -107,7 +107,7 @@ jobs:
           components: clippy
       - name: Setup mandatory sccache
         if: steps.scope.outputs.required == 'true'
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           repository-path: step-redox/tools/occt-wasm-validator
@@ -140,12 +140,12 @@ jobs:
           if-no-files-found: error
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
   merge-gate:
     name: CI merge gate
     if: ${{ !cancelled() }}
     needs: [native, wasm, readme, source-quality, duplicates, validate]
-    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
+    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
     with:
       needs-json: ${{ toJSON(needs) }}
       expected-results: |
