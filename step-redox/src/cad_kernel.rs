@@ -4634,42 +4634,6 @@ pub mod monstertruck {
             Ok(())
         }
 
-        /// The independent OCC constructive decomposition of a curved lip
-        /// combines two exact circular boundary arcs with planar tapered
-        /// side limits. Native intersection must retain both types of carrier.
-        ///
-        /// The residual treatment is not an opaque B-rep: both rounded
-        /// terminals are executable analytic arc extrusions and intersections.
-        #[test]
-        fn evaluates_source_rounding_caps_as_editable_cad() -> Result<()> {
-            let (model, upper, lower) = crate::cad_recovery::mixed_fixture_models::rounding_caps()?;
-            let kernel = MonstertruckKernel::project_standard();
-            model.validate()?;
-            for (name, root) in [("upper", upper), ("lower", lower)] {
-                let evaluated = kernel.evaluate(&model, root)?;
-                assert!(kernel.summarize(&evaluated).is_single_solid());
-                if let Ok(dir) = std::env::var("MIXED_ROUND_CAP_OUTPUT_DIR") {
-                    std::fs::write(
-                        std::path::Path::new(&dir).join(format!("native-rounding-{name}.step")),
-                        kernel.to_step(&evaluated)?,
-                    )?;
-                }
-            }
-            Ok(())
-        }
-
-        #[test]
-        fn evaluates_curved_lip_intersected_with_tapered_envelope() -> Result<()> {
-            let (model, root) = crate::cad_recovery::mixed_fixture_models::curved_lip()?;
-            let kernel = MonstertruckKernel::project_standard();
-            let evaluated = kernel.evaluate(&model, root)?;
-            assert!(kernel.summarize(&evaluated).is_single_solid());
-            if let Ok(path) = std::env::var("CURVED_LIP_STEP_OUTPUT") {
-                std::fs::write(path, kernel.to_step(&evaluated)?)?;
-            }
-            Ok(())
-        }
-
         #[test]
         fn evaluates_box_without_exposing_monstertruck_topology() -> Result<()> {
             let (model, root) = box_model()?;

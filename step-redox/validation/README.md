@@ -117,7 +117,7 @@ one kernel-backed process:
       --features cad-kernel-monstertruck -- \
       --output /tmp/step-recovery-survey.json \
       step-redox/validation/fixtures/synthetic_beveled_bar.step \
-      step-redox/validation/fixtures/native_mixed_treatment_4a6356.step \
+      step-redox/validation/fixtures/synthetic_rounded_channel.step \
       step-redox/validation/fixtures/production_radial_slot.step
 
 Without `--output`, the command writes JSON to stdout. Each input produces a

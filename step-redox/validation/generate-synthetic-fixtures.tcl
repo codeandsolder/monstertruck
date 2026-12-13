@@ -1540,6 +1540,15 @@ proc cut_rounded_channel {name host} {
     uplevel 1 [list unifysamedom $name $name]
 }
 
+proc terminal_channel_lobe {name} {
+    uplevel 1 [list planar_station_solid $name {
+        {{.8 -3 -5} {5.2 -3 -5} {5.2 -2 -5} {.8 -2 -5}}
+        {{.8 -3 -5.6} {5.2 -3 -5.6} {5.2 -2 -5.6} {.8 -2 -5.6}}
+        {{1.1 -2.94 -6.2} {4.9 -2.94 -6.2} {4.9 -2.06 -6.2} {1.1 -2.06 -6.2}}
+        {{1.7 -2.8 -6.8} {4.3 -2.8 -6.8} {4.3 -2.2 -6.8} {1.7 -2.2 -6.8}}
+    }]
+}
+
 proc mixed_channel_solids {} {
     bent_channel_band base -5 -.2 6
     cut_rounded_channel rounded base
@@ -1548,12 +1557,7 @@ proc mixed_channel_solids {} {
 
     # A multistage terminal loft is independently witnessed by twelve
     # planar walls, rather than a sampled or exporter-dependent lobe.
-    planar_station_solid lobe {
-        {{.8 -3 -5} {5.2 -3 -5} {5.2 -2 -5} {.8 -2 -5}}
-        {{.8 -3 -5.6} {5.2 -3 -5.6} {5.2 -2 -5.6} {.8 -2 -5.6}}
-        {{1.1 -2.94 -6.2} {4.9 -2.94 -6.2} {4.9 -2.06 -6.2} {1.1 -2.06 -6.2}}
-        {{1.7 -2.8 -6.8} {4.3 -2.8 -6.8} {4.3 -2.2 -6.8} {1.7 -2.2 -6.8}}
-    }
+    terminal_channel_lobe lobe
     bfuse body base lobe
     unifysamedom body body
     export_fixture synthetic_four_station_lobe body
@@ -1580,6 +1584,136 @@ proc mixed_channel_solids {} {
     encode_3d_carriers synthetic_coaxial_round_cutter.step
     export_fixture synthetic_planar_round_cutter lower_cutter
     encode_3d_carriers synthetic_planar_round_cutter.step
+}
+
+# Explicitly partition the planar-bounded rounded end into two
+# quarter cylinders. Keep their genuine shared generator, rather
+# than simplifying it away during same-domain normalization.
+proc partitioned_rounded_channel {} {
+    bent_channel_band base -5 -.2 6
+    bent_channel_band void -3 -1.0 1.2
+    ttranslate void 2.4 0 0
+    bcut body base void
+    pcylinder top_round .6 5 180
+    ttranslate top_round 3 -1 0
+    bcut body body top_round
+    unifysamedom body body
+    foreach angle {180 270} {
+        pcylinder quarter .6 1.4 90
+        trotate quarter 0 0 0 0 0 1 $angle
+        trotate quarter 0 0 0 1 0 0 90
+        ttranslate quarter 3 -1.8 -3
+        bcut body body quarter
+    }
+    export_fixture synthetic_partitioned_rounded_channel body
+    encode_3d_carriers synthetic_partitioned_rounded_channel.step
+}
+
+# Encode a finite elliptic arc as its exact rational quadratic, retaining
+# the original STEP vertices and EDGE_CURVE orientation. This is a
+# mathematical reparameterization, not a sampled approximation.
+proc authored_xyz_record {record} {
+    if {![regexp {^(?:CARTESIAN_POINT|DIRECTION)\('',\(([^,]+),([^,]+),([^,]+)\)\)$} $record -> x y z]} {
+        error "expected authored 3-D vector"
+    }
+    return [list $x $y $z]
+}
+
+proc authored_dot {a b} {
+    lassign $a x y z
+    lassign $b u v w
+    return [expr {$x*$u+$y*$v+$z*$w}]
+}
+
+proc authored_unit {v} {
+    set n [expr {sqrt([authored_dot $v $v])}]
+    if {$n==0} {error "zero authored direction"}
+    return [lmap c $v {expr {$c/$n}}]
+}
+
+proc encode_short_elliptic_arcs {path expected_count} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set tau [expr {2*acos(-1)}]
+    set count 0
+    dict for {edge record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),\.([TF])\.\)$} $record -> start end curve sense]} {continue}
+        if {![regexp {^ELLIPSE\('',#([0-9]+),([^,]+),([^,]+)\)$} [dict get $records $curve] -> placement major minor]} {continue}
+        lassign [lmap rec [authored_frame $records $placement] {authored_xyz_record $rec}] center axis u
+        set axis [authored_unit $axis]
+        set u [authored_unit $u]
+        lassign $axis ax ay az
+        lassign $u ux uy uz
+        if {abs([authored_dot $axis $u])>1e-10} {error "nonorthogonal authored ellipse chart"}
+        set v [authored_unit [list [expr {$ay*$uz-$az*$uy}] [expr {$az*$ux-$ax*$uz}] [expr {$ax*$uy-$ay*$ux}]]]
+        set endpoints [list [authored_vertex_xyz $records $start] [authored_vertex_xyz $records $end]]
+        if {$sense eq "F"} {set endpoints [lreverse $endpoints]}
+        set angles {}
+        foreach point $endpoints {
+            set delta [lmap p $point c $center {expr {$p-$c}}]
+            set t [expr {atan2([authored_dot $delta $v]/$minor,[authored_dot $delta $u]/$major)}]
+            foreach p $point c $center x $u y $v {
+                if {abs($p-($c+$major*cos($t)*$x+$minor*sin($t)*$y))>1e-10} {error "ellipse endpoint not on authored carrier"}
+            }
+            lappend angles $t
+        }
+        lassign $angles first last
+        set sweep [expr {fmod($last-$first+$tau,$tau)}]
+        if {$sweep<=0 || $sweep>=$tau/4} {error "expected a short authored ellipse arc"}
+        set weight [expr {cos($sweep/2)}]
+        set mid [expr {$first+$sweep/2}]
+        set control [lmap c $center x $u y $v {expr {$c+($major*cos($mid)*$x+$minor*sin($mid)*$y)/$weight}}]
+        set ids {}
+        foreach point [list [lindex $endpoints 0] $control [lindex $endpoints 1]] {
+            set coords [join [lmap c $point {format %.17E $c}] ,]
+            lappend ids "#[push_authored_record records next "CARTESIAN_POINT('',($coords))"]"
+        }
+        set weight [format %.17E $weight]
+        dict set records $curve "( BOUNDED_CURVE() B_SPLINE_CURVE(2,([join $ids ,]),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,$weight,1.)) REPRESENTATION_ITEM('') )"
+        incr count
+    }
+    if {$count!=$expected_count} {error "unexpected authored elliptic arc count"}
+    write_authored_step $path $text $records
+}
+
+# A tapered continuation of the annular band, with exact tangent
+# transition and independent trapezoidal side planes. Four short
+# ellipse edges are represented as equivalent rational quadratics.
+proc tapered_channel_lip {} {
+    bent_channel_band base -5 -.2 6
+    set angle_pi [expr {acos(-1)}]
+    set points {}
+    foreach radius {2 3} {
+        set angle_end [expr {acos(-.3/$radius)}]
+        circle c_$radius 0 0 0 1 0 0 0 1 0 $radius
+        mkedge lip_arc_$radius c_$radius [expr {$angle_pi/2}] $angle_end
+        polyline lip_flat_$radius 0 0 $radius 0 2.2 $radius
+        lappend points [expr {sqrt($radius*$radius-.3*.3)}]
+    }
+    lassign $points inner_z outer_z
+    polyline lip_back 0 -.3 $inner_z 0 -.3 $outer_z
+    polyline lip_front 0 2.2 2 0 2.2 3
+    wire lip_wire lip_arc_2 lip_flat_2 lip_front lip_flat_3 lip_arc_3 lip_back
+    mkplane lip_face lip_wire
+    prism lip_band lip_face 6 0 0
+    polyline taper_wire 0 -.2 1 6 -.2 1 5.2 2 1 .8 2 1 0 -.2 1
+    mkplane taper_face taper_wire
+    prism taper taper_face 0 0 3
+    bcommon lip lip_band taper
+    bfuse body base lip
+    unifysamedom body body
+    export_fixture synthetic_tapered_lip_host body
+    encode_short_elliptic_arcs synthetic_tapered_lip_host.step 4
+    export_fixture synthetic_tapered_lip lip
+    encode_short_elliptic_arcs synthetic_tapered_lip.step 4
+
+    # Combine the independently modeled terminal loft and the lip.
+    terminal_channel_lobe lobe
+    bfuse body body lobe
+    unifysamedom body body
+    export_fixture synthetic_lobe_lip_host body
+    encode_short_elliptic_arcs synthetic_lobe_lip_host.step 4
 }
 
 if {[catch {
@@ -1622,6 +1756,8 @@ if {[catch {
     drafted_round_reliefs
     annular_channel_end
     mixed_channel_solids
+    partitioned_rounded_channel
+    tapered_channel_lip
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

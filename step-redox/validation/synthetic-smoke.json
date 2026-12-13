@@ -414,6 +414,30 @@
       "local_step": "fixtures/synthetic_planar_round_cutter.step",
       "sha256": "1e80aca0a7137c975532901ee7c8b238ae7e2f16ac2b568b991bd51c794ae4dc",
       "source_note": "Independent OCC half-cylinder clipped by two parallel planes one mm apart."
+    },
+    "partitioned_rounded_channel": {
+      "filename": "synthetic_partitioned_rounded_channel.step",
+      "local_step": "fixtures/synthetic_partitioned_rounded_channel.step",
+      "sha256": "a334f75d3011d82ab261c49bc5791af584408be4ece9e0aac1737d46788a1fe9",
+      "source_note": "Rounded channel with lower semicylinder authored as two separate quarter-cylinder faces sharing a generator. Same finite material and void dimensions as independent unpartitioned channel."
+    },
+    "tapered_lip_host": {
+      "filename": "synthetic_tapered_lip_host.step",
+      "local_step": "fixtures/synthetic_tapered_lip_host.step",
+      "sha256": "aa237884c9def06b4ff0ff39f584231fff90c29bfd5dff53926aa8a7621c0143",
+      "source_note": "Independent bent band extended by a tapered tangent lip. Four exact elliptic edges encoded as rational quadratics."
+    },
+    "tapered_lip": {
+      "filename": "synthetic_tapered_lip.step",
+      "local_step": "fixtures/synthetic_tapered_lip.step",
+      "sha256": "7da58860145d458a2a125f01c14c91da18b054e12248ea426a4ed88605b50808",
+      "source_note": "Independent standalone tangent annular lip clipped by trapezoidal side planes, exact rational ellipse arcs."
+    },
+    "lobe_lip_host": {
+      "filename": "synthetic_lobe_lip_host.step",
+      "local_step": "fixtures/synthetic_lobe_lip_host.step",
+      "sha256": "8f9a76d146ee2bfb4a8eac73ae0e7dc0910e00c2ff879e18cdd1b7fab6bbd85f",
+      "source_note": "Independent bent band with both four-station loft and tapered annular lip."
     }
   },
   "cases": [

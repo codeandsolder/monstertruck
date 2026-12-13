@@ -993,18 +993,19 @@ mod terminal_extension_tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn source_4a6356_exposes_exact_multistage_terminal_loft() -> anyhow::Result<()> {
+    fn authored_multistage_terminal_loft_has_twelve_planar_walls() -> anyhow::Result<()> {
         use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
-        let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
+        let bytes = crate::test_fixtures::FOUR_STATION_LOBE;
+        let (solid_id, _) = crate::test_fixtures::authored_lobe_host_caps()?;
         let exchange = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &exchange.data[0].entities;
         let solid = ReducedSolid::from_step(
-            171,
+            solid_id,
             entities,
             &build_index(entities),
             StepModelSpace::AUTHORED,
             crate::source_accuracy::source_recovery_tolerance_mm(
-                171,
+                solid_id,
                 entities,
                 &build_index(entities),
             ),
@@ -1028,9 +1029,6 @@ mod terminal_extension_tests {
         let kernel = MonstertruckKernel::project_standard();
         let result = kernel.evaluate(&end.fragment.model, end.fragment.root)?;
         assert!(kernel.summarize(&result).is_single_solid());
-        if let Ok(output) = std::env::var("STEP_PARTIAL_LOFT_OUTPUT") {
-            std::fs::write(output, kernel.to_step(&result)?)?;
-        }
         Ok(())
     }
 

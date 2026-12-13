@@ -187,6 +187,28 @@ pub fn contradictory_strip_senses(
     Ok((source, strips))
 }
 
+fn authored_spline_edge_curves(
+    entities: &[step_p21::ast::EntityInstance],
+    index: &std::collections::HashMap<u64, usize>,
+) -> Vec<(u64, u64)> {
+    use crate::step_graph::{entity_id, entity_ref_value, simple_record};
+    entities
+        .iter()
+        .filter_map(|entity| {
+            let edge = simple_record(entity)?;
+            if edge.name != "EDGE_CURVE" {
+                return None;
+            }
+            let Parameter::List(params) = &edge.parameter else {
+                return None;
+            };
+            let curve = entity_ref_value(params.get(3)?)?;
+            let geometry = simple_record(&entities[*index.get(&curve)?])?;
+            (geometry.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some((entity_id(entity), curve))
+        })
+        .collect()
+}
+
 /// Deliberately inconsistent authored cap loci: only a private interior
 /// control point of each selected cap curve changes. The strip carriers,
 /// endpoints, source topology and all other coordinates stay exact.
@@ -201,9 +223,7 @@ pub struct AuthoredCapDisagreement {
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub fn authored_cap_disagreement(precision_mm: f64) -> Result<AuthoredCapDisagreement> {
     use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
-    use crate::step_graph::{
-        build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    };
+    use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
     let exact = std::str::from_utf8(BATCHED_SPLINE_RELIEFS)?;
     ensure!(
         exact.contains("LENGTH_MEASURE(1.E-07)"),
@@ -220,21 +240,7 @@ pub fn authored_cap_disagreement(precision_mm: f64) -> Result<AuthoredCapDisagre
     // The recipe authors thirteen cubic strips, each with two cap
     // curves. The remaining edges are lines. Locate the authored caps
     // from their literal records rather than the precision auditor.
-    let mut caps = entities
-        .iter()
-        .filter_map(|entity| {
-            let edge = simple_record(entity)?;
-            if edge.name != "EDGE_CURVE" {
-                return None;
-            }
-            let Parameter::List(params) = &edge.parameter else {
-                return None;
-            };
-            let curve = entity_ref_value(params.get(3)?)?;
-            let record = simple_record(&entities[*index.get(&curve)?])?;
-            (record.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some((entity_id(entity), curve))
-        })
-        .collect::<Vec<_>>();
+    let mut caps = authored_spline_edge_curves(entities, &index);
     caps.sort_unstable();
     ensure!(
         caps.len() == 26,
@@ -299,11 +305,16 @@ pub struct AuthoredCylinderDisagreement {
 }
 
 pub fn authored_cylinder_disagreement() -> Result<AuthoredCylinderDisagreement> {
+    perturb_authored_cylinder_edges(ANNULAR_CHANNEL_END, 0.)
+}
+
+pub fn perturb_authored_cylinder_edges(
+    bytes: &[u8],
+    center_y: f64,
+) -> Result<AuthoredCylinderDisagreement> {
     use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
-    use crate::step_graph::{
-        build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    };
-    let exact = std::str::from_utf8(ANNULAR_CHANNEL_END)?;
+    use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
+    let exact = std::str::from_utf8(bytes)?;
     ensure!(
         exact.contains("LENGTH_MEASURE(1.E-07)"),
         "expected OCCT authored precision"
@@ -313,21 +324,7 @@ pub fn authored_cylinder_disagreement() -> Result<AuthoredCylinderDisagreement> 
     let entities = &mut exchange.data[0].entities;
     let solid_id = authored_solid_id(entities)?;
     let index = build_index(entities);
-    let edges = entities
-        .iter()
-        .filter_map(|entity| {
-            let edge = simple_record(entity)?;
-            if edge.name != "EDGE_CURVE" {
-                return None;
-            }
-            let Parameter::List(params) = &edge.parameter else {
-                return None;
-            };
-            let curve = entity_ref_value(params.get(3)?)?;
-            let geometry = simple_record(&entities[*index.get(&curve)?])?;
-            (geometry.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some((entity_id(entity), curve))
-        })
-        .collect::<Vec<_>>();
+    let edges = authored_spline_edge_curves(entities, &index);
     let [first, second]: [(u64, u64); 2] = edges
         .try_into()
         .map_err(|_| anyhow::anyhow!("expected the two annular intersection splines"))?;
@@ -350,8 +347,8 @@ pub fn authored_cylinder_disagreement() -> Result<AuthoredCylinderDisagreement> 
         for (i, pole) in private.iter_mut().enumerate().skip(1).take(count - 2) {
             let id = entity_ref_value(pole).context("crossing pole reference")?;
             let [x, y, z] = cartesian_point(id, entities, &index).context("crossing pole")?;
-            // Preserve each polar control ray about the cutter's z axis
-            // at (3,0). Endpoints do not move; both carriers have a
+            // Preserve each polar control ray about the cutter's z axis.
+            // Endpoints do not move; both carriers have a
             // deliberately nonzero physical residual in the interior.
             let weight = (std::f64::consts::PI * f64::from(u32::try_from(i)?) / denominator)
                 .sin()
@@ -362,7 +359,7 @@ pub fn authored_cylinder_disagreement() -> Result<AuthoredCylinderDisagreement> 
                 &mut next,
                 [
                     (x - 3.).mul_add(scale, 3.),
-                    y * scale,
+                    (y - center_y).mul_add(scale, center_y),
                     0.00024_f64.mul_add(weight, z),
                 ],
             ));
@@ -434,6 +431,59 @@ fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, V
         })
         .collect::<Vec<_>>();
     authored_plane_stations(bytes, &planes)
+}
+
+pub const PARTITIONED_ROUNDED_CHANNEL: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_partitioned_rounded_channel.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const ROUNDED_CHANNEL: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_rounded_channel.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const FOUR_STATION_LOBE: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_four_station_lobe.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const ROUNDED_CHANNEL_LOBE: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_rounded_channel_lobe.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const COAXIAL_ROUND_CUTTER: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_coaxial_round_cutter.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const PLANAR_ROUND_CUTTER: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_planar_round_cutter.step");
+
+/// Resolve the four authored planes normal to the 6 mm host width:
+/// the two outer material caps and the two 1.2 mm void caps.
+pub fn authored_rounded_channel_caps(bytes: &[u8]) -> Result<(u64, [u64; 2], [u64; 2])> {
+    let (solid, caps) = authored_plane_faces(bytes, &[(0, 0.), (0, 6.), (0, 2.4), (0, 3.6)])?;
+    let [host_lower, host_upper, void_lower, void_upper] = caps.as_slice() else {
+        anyhow::bail!("expected four authored channel cap planes");
+    };
+    let mut host = [*host_lower, *host_upper];
+    let mut void = [*void_lower, *void_upper];
+    host.sort_unstable();
+    void.sort_unstable();
+    Ok((solid, host, void))
+}
+
+pub const TAPERED_LIP_HOST: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_tapered_lip_host.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const TAPERED_LIP: &[u8] = include_bytes!("../validation/fixtures/synthetic_tapered_lip.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const LOBE_LIP_HOST: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_lobe_lip_host.step");
+
+pub fn authored_channel_host_caps(bytes: &[u8]) -> Result<(u64, [u64; 2])> {
+    let (solid, caps) = authored_plane_faces(bytes, &[(0, 0.), (0, 6.)])?;
+    let [lower, upper] = caps.as_slice() else {
+        anyhow::bail!("expected two authored host cap planes");
+    };
+    Ok((solid, [*lower, *upper]))
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn authored_lobe_host_caps() -> Result<(u64, [u64; 2])> {
+    authored_channel_host_caps(FOUR_STATION_LOBE)
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
