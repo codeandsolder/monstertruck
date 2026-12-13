@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(*host_cap_face_ids, host_caps);
         assert_eq!(cutter_cap_face_ids, &[void_caps]);
         assert_eq!(round_end_face_ids.len(), 2);
-        assert!(additive_face_ids.is_empty());
+        assert_eq!(additive_face_ids.as_slice(), []);
         assert!(source.proves(&fragment.model, fragment.root, None)?);
         Ok(())
     }

@@ -683,11 +683,11 @@ pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadi
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 impl AuthoredHyperbolaCase {
-    pub fn request<'a>(
+    pub fn request(
         self,
         solid_id: u64,
-        entities: &'a [step_p21::ast::EntityInstance],
-    ) -> crate::source_edge_healing::HyperbolaHealingRequest<'a> {
+        entities: &[step_p21::ast::EntityInstance],
+    ) -> crate::source_edge_healing::HyperbolaHealingRequest<'_> {
         crate::source_edge_healing::HyperbolaHealingRequest {
             solid_id,
             source: crate::source_edge_locus::StepEdge {

@@ -713,10 +713,6 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Check reversed and perturbed groove charts against the same physical-boundary oracle."
-    )]
     fn authored_screw_groove_whole_boundary_comparison() -> Result<()> {
         use crate::boundary_proof::{
             OrientedSupportKey, compare_diagnostics, physical_boundary_diagnostic,

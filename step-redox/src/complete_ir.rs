@@ -5578,7 +5578,7 @@ END-ISO-10303-21;
                     let EdgeSelector::Segment { start_mm, end_mm } = edge.selector else {
                         bail!("expected a straight authored virtual rail");
                     };
-                    assert!((edge.radius_mm - 0.45 * scale).abs() <= 1e-8 * scale);
+                    assert!(0.45_f64.mul_add(-scale, edge.radius_mm).abs() <= 1e-8 * scale);
                     let matched = rails
                         .iter()
                         .position(|&(a, b)| {

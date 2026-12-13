@@ -1395,7 +1395,7 @@ mod tests {
                 })?;
             remaining.swap_remove(position);
         }
-        assert!(remaining.is_empty());
+        assert_eq!(remaining, [] as [usize; 0]);
         Ok(())
     }
 

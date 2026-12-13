@@ -720,8 +720,8 @@ mod tests {
         let diagnostic = format!("{error:#}");
         assert!(
             diagnostic.contains(&format!(
-                "replacement face #{} retained edge #{}",
-                case.plane_face_id, retained_edge
+                "replacement face #{} retained edge #{retained_edge}",
+                case.plane_face_id
             )),
             "{diagnostic}"
         );

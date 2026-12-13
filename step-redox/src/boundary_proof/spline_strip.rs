@@ -1922,22 +1922,12 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn authored_native_sweep_carriers_recover_planar_and_curved_geometry() -> Result<()> {
+    /// Change the plane carrier spelling without touching the source trims.
+    fn rechart_planes_as_native_sweeps(entities: &mut Vec<EntityInstance>) -> Result<usize> {
         use crate::step_entities::{entity_ref, named_entity_parameters, push_point, push_simple};
         use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
-        use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
         use step_p21::ast::Parameter;
-        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
-            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
-        )?
-        .exchange;
-        let original = &exchange.data[0].entities;
-        let mut entities = original.clone();
-        let solid_id = crate::test_fixtures::authored_solid_id(original)?;
-        let stats = crate::surface_recovery::recover_v_extrusion_surfaces(&mut entities);
-        assert_eq!(stats.surfaces_recovered, 13);
-        let index = build_index(&entities);
+        let index = build_index(entities);
         let plane_ids = entities
             .iter()
             .filter_map(|entity| {
@@ -1973,19 +1963,19 @@ mod tests {
         // Rewrite the literal 3-D plane chart as an exact native linear
         // extrusion. The original trims and oriented edge incidences stay
         // untouched; half the generators have a finite degree-one basis.
-        assert_eq!(plane_ids.len(), 58);
+        let count = plane_ids.len();
         for (i, id) in plane_ids.into_iter().enumerate() {
-            let params = named_entity_parameters(id, "PLANE", &entities, &index)
-                .context("authored plane")?;
+            let params =
+                named_entity_parameters(id, "PLANE", entities, &index).context("authored plane")?;
             let placement = entity_ref_value(&params[1]).context("authored placement")?;
             let (origin, normal, x) =
-                brep::axis2_placement_3d(placement, &entities, &index).context("authored chart")?;
+                brep::axis2_placement_3d(placement, entities, &index).context("authored chart")?;
             let y = crate::math3::cross(normal, x);
             let profile = if i % 2 == 0 {
-                let first = push_point(&mut entities, &mut next, origin);
-                let along = vector(&mut entities, &mut next, x);
+                let first = push_point(entities, &mut next, origin);
+                let along = vector(entities, &mut next, x);
                 push_simple(
-                    &mut entities,
+                    entities,
                     &mut next,
                     "LINE",
                     vec![empty(), entity_ref(first), entity_ref(along)],
@@ -1994,17 +1984,17 @@ mod tests {
                 // Enclose every trim of this 20 x 15 x 3 mm specimen
                 // within the finite generator domain.
                 let first = push_point(
-                    &mut entities,
+                    entities,
                     &mut next,
                     crate::math3::add(origin, crate::math3::scale(x, -30.)),
                 );
                 let second = push_point(
-                    &mut entities,
+                    entities,
                     &mut next,
                     crate::math3::add(origin, crate::math3::scale(x, 30.)),
                 );
                 push_simple(
-                    &mut entities,
+                    entities,
                     &mut next,
                     "B_SPLINE_CURVE_WITH_KNOTS",
                     vec![
@@ -2020,13 +2010,30 @@ mod tests {
                     ],
                 )
             };
-            let sweep = vector(&mut entities, &mut next, y);
+            let sweep = vector(entities, &mut next, y);
             let record =
                 simple_record_mut(&mut entities[index[&id]]).context("authored plane record")?;
             record.name = "SURFACE_OF_LINEAR_EXTRUSION".into();
             record.parameter =
                 Parameter::List(vec![empty(), entity_ref(profile), entity_ref(sweep)]);
         }
+        Ok(count)
+    }
+
+    #[test]
+    fn authored_native_sweep_carriers_recover_planar_and_curved_geometry() -> Result<()> {
+        use crate::step_graph::build_index;
+        use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+        )?
+        .exchange;
+        let original = &exchange.data[0].entities;
+        let mut entities = original.clone();
+        let solid_id = crate::test_fixtures::authored_solid_id(original)?;
+        let stats = crate::surface_recovery::recover_v_extrusion_surfaces(&mut entities);
+        assert_eq!(stats.surfaces_recovered, 13);
+        assert_eq!(rechart_planes_as_native_sweeps(&mut entities)?, 58);
         let index = build_index(&entities);
         let units = SourceLengthUnits::new(&entities, &index);
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
