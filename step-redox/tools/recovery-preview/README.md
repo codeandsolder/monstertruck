@@ -100,7 +100,7 @@ uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory targ
 Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
 local STEP files are never sent to a server. Generated JS and WASM are build
 artifacts, not committed. Five examples reuse existing repository validation
-fixtures: box, conical and hollow frusta, nested boss, U-shaped sweep, and a nested repeated-box assembly with mixed length units and a reversed relationship.
+fixtures: box, conical and hollow frusta, nested boss, Rational prism, and a nested repeated-box assembly with mixed length units and a reversed relationship.
 
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 

@@ -95,20 +95,10 @@ mod segment;
 mod segment_contraction;
 pub mod spherical_junction;
 
+/// Independent stepped-solid specimen with three coupled perimeter rounds.
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
-pub fn te_treatment_fixture() -> Result<Vec<u8>> {
-    use sha2::{Digest, Sha256};
-    use std::io::{Cursor, Read};
-    let archive = include_bytes!("../validation/fixtures/bundled/te-T2111092004-000.zip");
-    let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
-    let mut bytes = Vec::new();
-    zip.by_index(0)?.read_to_end(&mut bytes)?;
-    assert_eq!(
-        hex::encode(Sha256::digest(&bytes)),
-        "b485ad005657eec408ee345f77d68848d54c42940892a9e40aae30d2d18d95cf"
-    );
-    Ok(bytes)
-}
+pub const COUPLED_ROUNDS_FIXTURE: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_coupled_rounds.step");
 
 pub use coupled::{closed_components, plan_closed_perimeter};
 

@@ -505,7 +505,7 @@ mod native_tests {
     fn tapered_host_prefers_a_certified_multistation_loft() -> Result<()> {
         let kernel = MonstertruckKernel::project_standard();
         let bytes =
-            include_bytes!("../../../validation/fixtures/native_peeled_tapered_host_6629a4db.step");
+            include_bytes!("../../../validation/fixtures/synthetic_multistation_taper.step");
         let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
@@ -516,11 +516,25 @@ mod native_tests {
         let fragments = report.selected_fragments().collect::<Vec<_>>();
         assert_eq!(fragments.len(), 1);
         let fragment = &fragments[0].fragment;
-        // Measured original independently certified slab cost: 526.
-        assert!(fragment.model.complexity_score(fragment.root)? < 526);
-        assert!(fragment.model.nodes.iter().any(
-            |node| matches!(node, crate::cad_ir::CadNode::Loft { sections } if sections.len() > 2)
-        ));
+        let lofts = fragment
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if let crate::cad_ir::CadNode::Loft { sections } = node {
+                    Some(sections)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let [sections] = lofts.as_slice() else {
+            anyhow::bail!("expected a single compact loft rather than separate slabs");
+        };
+        assert_eq!(sections.len(), 4);
+        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        let summary = kernel.summarize(&rebuilt);
+        assert!(summary.is_single_solid(), "{summary:?}");
         Ok(())
     }
 

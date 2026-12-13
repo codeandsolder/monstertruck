@@ -2,18 +2,22 @@
 
 This directory is the regression suite for step-redox.
 
-The fixture manifest records public download URLs, SHA-256 checksums, and source
-notes. Raw upstream STEP files are not committed; compressed fixture bundles
-provide reproducible offline acquisition. The Rust validator verifies cached
-files and bundled decompression results before accepting them, and uses the
-recorded download URLs only when the bundle and verified cache are unavailable.
+Routine tests and public examples should use independently authored
+synthetic geometry. The synthetic smoke manifest resolves small local STEP
+specimens with exact SHA-256 verification; no network or supplier archive is
+needed. The external corpus manifest retains checksum-pinned manufacturer
+download locations for explicit comparative qualification. All bundled
+manufacturer archives have been retired. Some legacy extracted STEP
+regressions remain until their behavioral replacements are qualified.
+Do not add new supplier CAD or source-derived subsets.
 
 Each case runs step-redox or the semantic count-generator CLI and validates
 the result with several independent signals. The same manifest therefore covers
-ordinary optimizer roundtrips and cross-model generation. The strongest
-pair now exercises the same recovered header grammar in both directions:
-48 contacts → 72 contacts and 72 contacts → 48 contacts, each compared with an
-independently published sibling model.
+ordinary optimizer roundtrips and cross-model generation. The synthetic
+manifest includes independently authored six-, seven-, and eight-site fused
+rails with square through-holes, plus six- and eight-site housings with two
+mapped pin rows. Count changes are compared with independently authored
+targets in both directions; the supplier corpus is optional.
 
 - OCCT import and BRepCheck validity
 - solid, shell, face, edge, and vertex counts
@@ -44,7 +48,7 @@ Local invocation from the workspace root:
     cargo build --release --locked \
       --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml
     step-redox/tools/occt-wasm-validator/target/release/step-redox-occt-wasm-validator run \
-      --manifest step-redox/validation/fixtures.json \
+      --manifest step-redox/validation/synthetic-smoke.json \
       --cache step-redox/.cache/step-redox-validation \
       --out step-redox/validation/out \
       --step-redox target/release/step-redox \
@@ -53,7 +57,11 @@ Local invocation from the workspace root:
 
 The executable paths are explicit: use your actual exported artifact paths
 when building with a managed Cargo wrapper. The runner skips disabled
-manifest cases; repeat `--case NAME` for a targeted subset.
+manifest cases; repeat `--case NAME` for a targeted subset. The normal CI
+validator smoke explicitly selects `box` and `nested_boss` with `/bin/cp`;
+the full synthetic manifest also needs the two real resize executables.
+For optional downloaded corpus qualification, select `fixtures.json`
+instead.
 
 After fixture acquisition, run the independent semantic probe:
 
@@ -67,15 +75,38 @@ It checks the cached fixture hashes independently before testing periodic-chain
 topology, CAD proof provenance, instance patterns, and formed-sheet metadata.
 
 The release workflow retains the aggregate report.json, summary.md, per-case
-reports and reference/candidate/difference images as an artifact.
+reports as an artifact. Source-derived models and renders stay local.
 
 Fixture policy:
 
-1. Prefer public first-party manufacturer CAD URLs when practical.
-2. Otherwise use stable public first-party distribution/model endpoints.
-3. Never commit the downloaded STEP files.
-4. Pin every fixture by SHA-256.
-5. Keep enough provenance in source_note to locate/review the source later.
+1. Author the smallest meaningful solid, surface, curve or topology that
+   exercises the behavior. Use independently chosen dimensions, not
+   reconstructed supplier-part geometry.
+2. Keep the generation recipe in source control. For integration-level STEP
+   specimens, prefer the independent OCCT generator in
+   `generate-synthetic-fixtures.tcl`.
+3. Test numerical invariants directly with deliberate perturbations and
+   negative controls. Test complete constructive recovery on synthetic
+   solids, without repeating a full recovery for each local assertion.
+4. Never commit or publish downloaded manufacturer CAD, derived subsets,
+   healed vendor snapshots, or their archives. Public preview examples
+   must be synthetic or have explicitly documented redistribution rights.
+5. Pin local STEP specimens and externally acquired corpus inputs by SHA-256.
+   External corpus comparisons are for locally acquired validation; do
+   not attach candidate STEP exports or vendor-derived assets to reports.
+
+Regenerate the authored fixtures in an empty scratch directory using OCCT DRAW 7.9:
+
+    DRAWEXE -b -f /path/to/step-redox/validation/generate-synthetic-fixtures.tcl
+
+Compare the generated files against the checked-in specimens. The recipe uses
+independent OCCT modeling, normalizes volatile STEP header metadata, and
+explicitly refines the rational prism side curve without changing its locus.
+The planar periodic fixtures remove optional parametric chart curves and
+identify their authored outer wires; the coupled housing uses explicit
+identity-source mapped pin rows with real presentation assignments.
+No manufacturer geometry is used.
+
 
 ## Constructive recovery coverage survey
 
@@ -85,7 +116,7 @@ one kernel-backed process:
     cargo +stable run -p step-redox --bin step-recovery-survey \
       --features cad-kernel-monstertruck -- \
       --output /tmp/step-recovery-survey.json \
-      step-redox/validation/fixtures/native_staged_rectangular_loft.step \
+      step-redox/validation/fixtures/synthetic_beveled_bar.step \
       step-redox/validation/fixtures/native_mixed_treatment_4a6356.step \
       step-redox/validation/fixtures/production_radial_slot.step
 

@@ -1309,65 +1309,63 @@ mod tests {
     )]
     use super::*;
 
-    fn te_fixture(sites: usize) -> anyhow::Result<Vec<u8>> {
-        use sha2::{Digest, Sha256};
-        use std::io::{Cursor, Read};
-        let (archive, member, hash): (&[u8], _, _) = match sites {
-            14 => (
-                include_bytes!("../validation/fixtures/bundled/te-3-353293-4.zip"),
-                "c-3-353293-4-k-3d.stp",
-                "e4c88f74302a2e4cf076df9b78bca605087bb33ef7efe526a4deec5be31d3904",
-            ),
-            15 => (
-                include_bytes!("../validation/fixtures/bundled/te-3-353293-5.zip"),
-                "c-3-353293-5-k-3d.stp",
-                "86cfe5bd5af83cb675bb13c6764b19560b753093cfb83681a49399d25416eba8",
-            ),
-            18 => (
-                include_bytes!("../validation/fixtures/bundled/te-3-353293-8.zip"),
-                "c-3-353293-8-k-3d.stp",
-                "72a7f9c144a4d0383bdf6cd4067f1f32767a6b84a64329f68d79d8d5066005f5",
-            ),
-            _ => anyhow::bail!("no TE vendor fixture for {sites} sites"),
-        };
-        let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
-        let mut bytes = Vec::new();
-        zip.by_name(member)?.read_to_end(&mut bytes)?;
-        assert_eq!(hex::encode(Sha256::digest(&bytes)), hash);
-        Ok(bytes)
+    fn rail_fixture(sites: usize) -> anyhow::Result<&'static [u8]> {
+        match sites {
+            6 => Ok(include_bytes!(
+                "../validation/fixtures/synthetic_periodic_rail_6.step"
+            )),
+            7 => Ok(include_bytes!(
+                "../validation/fixtures/synthetic_periodic_rail_7.step"
+            )),
+            8 => Ok(include_bytes!(
+                "../validation/fixtures/synthetic_periodic_rail_8.step"
+            )),
+            _ => anyhow::bail!("no independently authored rail for {sites} sites"),
+        }
     }
 
     #[test]
-    fn typed_chain_recovers_real_te_connector_and_resizes() -> anyhow::Result<()> {
-        let bytes = te_fixture(14)?;
-        let patterns = crate::detect_periodic_chains_bytes(&bytes)?;
+    fn authored_chain_resizes_and_restores_complete_boundary() -> anyhow::Result<()> {
+        let bytes = rail_fixture(6)?;
+        let patterns = crate::detect_periodic_chains_bytes(bytes)?;
         let (index, chain) = patterns
             .iter()
             .enumerate()
-            .find(|(_, chain)| chain.sites == 14 && chain.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("TE chain missing: {patterns:?}"))?;
-        assert!((chain.pitch_mm - 1.5).abs() <= 1e-9);
-        assert_eq!(chain.interior_site_face_count, 70);
-        assert_eq!(chain.interior_gap_face_count, 3);
-        assert_eq!(chain.stretch_face_ids.len(), 6);
-        assert_eq!(chain.faces_without_geometry, 0);
-        assert_te_boundary_proof(chain, 666)?;
+            .find(|(_, chain)| chain.sites == 6 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("rail chain missing: {patterns:?}"))?;
+        assert!((chain.pitch_mm - 5.).abs() <= 1e-9);
+        assert_rail_boundary_proof(chain, 6)?;
 
-        let result = crate::resize_periodic_chain_bytes(&bytes, index, 15)?;
-        assert_eq!(result.resize.new_sites, 15);
+        let result = crate::resize_periodic_chain_bytes(bytes, index, 7)?;
+        assert_eq!(result.resize.new_sites, 7);
         let output = result
             .periodic_chains
             .iter()
-            .find(|c| c.sites == 15 && c.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("resized TE chain missing"))?;
-        assert_te_boundary_proof(output, 739)?;
+            .find(|c| c.sites == 7 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("resized rail chain missing"))?;
+        assert_rail_boundary_proof(output, 7)?;
         assert_resize_boundary_proof(&result, output)?;
-        let parsed_source = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?;
+        let parsed_source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?;
         let parsed_target = monstertruck_io::step::load::ParsedStepSource::parse(&result.bytes)?;
         let source =
             resize_proof::read_solid(&parsed_source.exchange.data[0].entities, chain.solid_id)?;
         let target =
             resize_proof::read_solid(&parsed_target.exchange.data[0].entities, output.solid_id)?;
+        let independent = rail_fixture(7)?;
+        let independent_patterns = crate::detect_periodic_chains_bytes(independent)?;
+        let independent_pattern = independent_patterns
+            .iter()
+            .find(|pattern| pattern.sites == 7 && pattern.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("independent seven-site rail missing"))?;
+        let independent_source = monstertruck_io::step::load::ParsedStepSource::parse(independent)?;
+        let independent_solid = resize_proof::read_solid(
+            &independent_source.exchange.data[0].entities,
+            independent_pattern.solid_id,
+        )?;
+        let comparison =
+            resize_proof::prove_resize(&target, &independent_solid, output, independent_pattern)?;
+        assert_eq!(comparison.placed_faces + comparison.spanning_faces, 62);
+        assert!(comparison.max_residual_mm <= 1e-8, "{comparison:?}");
         reject_changed_carrier(
             &source,
             &target,
@@ -1381,12 +1379,12 @@ mod tests {
             .iter()
             .position(|c| c.solid_id == output.solid_id)
             .ok_or_else(|| anyhow::anyhow!("target chain index missing"))?;
-        let shrunk = crate::resize_periodic_chain_bytes(&result.bytes, index, 14)?;
+        let shrunk = crate::resize_periodic_chain_bytes(&result.bytes, index, 6)?;
         let recovered = shrunk
             .periodic_chains
             .iter()
-            .find(|c| c.sites == 14 && c.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("round trip TE chain missing"))?;
+            .find(|c| c.sites == 6 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("round trip rail chain missing"))?;
         assert_resize_boundary_proof(&shrunk, recovered)?;
         let parsed = monstertruck_io::step::load::ParsedStepSource::parse(&shrunk.bytes)?;
         let round_trip =
@@ -1436,28 +1434,43 @@ mod tests {
         Ok(())
     }
 
-    fn assert_te_boundary_proof(
+    fn assert_rail_boundary_proof(
         chain: &PeriodicChainPattern,
-        matches: usize,
+        sites: usize,
     ) -> anyhow::Result<()> {
-        let proof = chain.repeat_boundary_proof.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("TE chain lacks a complete translated repeat boundary proof")
-        })?;
-        assert_eq!(proof.matched_faces, matches);
+        assert_eq!(chain.sites, sites);
+        assert!(chain.read_only_proven && chain.complete_partition);
+        assert_eq!(chain.faces_without_geometry, 0);
+        assert_eq!(chain.nonmanifold_edges, 0);
+        assert_eq!(chain.nonlocal_cross_site_edges, 0);
+        assert_eq!(chain.interior_site_face_count, 7);
+        assert_eq!(chain.interior_gap_face_count, 1);
+        assert_eq!(chain.stretch_face_ids.len(), 3);
+        let faces = chain.site_face_counts.iter().sum::<usize>()
+            + chain.gap_face_counts.iter().sum::<usize>()
+            + chain.fixed_negative_face_ids.len()
+            + chain.fixed_positive_face_ids.len()
+            + chain.stretch_face_ids.len();
+        assert_eq!(faces, 6 + 8 * sites);
+        let proof = chain
+            .repeat_boundary_proof
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("rail lacks a translated repeat boundary proof"))?;
+        assert!(proof.matched_faces >= chain.interior_site_face_count);
         assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
         Ok(())
     }
 
     #[test]
-    fn rotated_te_connector_recovers_same_physical_chain() -> anyhow::Result<()> {
+    fn rotated_rail_recovers_same_physical_chain() -> anyhow::Result<()> {
         use step_p21::ast::Parameter;
-        let bytes = te_fixture(14)?;
-        let original = crate::detect_periodic_chains_bytes(&bytes)?;
+        let bytes = rail_fixture(6)?;
+        let original = crate::detect_periodic_chains_bytes(bytes)?;
         let chain = original
             .iter()
-            .find(|chain| chain.sites == 14 && chain.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("original TE chain missing"))?;
-        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange;
+            .find(|chain| chain.sites == 6 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("original rail chain missing"))?;
+        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         // Exact proper orthonormal rotation, with no axis preserved. Rotate
         // spatial points and directions, not two-dimensional pcurve data.
         let rotate = |point: [f64; 3]| {
@@ -1496,7 +1509,7 @@ mod tests {
             .iter()
             .enumerate()
             .find(|(_, c)| c.sites == chain.sites && c.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("rotated TE chain missing: {rotated:?}"))?;
+            .ok_or_else(|| anyhow::anyhow!("rotated rail chain missing: {rotated:?}"))?;
         assert!((dot(recovered.axis, rotate(chain.axis)).abs() - 1.).abs() <= 1e-10);
         assert!((recovered.pitch_mm - chain.pitch_mm).abs() <= 1e-9);
         assert_eq!(
@@ -1511,41 +1524,41 @@ mod tests {
             recovered.stretch_face_ids.len(),
             chain.stretch_face_ids.len()
         );
-        assert_te_boundary_proof(recovered, 666)?;
+        assert_rail_boundary_proof(recovered, 6)?;
         let bytes = crate::write_exchange(&exchange)?;
-        let edit = crate::resize_periodic_chain_bytes(bytes.as_bytes(), index, 15)?;
-        assert_eq!(edit.resize.new_sites, 15);
+        let edit = crate::resize_periodic_chain_bytes(bytes.as_bytes(), index, 7)?;
+        assert_eq!(edit.resize.new_sites, 7);
         let output = edit
             .periodic_chains
             .iter()
-            .find(|c| c.sites == 15 && c.read_only_proven)
+            .find(|c| c.sites == 7 && c.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("rotated output chain missing"))?;
-        assert_te_boundary_proof(output, 739)?;
+        assert_rail_boundary_proof(output, 7)?;
         assert_resize_boundary_proof(&edit, output)?;
         Ok(())
     }
 
     #[test]
-    fn centimetre_authored_te_chain_uses_physical_pitch_for_editing() -> anyhow::Result<()> {
-        let bytes = String::from_utf8(te_fixture(14)?)?;
+    fn centimetre_authored_rail_uses_physical_pitch_for_editing() -> anyhow::Result<()> {
+        let bytes = std::str::from_utf8(rail_fixture(6)?)?;
         let source = bytes.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
         let patterns = crate::detect_periodic_chains_bytes(source.as_bytes())?;
         let (index, chain) = patterns
             .iter()
             .enumerate()
-            .find(|(_, chain)| chain.sites == 14 && chain.read_only_proven)
-            .ok_or_else(|| anyhow::anyhow!("centimetre TE chain missing: {patterns:?}"))?;
-        assert!((chain.pitch_mm - 15.).abs() <= 1e-8);
-        assert_te_boundary_proof(chain, 666)?;
-        let result = crate::resize_periodic_chain_bytes(source.as_bytes(), index, 15)?;
-        assert_eq!(result.resize.new_sites, 15);
+            .find(|(_, chain)| chain.sites == 6 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("centimetre rail chain missing: {patterns:?}"))?;
+        assert!((chain.pitch_mm - 50.).abs() <= 1e-8);
+        assert_rail_boundary_proof(chain, 6)?;
+        let result = crate::resize_periodic_chain_bytes(source.as_bytes(), index, 7)?;
+        assert_eq!(result.resize.new_sites, 7);
         let output = result
             .periodic_chains
             .iter()
-            .find(|c| c.sites == 15 && c.read_only_proven)
+            .find(|c| c.sites == 7 && c.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("scaled output chain missing"))?;
-        assert!((output.pitch_mm - 15.).abs() <= 1e-8);
-        assert_te_boundary_proof(output, 739)?;
+        assert!((output.pitch_mm - 50.).abs() <= 1e-8);
+        assert_rail_boundary_proof(output, 7)?;
         assert_resize_boundary_proof(&result, output)?;
         assert_eq!(
             output.interior_site_face_count,
@@ -1555,34 +1568,35 @@ mod tests {
     }
 
     #[test]
-    fn manufacturer_count_variants_cover_anchored_expansion_and_shrinkage() -> anyhow::Result<()> {
+    fn independent_rail_variants_cover_anchored_expansion_and_shrinkage() -> anyhow::Result<()> {
         use crate::CountAnchor::{Center, End, Start};
-        // These are the distinct manufacturer-pair cases in the validation
-        // manifest, plus a direct end-anchored growth. No generated fixture
-        // serves as the source for these tests.
+        // All three source lengths are independently modeled, not
+        // generated by the resize editor under test.
         for (old, new, anchor) in [
-            (14, 18, Start),
-            (18, 15, Start),
-            (18, 14, Start),
-            (15, 14, Start),
-            (14, 18, Center),
-            (18, 14, Center),
-            (14, 15, End),
+            (6, 8, Start),
+            (8, 7, Start),
+            (8, 6, Start),
+            (7, 6, Start),
+            (6, 8, Center),
+            (8, 6, Center),
+            (6, 7, End),
         ] {
-            let bytes = te_fixture(old)?;
-            let chains = crate::detect_periodic_chains_bytes(&bytes)?;
+            let bytes = rail_fixture(old)?;
+            let chains = crate::detect_periodic_chains_bytes(bytes)?;
             let (index, original) = chains
                 .iter()
                 .enumerate()
                 .find(|(_, chain)| chain.sites == old && chain.read_only_proven)
                 .ok_or_else(|| anyhow::anyhow!("source {old}-site chain missing"))?;
-            let edited = crate::resize_periodic_chain_bytes_with_anchor(&bytes, index, new, anchor)
-                .map_err(|error| error.context(format!("TE {old} -> {new}, {anchor:?}")))?;
+            let edited = crate::resize_periodic_chain_bytes_with_anchor(bytes, index, new, anchor)
+                .map_err(|error| error.context(format!("rail {old} -> {new}, {anchor:?}")))?;
             let target = edited
                 .periodic_chains
                 .iter()
                 .find(|chain| chain.sites == new && chain.read_only_proven)
                 .ok_or_else(|| anyhow::anyhow!("output {new}-site chain missing"))?;
+            assert_rail_boundary_proof(original, old)?;
+            assert_rail_boundary_proof(target, new)?;
             assert_eq!(
                 edited.boundary_proofs.len(),
                 if anchor == Center { 2 } else { 1 }
@@ -1591,7 +1605,7 @@ mod tests {
                 edited
                     .boundary_proofs
                     .iter()
-                    .all(|proof| proof.spanning_faces == 6 && proof.max_residual_mm <= 1e-8),
+                    .all(|proof| proof.spanning_faces == 3 && proof.max_residual_mm <= 1e-8),
                 "{:?}",
                 edited.boundary_proofs
             );
@@ -1609,7 +1623,7 @@ mod tests {
                 "{old} -> {new} {anchor:?}: {position_error}"
             );
             eprintln!(
-                "TE {old} -> {new}, {anchor:?}: {:?}",
+                "rail {old} -> {new}, {anchor:?}: {:?}",
                 edited.boundary_proofs
             );
         }

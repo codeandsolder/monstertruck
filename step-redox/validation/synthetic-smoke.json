@@ -1,0 +1,717 @@
+{
+  "schema": 1,
+  "fixtures": {
+    "box": {
+      "filename": "native_body_corpus_box.step",
+      "local_step": "fixtures/native_body_corpus_box.step",
+      "sha256": "8a62058a18a45c4f7f20dd8f258352527eb8c253bcc0707bfa7cb1483d996a04",
+      "source_note": "Synthetic OCCT-generated box added with the native body-corpus test harness (#290)."
+    },
+    "nested_boss": {
+      "filename": "boundary_boss_nested.step",
+      "local_step": "fixtures/boundary_boss_nested.step",
+      "sha256": "13d53bc268c6683adc4735014f47e1124e7a050c9eff275e0425141cd4853e85",
+      "source_note": "Synthetic nested boss exported from the native modeling kernel; constructive topology test."
+    },
+    "conical_frustum": {
+      "filename": "native_conical_frustum.step",
+      "local_step": "fixtures/native_conical_frustum.step",
+      "sha256": "e94e5076070cfe1359f727ba1cd0a2050fc01dd90e6aff89e6df6b3d9c042ee2",
+      "source_note": "Authored conical frustum regression."
+    },
+    "hollow_frustum": {
+      "filename": "native_hollow_conical_frustum.step",
+      "local_step": "fixtures/native_hollow_conical_frustum.step",
+      "sha256": "fbd18c253e700350305e0ce60094413d1c8641f619da3af6c0f425d92ca5de4a",
+      "source_note": "Authored hollow conical frustum regression."
+    },
+    "rational_prism": {
+      "filename": "synthetic_rational_prism.step",
+      "local_step": "fixtures/synthetic_rational_prism.step",
+      "sha256": "374976cd180104f7d1de7a1e2c1162678dea2ec275b53f5f7bfe79806ed15053",
+      "source_note": "Independent OCCT DRAW recipe; exact rational knot refinement."
+    },
+    "relief": {
+      "filename": "synthetic_relief.step",
+      "local_step": "fixtures/synthetic_relief.step",
+      "sha256": "0e22a7f7c4481084c880b12df07965be5a17787a036774fd3c6e8a8a5a187418",
+      "source_note": "Independent OCCT DRAW recipe; raised island and blind recess."
+    },
+    "repeated_box": {
+      "filename": "native_repeated_box_assembly.step",
+      "local_step": "fixtures/native_repeated_box_assembly.step",
+      "sha256": "f4ded678ae17bd9685c553c40bea3aba39accb96515825c7181b99cb4f32eb81",
+      "source_note": "Authored repeated box assembly occurrence regression."
+    },
+    "beveled_bar": {
+      "filename": "synthetic_beveled_bar.step",
+      "local_step": "fixtures/synthetic_beveled_bar.step",
+      "sha256": "19075cbc4930bad3a627948da5e23cf54a912c0f59d944632d6150ba0dbcdfe9",
+      "source_note": "Independent OCCT DRAW asymmetric four-station loft."
+    },
+    "round_sweep": {
+      "filename": "synthetic_round_sweep.step",
+      "local_step": "fixtures/synthetic_round_sweep.step",
+      "sha256": "86f4132dbf0ec116c72fcd94ac527418567206d28025a8d1743346046249d3e1",
+      "source_note": "Independent OCCT DRAW circular-profile two-elbow solid."
+    },
+    "split_round_sweep": {
+      "filename": "synthetic_split_round_sweep.step",
+      "local_step": "fixtures/synthetic_split_round_sweep.step",
+      "sha256": "9e3b5ccc116eaf95032ce7cb7db942ab2768555add4218024ae52fef1b592bd0",
+      "source_note": "Independent OCCT DRAW oblique two-elbow solid, split circular profile."
+    },
+    "asymmetric_prism": {
+      "filename": "synthetic_asymmetric_prism.step",
+      "local_step": "fixtures/synthetic_asymmetric_prism.step",
+      "sha256": "78475e9088f6de5e5c495f4f9afaa1c5134d706432d40d69358983b9dbaf3a83",
+      "source_note": "Independent OCCT DRAW asymmetric 18-edge polygon."
+    },
+    "curved_prism": {
+      "filename": "synthetic_curved_prism.step",
+      "local_step": "fixtures/synthetic_curved_prism.step",
+      "sha256": "38cb578bb2b56a628d55cfff96fd0b1dcb96670142e8545c538e5648165748d6",
+      "source_note": "Independent OCCT DRAW nine-edge prism with three distinct radii."
+    },
+    "circular_reliefs": {
+      "filename": "synthetic_circular_reliefs.step",
+      "local_step": "fixtures/synthetic_circular_reliefs.step",
+      "sha256": "cfb0a420ae81f7ae8f5430b8a941ade21297d82c0fce4bf00021d3dac71d78bb",
+      "source_note": "Independent OCCT DRAW three blind circular recesses and raised disk."
+    },
+    "translated_circular_reliefs": {
+      "filename": "synthetic_translated_circular_reliefs.step",
+      "local_step": "fixtures/synthetic_translated_circular_reliefs.step",
+      "sha256": "74d2b424782013baa39c075c3447823ca6dffa48dc44ae427a2af26ca451d1c6",
+      "source_note": "Independently authored circular relief geometry translated off integral coordinates."
+    },
+    "slender_pin": {
+      "filename": "synthetic_slender_pin.step",
+      "local_step": "fixtures/synthetic_slender_pin.step",
+      "sha256": "0fe2ef20cb28fabe19e48577baf44fc5a5fc9d59e750e825a9e4541cbbc54960",
+      "source_note": "Independent slender double-beveled pin with unequal taper lengths."
+    },
+    "remote_pin": {
+      "filename": "synthetic_remote_pin.step",
+      "local_step": "fixtures/synthetic_remote_pin.step",
+      "sha256": "a21cc0e1e3270142b8ae567cf3769a2dbb60a3b562b0a964719640e43ab3f641",
+      "source_note": "Same pin with reversed axis and large nonintegral world displacement."
+    },
+    "one_end_pin": {
+      "filename": "synthetic_one_end_pin.step",
+      "local_step": "fixtures/synthetic_one_end_pin.step",
+      "sha256": "d62848e6fdbf4e56ae2b74e59041bd12bdc286ac19a41b49bc646b4ce4ae87ce",
+      "source_note": "Independent three-station one-ended taper with transverse axis."
+    },
+    "sectional_five": {
+      "filename": "synthetic_sectional_five.step",
+      "local_step": "fixtures/synthetic_sectional_five.step",
+      "sha256": "11b6af91898cf4f7bdb81a6d9e605a68e94fce7d0c324cd7c67814c4ef1da3f6",
+      "source_note": "Independent five-slab offset rectangular solid."
+    },
+    "sectional_recess": {
+      "filename": "synthetic_sectional_recess.step",
+      "local_step": "fixtures/synthetic_sectional_recess.step",
+      "sha256": "6853ae7608033d8202921ae087a962bf45972f33f277176e720cb09d990b5060",
+      "source_note": "Independent two-slab solid with L-shaped blind recess."
+    },
+    "sectional_capsules": {
+      "filename": "synthetic_sectional_capsules.step",
+      "local_step": "fixtures/synthetic_sectional_capsules.step",
+      "sha256": "633120d7172c5941366e7d05b4631f890553f448129027a4dfede06aa7d5424a",
+      "source_note": "Independent stepped capsule sections."
+    },
+    "sectional_capsules_blind": {
+      "filename": "synthetic_sectional_capsules_blind.step",
+      "local_step": "fixtures/synthetic_sectional_capsules_blind.step",
+      "sha256": "bf736cbf1c29cfed0f962c7ed50a6f760baee449fabf7e21f9c7ac1a47dc5aa0",
+      "source_note": "Independent stepped capsules with blind cylindrical recess."
+    },
+    "coupled_rounds": {
+      "filename": "synthetic_coupled_rounds.step",
+      "local_step": "fixtures/synthetic_coupled_rounds.step",
+      "sha256": "bbd43e7683551c57929eeb705cfe988aa84400db66108d9d725c07f7f5f8e319",
+      "source_note": "Independent stepped two-footprint host with three disjoint coupled perimeter rounds over eight vertical rounds."
+    },
+    "spherical_rounds": {
+      "filename": "synthetic_spherical_rounds.step",
+      "local_step": "fixtures/synthetic_spherical_rounds.step",
+      "sha256": "e69d45e6bef25b19f86ecbc4d913de918be46f1f069041e8c91e644593d1aeb9",
+      "source_note": "Independent rounded box with 12 round edges and eight spherical junctions."
+    },
+    "stepped_spline_relief": {
+      "filename": "synthetic_stepped_spline_relief.step",
+      "local_step": "fixtures/synthetic_stepped_spline_relief.step",
+      "sha256": "84cc93cadb9c411db3aa2702f009c5fcfd5e7e85625668eb57853bdb0c256240",
+      "source_note": "Independent stepped host with signed cubic tools on two exposed planes."
+    },
+    "blind_spline_recesses": {
+      "filename": "synthetic_blind_spline_recesses.step",
+      "local_step": "fixtures/synthetic_blind_spline_recesses.step",
+      "sha256": "8055ee67bdcd9302c4618cef57dcea64b416eaac5d3400ef7750c7a80ef5fe76",
+      "source_note": "Independent box host with two equal-depth and one deeper cubic blind tool."
+    },
+    "batched_spline_reliefs": {
+      "filename": "synthetic_batched_spline_reliefs.step",
+      "local_step": "fixtures/synthetic_batched_spline_reliefs.step",
+      "sha256": "4df015402407880b5e7aa3455b346550db1a062543b9ad85a87dbcf538e76f8b",
+      "source_note": "Independent box with thirteen exact cubic blind tools in nine depth families, encoded as tensor-product strips with optional chart curves removed."
+    },
+    "periodic_rail_6": {
+      "filename": "synthetic_periodic_rail_6.step",
+      "local_step": "fixtures/synthetic_periodic_rail_6.step",
+      "sha256": "106ff212cb526b04da175b42447258d5db396343ca2285a18c9e198e444ad8e6",
+      "source_note": "Independent fused polygonal tooth rail with one square through-hole per site."
+    },
+    "periodic_rail_7": {
+      "filename": "synthetic_periodic_rail_7.step",
+      "local_step": "fixtures/synthetic_periodic_rail_7.step",
+      "sha256": "8d26be820a3544930e33a3e5d029fde1d19126f504f014278e2787e6acf3d5f2",
+      "source_note": "Independent fused polygonal tooth rail with one square through-hole per site."
+    },
+    "periodic_rail_8": {
+      "filename": "synthetic_periodic_rail_8.step",
+      "local_step": "fixtures/synthetic_periodic_rail_8.step",
+      "sha256": "1d177157a170dd41d25f947f3c4a42f956af4b5aeb873c82e5d47af542c8db64",
+      "source_note": "Independent fused polygonal tooth rail with one square through-hole per site."
+    },
+    "coupled_header_6": {
+      "filename": "synthetic_coupled_header_6.step",
+      "local_step": "fixtures/synthetic_coupled_header_6.step",
+      "sha256": "b6819dd88044016e76ec94472b15bc867e18c7269757fe1fddc567281b651ef2",
+      "source_note": "Independent perforated housing with two explicitly authored styled mapped pin rows."
+    },
+    "coupled_header_8": {
+      "filename": "synthetic_coupled_header_8.step",
+      "local_step": "fixtures/synthetic_coupled_header_8.step",
+      "sha256": "f15f3e86fdaf129dff0eaa413fe6ae1d61f3a7cb25d988f5adbe09c94ad1bffa",
+      "source_note": "Independent perforated housing with two explicitly authored styled mapped pin rows."
+    },
+    "multistation_taper": {
+      "filename": "synthetic_multistation_taper.step",
+      "local_step": "fixtures/synthetic_multistation_taper.step",
+      "sha256": "d1b89d9a5f1eff969976f6c08a8dfc5ccdf5a3fe60fec1db723c07d3c22f19ee",
+      "source_note": "Independent planar four-station loft with changing rectangular sections."
+    },
+    "tapered_spline_reliefs": {
+      "filename": "synthetic_tapered_spline_reliefs.step",
+      "local_step": "fixtures/synthetic_tapered_spline_reliefs.step",
+      "sha256": "731548a44558a6adb450ac36883cfa616830be8d0d235321b07cfe3c85eb36e6",
+      "source_note": "Independent four-station tapered host with one exact cubic recess and one cubic boss."
+    },
+    "hollow_tapered_reliefs": {
+      "filename": "synthetic_hollow_tapered_reliefs.step",
+      "local_step": "fixtures/synthetic_hollow_tapered_reliefs.step",
+      "sha256": "856208978abb5573966df247167e417bbfa6ce6e39700f0ec30734213b682305",
+      "source_note": "Independent four-station tapered host with tapered bore and signed cubic reliefs."
+    },
+    "limiting_hollow_loft": {
+      "filename": "synthetic_limiting_hollow_loft.step",
+      "local_step": "fixtures/synthetic_limiting_hollow_loft.step",
+      "sha256": "8af5238182b1f0440bd3327a0a37deb681ba89222b55c28b6a8d424e12aaf29e",
+      "source_note": "Independent planar loft with a collapsed corner and invariant circular through-bore."
+    },
+    "batched_tapered_reliefs": {
+      "filename": "synthetic_batched_tapered_reliefs.step",
+      "local_step": "fixtures/synthetic_batched_tapered_reliefs.step",
+      "sha256": "7085d32f2946cbeb4193054996b1e0957f2c0c89865e94bea748985ac07f1338",
+      "source_note": "Independent four-station tapered host with thirteen exact cubic recesses in nine depth families."
+    },
+    "thin_bend": {
+      "filename": "synthetic_thin_bend.step",
+      "local_step": "fixtures/synthetic_thin_bend.step",
+      "sha256": "f0a02e081b0f425f6237e8468717ba150473883ee48623fe9765373046915049",
+      "source_note": "Independent concentric two-radius bent strip."
+    },
+    "ruled_bend": {
+      "filename": "synthetic_ruled_bend.step",
+      "local_step": "fixtures/synthetic_ruled_bend.step",
+      "sha256": "bf652fa2f52600b07dde233df443c66f0697857b71973a8ee4462373b538a852",
+      "source_note": "Independent bent strip with two perpendicular planar tapered ends."
+    },
+    "tabbed_bend": {
+      "filename": "synthetic_tabbed_bend.step",
+      "local_step": "fixtures/synthetic_tabbed_bend.step",
+      "sha256": "66bd2844cfa98939cea51d8cd7667e9cb762611ac1883be4e8900cf1845a35d9",
+      "source_note": "Independent bent strip with rounded coplanar profile end."
+    },
+    "transverse_tab_bend": {
+      "filename": "synthetic_transverse_tab_bend.step",
+      "local_step": "fixtures/synthetic_transverse_tab_bend.step",
+      "sha256": "db9e2f18640b185e9a2ed23c3ebe22a19e794e2a92928d562bcb0bea4a320416",
+      "source_note": "Independent bent strip with rounded tab extruded in a perpendicular direction."
+    },
+    "boolean_host_reliefs": {
+      "filename": "synthetic_boolean_host_reliefs.step",
+      "local_step": "fixtures/synthetic_boolean_host_reliefs.step",
+      "sha256": "39a31f14dabb0f88d5525ca084130bbbb9f1a28367826012b392fe24a43487dc",
+      "source_note": "Independent intersecting planar host solids with cubic cuts on distinct cap planes."
+    },
+    "mixed_section_relief": {
+      "filename": "synthetic_mixed_section_relief.step",
+      "local_step": "fixtures/synthetic_mixed_section_relief.step",
+      "sha256": "67a929e3227157b5f2af5d5beb68cab3920890f647bedb6a06b35bc9712f19a2",
+      "source_note": "Independent planar base with circular-ended upper station and cubic recess."
+    },
+    "layered_capsule_relief": {
+      "filename": "synthetic_layered_capsule_relief.step",
+      "local_step": "fixtures/synthetic_layered_capsule_relief.step",
+      "sha256": "a683adf5bce22bde5007ff41719de76020a1f737093327a6acdd94c43e18dc0b",
+      "source_note": "Independent unequal rounded stations with cubic recess; nested feature layers."
+    },
+    "turning_spline_relief": {
+      "filename": "synthetic_turning_spline_relief.step",
+      "local_step": "fixtures/synthetic_turning_spline_relief.step",
+      "sha256": "50cca402ddb81bba88d16d642d289f4e76b1b851b26847960eb102967bd0865b",
+      "source_note": "Independent embedded nonmonotone two-span cubic relief with exact tensor-product carrier."
+    },
+    "double_bend": {
+      "filename": "synthetic_double_bend.step",
+      "local_step": "fixtures/synthetic_double_bend.step",
+      "sha256": "8f739579fdd5c5224186b3e5196dcaa6561b713f47ff57e8419abfb381db3a85",
+      "source_note": "Independent curved material strips with perpendicular extrusion axes and four circular walls. Optional private parametric chart curves omitted."
+    },
+    "three_axis_bend": {
+      "filename": "synthetic_three_axis_bend.step",
+      "local_step": "fixtures/synthetic_three_axis_bend.step",
+      "sha256": "374d37e602f1f15f05e4b771ec4aeeec6011c18f1d0402dc1450d3842d7b4f92",
+      "source_note": "Independent two curved strips with a third transverse rounded terminal tab. Optional private parametric chart curves omitted."
+    },
+    "formed_sheet_tab": {
+      "filename": "synthetic_formed_sheet_tab.step",
+      "local_step": "fixtures/synthetic_formed_sheet_tab.step",
+      "sha256": "a8a731bd73777622f2fcece538bc13c8b736864ed8398967e7355eb0024021e0",
+      "source_note": "Independent uniform-thickness sheet with two perpendicular bends and separate flat tab. Optional private parametric chart curves omitted."
+    },
+    "formed_sheet_wide_tab": {
+      "filename": "synthetic_formed_sheet_wide_tab.step",
+      "local_step": "fixtures/synthetic_formed_sheet_wide_tab.step",
+      "sha256": "13e42125afaa3caa468a2f4a58d3ec8aba61ec265f8fabb77dc4cdd1fe17a1ee",
+      "source_note": "Independent uniform-thickness sheet with two perpendicular bends and wider flat tab. Optional private parametric chart curves omitted."
+    },
+    "partial_bored_cap": {
+      "filename": "synthetic_partial_bored_cap.step",
+      "local_step": "fixtures/synthetic_partial_bored_cap.step",
+      "sha256": "c379e2aacf8bfc1188baa7242f391372c082b905862a434b043e9f772c97723b",
+      "source_note": "Independent eight-edge bored core with two axially aligned tapered terminal protrusions occluding its forward cap."
+    },
+    "hooked_tube": {
+      "filename": "synthetic_hooked_tube.step",
+      "local_step": "fixtures/synthetic_hooked_tube.step",
+      "sha256": "968e4c76ae5c2d562a6b6c4e9c9a9fbf3af87b85e0416f186c6b4fb9a19aaff9",
+      "source_note": "Independent square annular tube and transverse nonconvex hook partially occluding its lower cap; optional private chart records omitted."
+    }
+  },
+  "cases": [
+    {
+      "name": "box",
+      "input_fixture": "box",
+      "command": [
+        "{step_redox}",
+        "{input}",
+        "{output}"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "nested_boss",
+      "input_fixture": "nested_boss",
+      "command": [
+        "{step_redox}",
+        "{input}",
+        "{output}"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_6_to_7_start",
+      "input_fixture": "periodic_rail_6",
+      "reference_fixture": "periodic_rail_7",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "7",
+        "--anchor",
+        "start"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_6_to_8_start",
+      "input_fixture": "periodic_rail_6",
+      "reference_fixture": "periodic_rail_8",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "8",
+        "--anchor",
+        "start"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_8_to_7_start",
+      "input_fixture": "periodic_rail_8",
+      "reference_fixture": "periodic_rail_7",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "7",
+        "--anchor",
+        "start"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_8_to_6_start",
+      "input_fixture": "periodic_rail_8",
+      "reference_fixture": "periodic_rail_6",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "6",
+        "--anchor",
+        "start"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_7_to_6_start",
+      "input_fixture": "periodic_rail_7",
+      "reference_fixture": "periodic_rail_6",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "6",
+        "--anchor",
+        "start"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_6_to_8_center",
+      "input_fixture": "periodic_rail_6",
+      "reference_fixture": "periodic_rail_8",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "8",
+        "--anchor",
+        "center"
+      ],
+      "alignment": "bbox_center",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_8_to_6_center",
+      "input_fixture": "periodic_rail_8",
+      "reference_fixture": "periodic_rail_6",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "6",
+        "--anchor",
+        "center"
+      ],
+      "alignment": "bbox_center",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "periodic_rail_6_to_7_end",
+      "input_fixture": "periodic_rail_6",
+      "reference_fixture": "periodic_rail_7",
+      "command": [
+        "{step_chain_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "7",
+        "--anchor",
+        "end"
+      ],
+      "alignment": "bbox_center",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "coupled_header_6_to_8_center",
+      "input_fixture": "coupled_header_6",
+      "reference_fixture": "coupled_header_8",
+      "command": [
+        "{step_count_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "8",
+        "--anchor",
+        "center"
+      ],
+      "alignment": "bbox_center",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "coupled_header_8_to_6_center",
+      "input_fixture": "coupled_header_8",
+      "reference_fixture": "coupled_header_6",
+      "command": [
+        "{step_count_resize}",
+        "{input}",
+        "{output}",
+        "--sites",
+        "6",
+        "--anchor",
+        "center"
+      ],
+      "alignment": "bbox_center",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    }
+  ]
+}
