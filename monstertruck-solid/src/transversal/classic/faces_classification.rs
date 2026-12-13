@@ -6,26 +6,38 @@
 //! regions are welded/repaired into valid topology.
 
 use super::{PartitionOutput, loops_store::ShapesOpStatus};
+use monstertruck_geometry::prelude::Invertible;
 use monstertruck_topology::{
     Edge, EdgeId, Face, Shell, Vertex, VertexId, Wire,
     compress::{CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell},
     repair,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::{borrow::Cow, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub(super) struct BooleanRegion<P, C, S> {
     boundaries: Vec<Wire<P, C>>,
-    surface: S,
+    surface: Arc<S>,
     orientation: bool,
     key: usize,
     source_face: usize,
 }
 
 impl<P, C, S> BooleanRegion<P, C, S> {
-    pub(super) const fn new(
+    pub(super) fn new(
         boundaries: Vec<Wire<P, C>>,
         surface: S,
+        orientation: bool,
+        key: usize,
+        source_face: usize,
+    ) -> Self {
+        Self::from_shared(boundaries, Arc::new(surface), orientation, key, source_face)
+    }
+
+    pub(super) const fn from_shared(
+        boundaries: Vec<Wire<P, C>>,
+        surface: Arc<S>,
         orientation: bool,
         key: usize,
         source_face: usize,
@@ -45,9 +57,33 @@ impl<P, C, S> BooleanRegion<P, C, S> {
     pub(super) const fn orientation(&self) -> bool { self.orientation }
     pub(super) const fn invert(&mut self) { self.orientation = !self.orientation; }
 
-    pub(super) fn surface(&self) -> S
-    where S: Clone {
-        self.surface.clone()
+    pub(super) fn surface(&self) -> &S { &self.surface }
+
+    pub(super) fn shared_surface(&self) -> Arc<S> { Arc::clone(&self.surface) }
+
+    /// Keep the absolute chart for forward uses, and preserve the original
+    /// inverse-chart behavior for reversed uses that require orientation.
+    pub(super) fn oriented_surface(&self) -> Cow<'_, S>
+    where S: Clone + Invertible {
+        if self.orientation {
+            Cow::Borrowed(self.surface())
+        } else {
+            Cow::Owned(self.surface().inverse())
+        }
+    }
+
+    pub(super) fn with_boundaries(&self, boundaries: Vec<Wire<P, C>>) -> Self {
+        Self::from_shared(
+            boundaries,
+            self.shared_surface(),
+            self.orientation,
+            self.key,
+            self.source_face,
+        )
+    }
+
+    pub(super) fn is_materializable(&self) -> bool {
+        Face::<P, C, S>::validate_boundaries(&self.boundaries).is_ok()
     }
 
     pub(super) fn try_face(&self) -> Option<Face<P, C, S>>
@@ -55,20 +91,30 @@ impl<P, C, S> BooleanRegion<P, C, S> {
         P: Clone,
         C: Clone,
         S: Clone, {
-        let mut face = Face::new(self.boundaries.clone(), self.surface.clone()).ok()?;
+        self.is_materializable()
+            .then(|| self.materialize_validated_face())
+    }
+
+    fn materialize_validated_face(&self) -> Face<P, C, S>
+    where
+        P: Clone,
+        C: Clone,
+        S: Clone, {
+        // The caller has established the same boundary invariants as Face::new.
+        let mut face = Face::new_unchecked(self.boundaries.clone(), self.surface().clone());
         if !self.orientation {
             face.invert();
         }
-        Some(face)
+        face
     }
 }
 
 pub(super) fn cancel_retraced_edge_uses<P: Clone, C: Clone>(
     boundaries: &[Wire<P, C>],
-) -> Option<(Vec<Wire<P, C>>, bool)> {
+) -> Option<Cow<'_, [Wire<P, C>]>> {
     let uses = boundaries
         .iter()
-        .flat_map(|wire| wire.iter().cloned())
+        .flat_map(|wire| wire.iter())
         .collect::<Vec<_>>();
     let mut by_edge = HashMap::<EdgeId<C>, (Vec<usize>, Vec<usize>)>::default();
     for (index, edge) in uses.iter().enumerate() {
@@ -87,7 +133,7 @@ pub(super) fn cancel_retraced_edge_uses<P: Clone, C: Clone>(
         }
     }
     if !cancelled.iter().any(|cancelled| *cancelled) {
-        return Some((boundaries.to_vec(), false));
+        return Some(Cow::Borrowed(boundaries));
     }
     let mut remaining = uses
         .into_iter()
@@ -116,34 +162,38 @@ pub(super) fn cancel_retraced_edge_uses<P: Clone, C: Clone>(
             }
             chain.push(remaining.remove(next?));
         }
-        wires.push(Wire::from(chain));
+        wires.push(chain.into_iter().cloned().collect());
     }
-    Some((wires, true))
+    Some(Cow::Owned(wires))
 }
 
 fn materialize_region_set<P: Clone, C: Clone, S: Clone>(
     regions: &[BooleanRegion<P, C, S>],
 ) -> Option<Shell<P, C, S>> {
-    let direct = regions
-        .iter()
-        .map(BooleanRegion::try_face)
-        .collect::<Option<Vec<_>>>();
-    if let Some(faces) = direct {
-        return Some(Shell::from(faces));
+    if regions.iter().all(BooleanRegion::is_materializable) {
+        return Some(Shell::from(
+            regions
+                .iter()
+                .map(BooleanRegion::materialize_validated_face)
+                .collect::<Vec<_>>(),
+        ));
     }
 
-    let mut vertices = Vec::<P>::new();
+    // These compressed repairs inspect only incidence and edge-use orientation.
+    // Keep unit geometry placeholders and borrowed surfaces; the original edge
+    // objects remain available to construct the final repaired faces.
+    let mut vertices = Vec::<()>::new();
     let mut vertex_map = HashMap::<VertexId<P>, usize>::default();
-    let mut edges = Vec::<CompressedEdge<C>>::new();
-    let mut edge_objects = Vec::<Edge<P, C>>::new();
+    let mut edges = Vec::<CompressedEdge<()>>::new();
+    let mut edge_objects = Vec::<&Edge<P, C>>::new();
     let mut edge_map = HashMap::<EdgeId<C>, usize>::default();
-    let mut faces = Vec::<CompressedFace<S>>::with_capacity(regions.len());
+    let mut faces = Vec::<CompressedFace<&S>>::with_capacity(regions.len());
 
     for region in regions {
         let mut vertex_index = |vertex: &Vertex<P>| {
             vertex_map.get(&vertex.id()).copied().unwrap_or_else(|| {
                 let index = vertices.len();
-                vertices.push(vertex.point());
+                vertices.push(());
                 vertex_map.insert(vertex.id(), index);
                 index
             })
@@ -161,9 +211,9 @@ fn materialize_region_set<P: Clone, C: Clone, S: Clone>(
                                     vertex_index(edge.absolute_front()),
                                     vertex_index(edge.absolute_back()),
                                 ),
-                                curve: edge.curve(),
+                                curve: (),
                             });
-                            edge_objects.push(edge.absolute_clone());
+                            edge_objects.push(edge);
                             edge_map.insert(edge.id(), index);
                             index
                         });
@@ -203,18 +253,17 @@ fn materialize_region_set<P: Clone, C: Clone, S: Clone>(
                 .map(|wire| {
                     wire.into_iter()
                         .map(|edge_use| {
-                            let edge = edge_objects.get(edge_use.index)?.clone();
-                            Some(if edge_use.orientation {
-                                edge
-                            } else {
-                                edge.inverse()
-                            })
+                            let mut edge = edge_objects.get(edge_use.index)?.absolute_clone();
+                            if !edge_use.orientation {
+                                edge.invert();
+                            }
+                            Some(edge)
                         })
                         .collect::<Option<Vec<_>>>()
                         .map(Wire::from)
                 })
                 .collect::<Option<Vec<_>>>()?;
-            let mut face = Face::new(boundaries, compressed_face.surface).ok()?;
+            let mut face = Face::new(boundaries, compressed_face.surface.clone()).ok()?;
             if !compressed_face.orientation {
                 face.invert();
             }
@@ -227,37 +276,36 @@ fn materialize_region_set<P: Clone, C: Clone, S: Clone>(
 pub(super) fn materialize_regions<P: Clone, C: Clone, S: Clone>(
     regions: &[BooleanRegion<P, C, S>],
 ) -> Option<Shell<P, C, S>> {
-    let mut changed = false;
-    let mut normalized = Vec::with_capacity(regions.len());
-    for region in regions {
-        let Some((boundaries, did_change)) =
-            cancel_retraced_edge_uses(region.absolute_boundaries())
-        else {
+    let mut normalized = None;
+    for (index, region) in regions.iter().enumerate() {
+        let Some(boundaries) = cancel_retraced_edge_uses(region.absolute_boundaries()) else {
             // A real retrace can still leave several valid ways to stitch the
-            // surviving directed edges. Do not guess locally: keep the original
-            // arrangement and let the final global repair see all selected regions.
+            // surviving directed edges. Leave this to global repair.
             return materialize_region_set(regions);
         };
-        changed |= did_change;
-        if boundaries.is_empty() {
-            continue;
-        }
-        if did_change {
-            normalized.push(BooleanRegion::new(
-                boundaries,
-                region.surface(),
-                region.orientation(),
-                region.key(),
-                region.source_face(),
-            ));
-        } else {
-            normalized.push(region.clone());
+        match boundaries {
+            Cow::Owned(boundaries) => {
+                let output = normalized.get_or_insert_with(|| {
+                    regions[..index]
+                        .iter()
+                        .filter(|r| !r.absolute_boundaries().is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                });
+                if !boundaries.is_empty() {
+                    output.push(region.with_boundaries(boundaries));
+                }
+            }
+            Cow::Borrowed(boundaries) => {
+                if !boundaries.is_empty()
+                    && let Some(output) = &mut normalized
+                {
+                    output.push(region.clone());
+                }
+            }
         }
     }
-    if !changed {
-        return materialize_region_set(regions);
-    }
-    materialize_region_set(&normalized)
+    materialize_region_set(normalized.as_deref().unwrap_or(regions))
 }
 
 #[derive(Clone, Debug)]
@@ -279,13 +327,13 @@ impl<P, C, S> FacesClassification<P, C, S> {
     pub(super) fn push_region(
         &mut self,
         boundaries: Vec<Wire<P, C>>,
-        surface: S,
+        surface: Arc<S>,
         orientation: bool,
         status: ShapesOpStatus,
         source_face: usize,
     ) {
         let key = self.regions.len();
-        self.regions.push(BooleanRegion::new(
+        self.regions.push(BooleanRegion::from_shared(
             boundaries,
             surface,
             orientation,
@@ -307,7 +355,7 @@ impl<P, C, S> FacesClassification<P, C, S> {
     {
         self.push_region(
             face.absolute_boundaries().clone(),
-            face.surface(),
+            Arc::new(face.surface()),
             face.orientation(),
             status,
             source_face,
@@ -448,6 +496,104 @@ impl<P, C, S> FacesClassification<P, C, S> {
 #[cfg(test)]
 mod materialization_tests {
     use super::*;
+
+    #[test]
+    fn arrangement_surface_snapshots_are_shared_but_materialized_faces_are_independent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let a = Vertex::new(());
+        let b = Vertex::new(());
+        let wire = Wire::from(vec![
+            Edge::new_unchecked(&a, &b, ()),
+            Edge::new_unchecked(&b, &a, ()),
+        ]);
+        let region = BooleanRegion::new(vec![wire], vec![1, 2, 3], true, 0, 0);
+        let sibling = region.with_boundaries(region.absolute_boundaries().clone());
+        assert!(std::ptr::eq(region.surface(), sibling.surface()));
+        let face = sibling.try_face().ok_or("valid sibling")?;
+        face.set_surface(vec![4, 5, 6]);
+        assert_eq!(region.surface(), &[1, 2, 3]);
+        assert_eq!(sibling.surface(), &[1, 2, 3]);
+        assert_eq!(face.surface(), [4, 5, 6]);
+        Ok(())
+    }
+
+    #[test]
+    fn retrace_normalization_borrows_regular_wires_and_discards_exact_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let a = Vertex::new(());
+        let b = Vertex::new(());
+        let edge = Edge::new_unchecked(&a, &b, ());
+        let regular = [Wire::from(vec![
+            edge.clone(),
+            Edge::new_unchecked(&b, &a, ()),
+        ])];
+        let normal = cancel_retraced_edge_uses(&regular).ok_or("valid wire")?;
+        assert!(matches!(normal, Cow::Borrowed(wires) if std::ptr::eq(wires, regular.as_slice())));
+        let retraced = [Wire::from(vec![edge.clone(), edge.inverse()])];
+        assert!(
+            matches!(cancel_retraced_edge_uses(&retraced), Some(Cow::Owned(wires)) if wires.is_empty())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pinched_region_repair_does_not_copy_geometry_until_face_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CloneProbe<'a>(&'a AtomicUsize);
+        impl Clone for CloneProbe<'_> {
+            fn clone(&self) -> Self {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Self(self.0)
+            }
+        }
+        let vertex_copies = AtomicUsize::new(0);
+        let edge_copies = AtomicUsize::new(0);
+        let surface_copies = AtomicUsize::new(0);
+        let vertices = [0, 1, 2, 3, 4].map(|_| Vertex::new(CloneProbe(&vertex_copies)));
+        let edge = |from: usize, to: usize| {
+            Edge::new_unchecked(&vertices[from], &vertices[to], CloneProbe(&edge_copies))
+        };
+        let valid_edges = [edge(3, 4), edge(4, 3)];
+        let pinched_edges = [edge(0, 1), edge(1, 0), edge(0, 2), edge(2, 0)];
+        let expected_ids = valid_edges
+            .iter()
+            .chain(&pinched_edges)
+            .map(Edge::id)
+            .collect::<HashSet<_>>();
+        let regions = [
+            BooleanRegion::new(
+                vec![valid_edges.into_iter().collect()],
+                CloneProbe(&surface_copies),
+                true,
+                0,
+                0,
+            ),
+            BooleanRegion::new(
+                vec![pinched_edges.into_iter().collect()],
+                CloneProbe(&surface_copies),
+                false,
+                1,
+                1,
+            ),
+        ];
+        assert!(regions[0].is_materializable());
+        assert!(!regions[1].is_materializable());
+        let shell = materialize_regions(&regions).ok_or("pinched digons can be repaired")?;
+        assert_eq!(shell.len(), 3);
+        assert_eq!(shell.iter().filter(|face| !face.orientation()).count(), 2);
+        let actual_ids = shell
+            .iter()
+            .flat_map(Face::edge_iter)
+            .map(|edge| edge.id())
+            .collect::<HashSet<_>>();
+        assert_eq!(actual_ids, expected_ids);
+        assert_eq!(vertex_copies.load(Ordering::Relaxed), 0);
+        assert_eq!(edge_copies.load(Ordering::Relaxed), 0);
+        assert_eq!(surface_copies.load(Ordering::Relaxed), shell.len());
+        Ok(())
+    }
 
     #[test]
     fn distinct_edge_digon_is_not_treated_as_retrace() {

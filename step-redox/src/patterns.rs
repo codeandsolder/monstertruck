@@ -9,7 +9,8 @@ use crate::step_entities::{
     styled_items_by_target as style_records_by_target,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, simple_record,
+    simple_record_mut,
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -608,7 +609,7 @@ fn detect_implicit_identity_site(
         return None;
     }
 
-    let rep_map = simple_record(entities.get(*index.get(&key.representation_map)?)?)?;
+    let rep_map = simple_record(indexed_entity(key.representation_map, entities, index)?)?;
     if rep_map.name != "REPRESENTATION_MAP" {
         return None;
     }
@@ -621,8 +622,8 @@ fn detect_implicit_identity_site(
         return None;
     }
     let source_representation = entity_ref_value(map_params.get(1)?)?;
-    let source = simple_record(entities.get(*index.get(&source_representation)?)?)?;
-    let parent = simple_record(entities.get(*index.get(&key.parent_representation)?)?)?;
+    let source = simple_record(indexed_entity(source_representation, entities, index)?)?;
+    let parent = simple_record(indexed_entity(key.parent_representation, entities, index)?)?;
     let Parameter::List(source_params) = &source.parameter else {
         return None;
     };
@@ -825,13 +826,8 @@ fn collect_resize_templates(
             bail!("mapped pattern has inconsistent length contexts");
         }
         let record = simple_record(
-            entities
-                .get(
-                    *index
-                        .get(&item)
-                        .ok_or_else(|| anyhow::anyhow!("missing mapped item #{item}"))?,
-                )
-                .ok_or_else(|| anyhow::anyhow!("mapped item #{item} is complex"))?,
+            indexed_entity(item, entities, index)
+                .ok_or_else(|| anyhow::anyhow!("missing or stale mapped item #{item}"))?,
         )
         .ok_or_else(|| anyhow::anyhow!("mapped item #{item} is complex"))?;
         if record.name != "MAPPED_ITEM" {
@@ -870,13 +866,8 @@ fn collect_placement_template(
     template_axis_tail: &mut Option<(Parameter, Parameter)>,
 ) -> Result<()> {
     let target_record = simple_record(
-        entities
-            .get(
-                *index
-                    .get(&target)
-                    .ok_or_else(|| anyhow::anyhow!("missing target #{target}"))?,
-            )
-            .ok_or_else(|| anyhow::anyhow!("target #{target} is complex"))?,
+        indexed_entity(target, entities, index)
+            .ok_or_else(|| anyhow::anyhow!("missing or stale target #{target}"))?,
     )
     .ok_or_else(|| anyhow::anyhow!("target #{target} is complex"))?;
     if target_record.name != "AXIS2_PLACEMENT_3D" {
@@ -923,11 +914,10 @@ fn validate_parent_contains_pattern(
     pattern: &InstancePattern,
     index: &HashMap<u64, usize>,
 ) -> Result<()> {
-    let parent_idx = *index
-        .get(&pattern.parent_representation)
+    let entity = indexed_entity(pattern.parent_representation, entities, index)
         .ok_or_else(|| anyhow::anyhow!("missing parent representation"))?;
-    let parent = simple_record(&entities[parent_idx])
-        .ok_or_else(|| anyhow::anyhow!("parent representation is complex"))?;
+    let parent =
+        simple_record(entity).ok_or_else(|| anyhow::anyhow!("parent representation is complex"))?;
     let Parameter::List(params) = &parent.parameter else {
         bail!("parent representation has non-list parameters");
     };
@@ -1076,11 +1066,10 @@ fn rewrite_reused_pattern_item(
     style: u64,
 ) -> Result<(u64, u64)> {
     let current_index = build_index(entities);
-    let idx = *current_index
-        .get(&item)
+    let entity = crate::step_graph::indexed_entity_mut(item, entities, &current_index)
         .ok_or_else(|| anyhow::anyhow!("mapped item disappeared during rewrite"))?;
-    let record = simple_record_mut(&mut entities[idx])
-        .ok_or_else(|| anyhow::anyhow!("mapped item became complex"))?;
+    let record =
+        simple_record_mut(entity).ok_or_else(|| anyhow::anyhow!("mapped item became complex"))?;
     let Parameter::List(params) = &mut record.parameter else {
         bail!("mapped item parameters changed shape");
     };
@@ -1126,10 +1115,13 @@ fn rewrite_pattern_references(
     new_styles: &[u64],
 ) -> Result<()> {
     let current_index = build_index(entities);
-    let idx = *current_index
-        .get(&pattern.parent_representation)
-        .ok_or_else(|| anyhow::anyhow!("parent representation disappeared"))?;
-    rewrite_ref_sequence(&mut entities[idx], 1, &pattern.item_ids, new_items)?;
+    let entity = crate::step_graph::indexed_entity_mut(
+        pattern.parent_representation,
+        entities,
+        &current_index,
+    )
+    .ok_or_else(|| anyhow::anyhow!("parent representation disappeared"))?;
+    rewrite_ref_sequence(entity, 1, &pattern.item_ids, new_items)?;
     rewrite_presentation_style_lists(entities, old_style_ids, new_styles);
     Ok(())
 }
@@ -1548,7 +1540,7 @@ fn target_frame(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [[f64; 3]; 3])> {
-    let record = simple_record(entities.get(*index.get(&target)?)?)?;
+    let record = simple_record(indexed_entity(target, entities, index)?)?;
     match record.name.as_str() {
         "AXIS2_PLACEMENT_3D" => {
             let Parameter::List(params) = &record.parameter else {

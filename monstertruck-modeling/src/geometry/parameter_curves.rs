@@ -5,11 +5,11 @@
 use super::content_hash::content_hash64;
 use super::{
     BoundedCurve, BsplineCurve, BsplineSurface, CompressedTrimmedShell, CompressedTrimmedSolid,
-    Curve, Curve2D, ExactParameterBoundary2D, HashMap, InnerSpace, KERNEL_EPSILON, KnotVector,
-    Line, Matrix4, MetricSpace, NurbsCurve, NurbsSurface, ParameterCurve, ParameterDivision1D,
-    ParametricCurve, ParametricCurve3D, ParametricSurface, Point2, Point3, Processor, RefCell,
-    RevolutionSurface, SearchNearestParameter, SearchParameter, Shell, Solid, Surface, Tolerance,
-    TrimmedShell, TrimmedSolid, Vector3, Vector4, iter,
+    Curve, Curve2D, ExactParameterBoundary2D, HashMap, KnotVector, Line, Matrix4, NurbsCurve,
+    NurbsSurface, ParameterCurve, ParameterDivision1D, ParametricCurve, ParametricCurve3D,
+    ParametricSurface, Point2, Point3, Processor, RefCell, RevolutionSurface,
+    SearchNearestParameter, SearchParameter, Shell, Solid, Surface, Tolerance, TrimmedShell,
+    TrimmedSolid, Vector3, Vector4, iter,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator, TrimmedFace};
@@ -26,17 +26,6 @@ pub(super) fn line_points(line: Line<Point2>, tolerance: f64) -> Vec<Point2> {
     line.parameter_division(line.range_tuple(), tolerance).1
 }
 
-fn point_segment_distance2_2d(point: Point2, start: Point2, end: Point2) -> f64 {
-    let edge = end - start;
-    let len2 = edge.magnitude2();
-    if len2 <= KERNEL_EPSILON * KERNEL_EPSILON {
-        point.distance2(start)
-    } else {
-        let t = ((point - start).dot(edge) / len2).clamp(0.0, 1.0);
-        point.distance2(start + edge * t)
-    }
-}
-
 fn points_are_linear_2d(
     points: impl IntoIterator<Item = Point2>,
     start: Point2,
@@ -47,9 +36,10 @@ fn points_are_linear_2d(
     // threshold silently to the default kernel epsilon.
     tolerance.is_finite()
         && tolerance >= 0.0
-        && points
-            .into_iter()
-            .all(|point| point_segment_distance2_2d(point, start, end) <= tolerance.powi(2))
+        && points.into_iter().all(|point| {
+            monstertruck_core::point_segment_distance_squared(point, start, end)
+                <= tolerance.powi(2)
+        })
 }
 
 fn homogeneous_point2(control: Vector3) -> Option<Point2> {
@@ -471,6 +461,7 @@ impl ToCompressedTrimmedParameterCurves for Solid {
 mod surface_identity_tests {
     use super::*;
     use crate::{IncludeCurve, ParameterBoundary2D, Plane, SurfaceCurve};
+    use monstertruck_core::tolerance::KERNEL_EPSILON;
     use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
 
     #[test]

@@ -65,9 +65,7 @@ where
     /// assert_near!(line.distance_to_point_as_segment(pt), 4.0);
     /// ```
     pub fn distance_to_point_as_segment(self, point: P) -> f64 {
-        let (u, v) = (point - self.0, self.1 - self.0);
-        let t = f64::clamp(u.dot(v) / v.dot(v), 0.0, 1.0);
-        (u - v * t).magnitude()
+        monstertruck_core::point_segment_distance_squared(point, self.0, self.1).sqrt()
     }
 }
 

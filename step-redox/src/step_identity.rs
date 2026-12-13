@@ -206,7 +206,7 @@ impl ExactSourceClosure {
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
     ) -> Option<Self> {
-        use crate::step_graph::{entity_id, rewrite_entity_refs, visit_entity_refs};
+        use crate::step_graph::{indexed_entity, rewrite_entity_refs, visit_entity_refs};
 
         // An ambiguous entity namespace cannot establish exact identity.
         if index.len() != entities.len() {
@@ -217,8 +217,8 @@ impl ExactSourceClosure {
         let mut closure = Vec::new();
         let mut cursor = 0;
         while let Some(&id) = order.get(cursor) {
-            let entity = entities.get(*index.get(&id)?)?;
-            if entity_id(entity) != id || !closed_finite_entity(entity) {
+            let entity = indexed_entity(id, entities, index)?;
+            if !closed_finite_entity(entity) {
                 return None;
             }
             visit_entity_refs(entity, &mut |child| {

@@ -13,7 +13,7 @@ categories = ["graphics"]
 [features]
 analyzers = ["robust"]
 filters = []
-tessellation = ["spade", "robust", "filters"]
+tessellation = ["spade", "robust", "filters", "dep:monstertruck-planar"]
 # Legacy-VTK mesh I/O, off by default: it is only needed to write `.vtu`.
 # `vtkio` no longer drags `lz4_flex` (RUSTSEC-2026-0041) -- the workspace
 # dependency drops its compression feature, so the advisory is absent from the
@@ -22,6 +22,7 @@ vtk = ["vtkio"]
 default = ["analyzers", "filters", "tessellation"]
 
 [dependencies]
+monstertruck-planar = { workspace = true, optional = true }
 # `web_time::Instant` is `std::time::Instant` on native and falls back
 # to `performance.now()` on wasm32-unknown-unknown (where std::time::*
 # panics).
