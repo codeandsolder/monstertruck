@@ -709,10 +709,10 @@ fn intersections_between_line_polyline(
         else {
             return vec;
         };
-        if line.distance_to_point(first).so_small() {
+        if line.distance_to_point(first).near(&0.0) {
             vec.remove(0);
         }
-        if line.distance_to_point(last).so_small() {
+        if line.distance_to_point(last).near(&0.0) {
             vec.pop();
         }
     }
