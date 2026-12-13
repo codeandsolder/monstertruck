@@ -22,7 +22,8 @@ pub enum Archive {
 pub struct Fixture {
     pub filename: Option<String>,
     sha256: String,
-    url: String,
+    url: Option<String>,
+    local_step: Option<PathBuf>,
     #[serde(default)]
     fallback_urls: Vec<String>,
     bundled_gzip: Option<PathBuf>,
@@ -159,7 +160,8 @@ fn download(spec: &Fixture, destination: &Path, expected: Option<&str>) -> Resul
             .redirect(wreq::redirect::Policy::limited(10))
             .build()?;
         let mut errors = Vec::new();
-        for url in std::iter::once(&spec.url).chain(&spec.fallback_urls) {
+        let primary = spec.url.as_ref().context("remote fixture has no URL")?;
+        for url in std::iter::once(primary).chain(&spec.fallback_urls) {
             match download_one(&client, url, destination, expected).await {
                 Ok(()) => return Ok(()),
                 Err(error) => errors.push(format!("{url}: {error:#}")),
@@ -176,6 +178,27 @@ pub fn fetch(name: &str, spec: &Fixture, base: &Path, cache: &Path) -> Result<Pa
         .clone()
         .unwrap_or_else(|| format!("{name}.step"));
     let path = cache.join(safe_filename(&filename)?);
+    if let Some(relative) = &spec.local_step {
+        ensure!(
+            spec.url.is_none()
+                && spec.fallback_urls.is_empty()
+                && spec.bundled_gzip.is_none()
+                && spec.bundled_archive.is_none()
+                && spec.archive.is_none()
+                && spec.archive_filename.is_none()
+                && spec.archive_sha256.is_none()
+                && spec.member.is_none(),
+            "local synthetic STEP fixture must not specify a remote or archive source"
+        );
+        let source = bundled_path(base, relative)?;
+        // Local synthetic inputs are authoritative, even when a previous
+        // cache entry exists. Never silently substitute a downloaded model.
+        verify(&source, &spec.sha256)?;
+        if !cached(&path, Some(&spec.sha256))? {
+            install_verified(&path, File::open(source)?, Some(&spec.sha256))?;
+        }
+        return Ok(path);
+    }
     if cached(&path, Some(&spec.sha256))? {
         return Ok(path);
     }
@@ -259,6 +282,60 @@ mod tests {
         fetch("part", &spec, root.path(), &cache)?;
         assert_eq!(fs::read(path)?, bytes);
         assert_eq!(fs::read_dir(cache)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn local_synthetic_fixture_is_verified_even_with_a_warm_cache() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let cache = root.path().join("cache");
+        let bytes = b"ISO-10303-21; END-ISO-10303-21;";
+        let expected = hex::encode(Sha256::digest(bytes));
+        let local = root.path().join("part.step");
+        fs::write(&local, bytes)?;
+        let value = serde_json::json!({
+            "filename": "part.step",
+            "sha256": expected,
+            "local_step": "part.step"
+        });
+        let spec: Fixture = serde_json::from_value(value.clone())?;
+        let cached_path = fetch("part", &spec, root.path(), &cache)?;
+        assert_eq!(fs::read(&cached_path)?, bytes);
+        fs::write(&cached_path, b"corrupt cache")?;
+        assert_eq!(fs::read(fetch("part", &spec, root.path(), &cache)?)?, bytes);
+        fs::write(&local, b"changed authoritative source")?;
+        assert!(fetch("part", &spec, root.path(), &cache).is_err());
+        assert_eq!(fs::read(&cached_path)?, bytes);
+        let mut mixed = value;
+        mixed["url"] = serde_json::json!("https://invalid.example");
+        let spec: Fixture = serde_json::from_value(mixed)?;
+        assert!(fetch("part", &spec, root.path(), &cache).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn generated_zip_fixture_acquires_the_exact_member() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let bytes = b"ISO-10303-21; END-ISO-10303-21;";
+        let archive = root.path().join("parts.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&archive)?);
+        writer.start_file("other.step", zip::write::SimpleFileOptions::default())?;
+        writer.write_all(b"wrong member")?;
+        writer.start_file("part.step", zip::write::SimpleFileOptions::default())?;
+        writer.write_all(bytes)?;
+        writer.finish()?;
+        let spec: Fixture = serde_json::from_value(serde_json::json!({
+            "url": "https://invalid.example",
+            "filename": "part.step",
+            "sha256": hex::encode(Sha256::digest(bytes)),
+            "archive": "zip",
+            "archive_filename": "parts.zip",
+            "archive_sha256": digest(&archive)?,
+            "bundled_archive": "parts.zip",
+            "member": "part.step"
+        }))?;
+        let path = fetch("part", &spec, root.path(), &root.path().join("cache"))?;
+        assert_eq!(fs::read(path)?, bytes);
         Ok(())
     }
 

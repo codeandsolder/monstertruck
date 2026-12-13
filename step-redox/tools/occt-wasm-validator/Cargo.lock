@@ -1362,7 +1362,7 @@ dependencies = [
 [[package]]
 name = "occt-wasm"
 version = "8.3.1"
-source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=635c2e5e3ac492353dba7c471dfd97e24383f2a0#635c2e5e3ac492353dba7c471dfd97e24383f2a0"
+source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=f2a00d2f7c71015e0ec6d259d3cb55debe92058a#f2a00d2f7c71015e0ec6d259d3cb55debe92058a"
 dependencies = [
  "brotli",
  "thiserror",
@@ -2532,7 +2532,7 @@ dependencies = [
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=b60a124815f80faf8126cb40bc92c001c29eb30e#b60a124815f80faf8126cb40bc92c001c29eb30e"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=65b4463e0c4fecaad255cd4fcfe4cc8642ee1f92#65b4463e0c4fecaad255cd4fcfe4cc8642ee1f92"
 dependencies = [
  "base64",
  "btls",

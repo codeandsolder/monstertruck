@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,8 +23,9 @@ jobs:
       timeout-minutes: 90
       command: |
         cargo check --locked --manifest-path step-redox/fuzz/Cargo.toml --bins
-        cargo test --locked -p step-redox --lib --bin step-validate-semantics --features cad-kernel-monstertruck
-        cargo test --locked -p monstertruck-recovery-preview --lib
+        # Recovery is CPU-bound. Share one feature-resolved test build,
+        # retaining assertions and overflow checks in optimized test code.
+        cargo test --locked -p step-redox -p monstertruck-inspection-model -p monstertruck-recovery-preview -p monstertruck-lod-preview --lib --bin step-validate-semantics --features step-redox/cad-kernel-monstertruck --config profile.test.opt-level=2 --config profile.test.debug=0
         cargo check --locked -p monstertruck-meshing --no-default-features --features analyzers
         cargo check --locked -p monstertruck-meshing --no-default-features --features filters
         cargo check --locked -p monstertruck-meshing --no-default-features --features tessellation
@@ -115,15 +116,15 @@ jobs:
       - name: Build the independently runnable validator
         if: steps.scope.outputs.required == 'true'
         run: cargo build --locked --release --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml --target-dir "$RUNNER_TEMP/occt-validator"
-      - name: Verify real bundled fixtures and manifest-to-render execution
+      - name: Verify synthetic fixtures and manifest-to-render execution
         if: steps.scope.outputs.required == 'true'
         run: |
           set -euo pipefail
           validator="$RUNNER_TEMP/occt-validator/release/step-redox-occt-wasm-validator"
-          "$validator" fetch-fixtures --manifest step-redox/validation/fixtures.json --cache "$RUNNER_TEMP/step-fixtures" --case compact_header_2x24 --case compact_te_3_353293_4
-          jq '.cases = [.cases[] | select(.name == "compact_te_3_353293_4") | .command = ["{step_redox}", "{input}", "{output}"]]' step-redox/validation/fixtures.json > "$RUNNER_TEMP/smoke-manifest.json"
-          "$validator" run --manifest "$RUNNER_TEMP/smoke-manifest.json" --cache "$RUNNER_TEMP/step-fixtures" --out "$RUNNER_TEMP/step-compare" --step-redox /bin/cp
-          jq -e 'length == 1 and .[0].pass and (.[0].comparison.renders | length == 8)' "$RUNNER_TEMP/step-compare/report.json"
+          manifest=step-redox/validation/synthetic-smoke.json
+          "$validator" fetch-fixtures --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures" --case box --case nested_boss
+          "$validator" run --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures" --out "$RUNNER_TEMP/step-compare" --step-redox /bin/cp --case box --case nested_boss
+          jq -e 'length == 2 and all(.[]; .pass and (.comparison.renders | length == 8))' "$RUNNER_TEMP/step-compare/report.json"
       - name: Retain the qualified validator for fixture differential testing
         if: steps.scope.outputs.required == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -137,7 +138,7 @@ jobs:
         uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
   merge-gate:
     name: CI merge gate
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     needs: [native, wasm, readme, source-quality, duplicates, validate]
     uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
     with:

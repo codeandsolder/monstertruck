@@ -209,24 +209,25 @@ mod tests {
     use crate::cad_recovery::rebuilt_kernel_boundary_matches_source;
 
     #[test]
-    fn source_cap_cover_recovers_bent_sheets() -> Result<()> {
-        for (bytes, id, count) in [
+    fn source_cap_cover_recovers_orthogonal_bent_strips() -> Result<()> {
+        let kernel = MonstertruckKernel::project_standard();
+        for (bytes, count) in [
             (
-                include_bytes!("../../validation/fixtures/native_cap_cover_0712fbbd.step")
-                    .as_slice(),
-                101,
+                include_bytes!("../../validation/fixtures/synthetic_double_bend.step").as_slice(),
                 2,
             ),
             (
-                include_bytes!("../../validation/fixtures/native_centered_cap_1968bb53.step")
+                include_bytes!("../../validation/fixtures/synthetic_three_axis_bend.step")
                     .as_slice(),
-                115,
                 3,
             ),
         ] {
-            let kernel = MonstertruckKernel::project_standard();
             let parsed = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
             let entities = &parsed.data[0].entities;
+            let ids = crate::brep::manifold_solid_ids(entities);
+            let &[id] = ids.as_slice() else {
+                anyhow::bail!("expected exactly one authored bent solid");
+            };
             let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1);
             assert_eq!(

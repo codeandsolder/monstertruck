@@ -2006,10 +2006,7 @@ mod tests {
                 15,
                 include_bytes!("../validation/fixtures/native_conical_frustum.step").as_slice(),
             ),
-            (
-                1202,
-                include_bytes!("../validation/fixtures/native_relief_box_0b5fc9e7.step").as_slice(),
-            ),
+            (15, crate::test_fixtures::BATCHED_SPLINE_RELIEFS),
         ];
         for (solid, source) in fixtures {
             let parsed = monstertruck_io::step::load::ParsedStepSource::parse(source)?.exchange;

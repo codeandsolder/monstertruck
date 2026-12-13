@@ -4,7 +4,8 @@ use super::{EvidenceFloor, FaceGeom, Row, noncartesian_frame};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FaceClass {
@@ -45,7 +46,7 @@ fn local_shape_agrees(a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
 /// caller; no choice here can authorize an edit.
 fn bounded_groups<T>(
     observations: impl IntoIterator<Item = T>,
-    compatible: impl Fn(&T, &T) -> bool,
+    mut compatible: impl FnMut(&T, &T) -> bool,
 ) -> Vec<Vec<T>> {
     let mut groups = Vec::<Vec<T>>::new();
     for observation in observations {
@@ -61,10 +62,30 @@ fn bounded_groups<T>(
     groups
 }
 
+/// Shape comparisons do not depend on the candidate axis, pitch or selected
+/// subset: projection changes only world-space bounds, centers and spans.
+/// Cache the original continuous predicate, not a quantized shape signature
+/// or a group membership (complete-link groups depend on the subset).
+#[derive(Default)]
+pub(super) struct ShapeAgreementCache {
+    pairs: FxHashMap<(u64, u64, u64), bool>,
+}
+
+impl ShapeAgreementCache {
+    fn agrees(&mut self, a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
+        let key = (a.id.min(b.id), a.id.max(b.id), tolerance.to_bits());
+        *self
+            .pairs
+            .entry(key)
+            .or_insert_with(|| local_shape_agrees(a, b, tolerance))
+    }
+}
+
 pub(super) fn intrinsic_groups<'a>(
     faces: impl Iterator<Item = &'a FaceGeom>,
     tolerance: f64,
     min_instances: usize,
+    cache: &mut ShapeAgreementCache,
 ) -> Vec<Vec<u64>> {
     let mut classes = BTreeMap::<FaceClass, Vec<&FaceGeom>>::new();
     for face in faces {
@@ -74,7 +95,7 @@ pub(super) fn intrinsic_groups<'a>(
     for mut faces in classes.into_values() {
         faces.sort_unstable_by_key(|face| face.id);
         groups.extend(
-            bounded_groups(faces, |a, b| local_shape_agrees(a, b, tolerance))
+            bounded_groups(faces, |a, b| cache.agrees(a, b, tolerance))
                 .into_iter()
                 .filter(|group| group.len() >= min_instances)
                 .map(|group| group.into_iter().map(|face| face.id).collect::<Vec<_>>()),
@@ -88,7 +109,7 @@ pub(super) fn intrinsic_groups<'a>(
 /// every frame. Project just these centers for axis voting; only the
 /// selected lattice needs a fully reprojected boundary extent.
 pub(super) fn translation_rows(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     frame: [[f64; 3]; 3],
     tolerance: f64,
@@ -165,7 +186,7 @@ const fn ordered_coordinate(value: f64) -> u64 {
 }
 
 fn collect_displacements(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     tolerance: f64,
 ) -> Vec<Displacement> {
@@ -199,7 +220,7 @@ fn collect_displacements(
 /// the actual test is the transverse error of the original displacement.
 /// Both signs are searched to avoid any hemisphere-boundary discontinuity.
 pub(super) fn proposed_axes(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     tolerance: f64,
     floor: EvidenceFloor,
@@ -268,7 +289,7 @@ struct GapClass {
 
 type Census = BTreeMap<GapClass, Vec<(f64, u64)>>;
 
-fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
+fn census(geoms: &FxHashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
     let mut out = Census::new();
     for id in ids {
         let face = &geoms[id];
@@ -285,16 +306,27 @@ fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
     out
 }
 
-fn same_census(a: &Census, b: &Census, tolerance: f64) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|((ak, av), (bk, bv))| {
-            ak == bk
-                && av.len() == bv.len()
-                && av
-                    .iter()
-                    .zip(bv)
-                    .all(|(a, b)| (a.0 - b.0).abs() <= tolerance)
-        })
+/// Maximum deviation across aligned census members. A single comparison
+/// supplies both numerical and source-accuracy votes; mismatched classes
+/// or nonfinite differences cannot support either census.
+fn census_deviation(a: &Census, b: &Census) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut maximum = 0.0_f64;
+    for ((ak, av), (bk, bv)) in a.iter().zip(b) {
+        if ak != bk || av.len() != bv.len() {
+            return None;
+        }
+        for (a, b) in av.iter().zip(bv) {
+            let difference = (a.0 - b.0).abs();
+            if difference.is_nan() {
+                return None;
+            }
+            maximum = maximum.max(difference);
+        }
+    }
+    Some(maximum)
 }
 
 /// Pick the most-supported continuous gap census, then select matching
@@ -302,7 +334,7 @@ fn same_census(a: &Census, b: &Census, tolerance: f64) -> bool {
 /// wins over unrelated same-span faces. The complete bounded proof still
 /// checks the selected patch, including its shared site seams.
 pub(super) fn gap_membership(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     candidates: &[Vec<u64>],
     axis: usize,
     pitch: f64,
@@ -312,19 +344,32 @@ pub(super) fn gap_membership(
         .iter()
         .map(|ids| census(geoms, ids, axis))
         .collect::<Vec<_>>();
-    let Some((reference_index, reference)) = censuses.iter().enumerate().max_by_key(|(i, a)| {
-        let votes = censuses
-            .iter()
-            .filter(|b| same_census(a, b, tolerance))
-            .count();
-        let exact = censuses
-            .iter()
-            .filter(|b| same_census(a, b, NUMERICAL_GEOMETRY_TOL_MM))
-            .count();
-        (votes, exact, std::cmp::Reverse(*i))
-    }) else {
+    let mut votes = vec![(0usize, 0usize); censuses.len()];
+    // Census agreement is symmetric. Compare each unordered pair once,
+    // retaining self-votes and the original earliest-index tie break.
+    for (i, a) in censuses.iter().enumerate() {
+        for (j, b) in censuses.iter().enumerate().skip(i) {
+            let Some(deviation) = census_deviation(a, b) else {
+                continue;
+            };
+            let within = usize::from(deviation <= tolerance);
+            let exact = usize::from(deviation <= NUMERICAL_GEOMETRY_TOL_MM);
+            votes[i].0 += within;
+            votes[i].1 += exact;
+            if i != j {
+                votes[j].0 += within;
+                votes[j].1 += exact;
+            }
+        }
+    }
+    let Some((reference_index, _)) = votes
+        .into_iter()
+        .enumerate()
+        .max_by_key(|&(i, (within, exact))| (within, exact, std::cmp::Reverse(i)))
+    else {
         return Vec::new();
     };
+    let reference = &censuses[reference_index];
     censuses
         .iter()
         .enumerate()
@@ -345,21 +390,32 @@ pub(super) fn gap_membership(
                 let mut used = vec![false; row.len()];
                 for &(span, id) in source {
                     let expected = add(geoms[&id].center, shift);
-                    let candidate = row
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, (other_span, _))| {
-                            !used[*j] && (span - other_span).abs() <= tolerance
+                    // Census rows are sorted by span. Use the same subtraction
+                    // as the narrow-phase tolerance check to preserve endpoints.
+                    let lo = row.partition_point(|&(other, _)| span - other > tolerance);
+                    let hi = row.partition_point(|&(other, _)| other - span <= tolerance);
+                    let candidate = (lo..hi)
+                        .filter(|&j| !used[j])
+                        .filter_map(|j| {
+                            let (other_span, other_id) = row[j];
+                            let error = (span - other_span).abs();
+                            (error <= tolerance).then(|| {
+                                (
+                                    j,
+                                    other_id,
+                                    distance(expected, geoms[&other_id].center),
+                                    error,
+                                )
+                            })
                         })
-                        .min_by(|(_, a), (_, b)| {
-                            distance(expected, geoms[&a.1].center)
-                                .total_cmp(&distance(expected, geoms[&b.1].center))
-                                .then_with(|| (span - a.0).abs().total_cmp(&(span - b.0).abs()))
+                        .min_by(|a, b| {
+                            a.2.total_cmp(&b.2)
+                                .then_with(|| a.3.total_cmp(&b.3))
                                 .then_with(|| a.1.cmp(&b.1))
                         });
-                    if let Some((j, (_, id))) = candidate {
+                    if let Some((j, id, _, _)) = candidate {
                         used[j] = true;
-                        selected.push(*id);
+                        selected.push(id);
                     }
                 }
             }

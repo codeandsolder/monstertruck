@@ -60,12 +60,14 @@ jobs:
             --cache "$RUNNER_TEMP/step-fixtures" \
             --out "$RUNNER_TEMP/step-validation/semantic-probes" \
             --step-redox "$RUNNER_TEMP/step-recovery/release/step-redox"
-      - name: Preserve CAD validation reports and renders
+      - name: Preserve CAD validation reports (not source-derived models)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: step-validation
-          path: ${{ runner.temp }}/step-validation
+          path: |
+            ${{ runner.temp }}/step-validation/**/*.json
+            ${{ runner.temp }}/step-validation/summary.md
           retention-days: 7
           if-no-files-found: warn
       - name: Finalize mandatory sccache

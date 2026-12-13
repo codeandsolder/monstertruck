@@ -283,19 +283,17 @@ mod tests {
     #[test]
     fn multi_axis_sheet_source_recovery() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let cases: &[(&[u8], u64)] = &[
-            (
-                include_bytes!("../../validation/fixtures/native_multiaxis_sheet_67a9092b.step"),
-                217,
-            ),
-            (
-                include_bytes!("../../validation/fixtures/native_multiaxis_sheet_844ae71b.step"),
-                190,
-            ),
+        let cases: &[&[u8]] = &[
+            include_bytes!("../../validation/fixtures/synthetic_formed_sheet_tab.step"),
+            include_bytes!("../../validation/fixtures/synthetic_formed_sheet_wide_tab.step"),
         ];
-        for &(bytes, id) in cases {
+        for &bytes in cases {
             let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
             let entities = &source.data[0].entities;
+            let ids = crate::brep::manifold_solid_ids(entities);
+            let &[id] = ids.as_slice() else {
+                anyhow::bail!("expected one authored formed sheet");
+            };
             let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1);
             assert_eq!(

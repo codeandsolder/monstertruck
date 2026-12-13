@@ -304,7 +304,7 @@ mod survey {
             let checkpoint = output.with_extension("cases.jsonl");
             std::fs::write(
                 &first,
-                include_bytes!("../../validation/fixtures/native_staged_rectangular_loft.step"),
+                include_bytes!("../../validation/fixtures/synthetic_beveled_bar.step"),
             )?;
             let run_survey = |resume| {
                 run(&Cli {

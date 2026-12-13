@@ -636,38 +636,35 @@ mod tests {
     use crate::kernel_topology::{SourceTopologyEditor, plan_source_edge_treatment_transaction};
 
     #[test]
-    fn real_te_closed_perimeter_is_one_native_topology_transaction() -> Result<()> {
-        // Existing bundled, SHA-pinned manufacturer source. No synthetic
-        // source geometry or manually adjusted candidate parameters.
-        let bytes = super::super::te_treatment_fixture()?;
+    fn synthetic_closed_perimeters_are_one_native_topology_transaction() -> Result<()> {
+        let bytes = super::super::COUPLED_ROUNDS_FIXTURE;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange,
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
         let inspected = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let loaded = inspected
-            .solids
-            .iter()
-            .find(|s| s.source.id == 9354)
-            .context("TE source solid absent")?;
+        let [loaded] = inspected.solids.as_slice() else {
+            anyhow::bail!("expected one authored solid");
+        };
+        let id = loaded.source.id;
         let provenance = loaded
             .topology_provenance
             .as_ref()
-            .context("TE source has no stable topology")?;
+            .context("authored source has no stable topology")?;
         let entities = &document.as_ref().data[loaded.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
         let all = crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
             entities,
             &index,
-            &std::collections::HashSet::from([9354]),
+            &std::collections::HashSet::from([id]),
         );
         let reduced = ReducedSolid::from_step(
-            9354,
+            id,
             entities,
             &index,
             monstertruck_io::step::load::StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(9354, entities, &index),
+            crate::source_accuracy::source_recovery_tolerance_mm(id, entities, &index),
         )
         .context("missing reduced source")?;
         let refs = all.iter().collect::<Vec<_>>();
@@ -675,11 +672,6 @@ mod tests {
         assert_eq!(groups.len(), 3);
         assert!(groups.iter().all(|group| group.len() == 8));
         assert_eq!(other.len(), all.len() - 24);
-        assert!(
-            groups
-                .iter()
-                .any(|group| group.iter().any(|e| e.treatment_face_id == 7893))
-        );
         let mut selected = groups.into_iter().flatten().cloned().collect::<Vec<_>>();
         // Prove all three perimeters in one transaction, independently of
         // candidate ordering. Larger-radius candidate carriers must survive.
@@ -721,7 +713,7 @@ mod tests {
         let edited = kernel.edit_source_topology(&document, loaded.source, &[patch])?;
         let summary = kernel.inspect_edited_source(&edited)?;
         assert_eq!(summary.boundary_shells, 1);
-        assert_eq!(summary.faces, 285);
+        assert_eq!(summary.faces, 19);
         assert_eq!(
             summary
                 .retained_source_topology
