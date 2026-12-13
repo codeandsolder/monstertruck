@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn authored_intersection_edges_fit_only_the_full_physical_budget() -> Result<()> {
         let authored = crate::test_fixtures::authored_near_budget_cylinder_intersections()?;
-        super::super::certify_manufacturer_intersection_edges(
+        super::super::certify_authored_intersection_edges(
             authored.source.as_bytes(),
             authored.solid_id,
             &authored.edges,

@@ -1817,6 +1817,27 @@ proc split_and_open_rings {} {
     export_fixture synthetic_multi_open_rings sector
 }
 
+# Independently rounded annulus with two unequal toroidal shoulders.
+# An open radial slot intersects both shoulders on both side planes.
+proc torus_slot {} {
+    polyline bottom 2 0 0 3.75 0 0
+    circle c0 3.75 0 .25 0 -1 0 1 0 0 .25
+    mkedge lower c0 [expr {-acos(-1)/2}] 0
+    polyline wall 4 0 .25 4 0 3.65
+    circle c1 3.65 0 3.65 0 -1 0 1 0 0 .35
+    mkedge upper c1 0 [expr {acos(-1)/2}]
+    polyline rest 3.65 0 4 2 0 4 2 0 0
+    wire profile bottom lower wall upper rest
+    mkplane f profile
+    revol host f 0 0 0 0 0 1 360
+    box cutter 1.5 -.4 -1 4 .8 6
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_torus_slot body
+    encode_3d_carriers synthetic_torus_slot.step
+}
+
+
 if {[catch {
     rational_prism
     relief
@@ -1862,6 +1883,7 @@ if {[catch {
     oblique_round_relief
     radial_slot
     split_and_open_rings
+    torus_slot
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

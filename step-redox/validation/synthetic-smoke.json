@@ -462,6 +462,12 @@
       "local_step": "fixtures/synthetic_multi_open_rings.step",
       "sha256": "c2db6e4b9985b80e8696a761b2250795914cf170f68ccfd87a24357ab3337e64",
       "source_note": "Independent 11-face 120-degree sector of the stepped annulus with the same three treatment families as open arcs, closed by two radial planes."
+    },
+    "torus_slot": {
+      "filename": "synthetic_torus_slot.step",
+      "local_step": "fixtures/synthetic_torus_slot.step",
+      "sha256": "bca212c35edda5e6e4a5cfefb7391a72aa5380ed553e3ea43d47867b14269129",
+      "source_note": "Independent turned annulus, bore radius 2, outside radius 4, height 4, lower round .25 and upper round .35, cut by radial slot y \u00b1.4. Four bounded noncircular plane/torus intersections."
     }
   },
   "cases": [
