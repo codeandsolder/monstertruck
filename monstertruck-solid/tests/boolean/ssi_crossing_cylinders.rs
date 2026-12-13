@@ -171,12 +171,14 @@ fn assert_crossing_material(result: &Solid) -> Result<()> {
     let removed_volume = (0..n)
         .map(|i| {
             let y = dy.mul_add(f64::from(i) + 0.5, CUT_Y - CUT_RADIUS);
-            let width = (HOST_RADIUS * HOST_RADIUS - y * y).sqrt() * 2.;
-            let height = (CUT_RADIUS * CUT_RADIUS - (y - CUT_Y).powi(2)).sqrt() * 2.;
+            let width = y.mul_add(-y, HOST_RADIUS * HOST_RADIUS).sqrt() * 2.;
+            let offset = y - CUT_Y;
+            let height = offset.mul_add(-offset, CUT_RADIUS * CUT_RADIUS).sqrt() * 2.;
             width * height * dy
         })
         .sum::<f64>();
-    let expected = std::f64::consts::PI * HOST_RADIUS * HOST_RADIUS * HOST_HEIGHT - removed_volume;
+    let expected =
+        (std::f64::consts::PI * HOST_RADIUS * HOST_RADIUS).mul_add(HOST_HEIGHT, -removed_volume);
     let volume = mesh.volume();
     ensure!(
         (volume - expected).abs() < 0.1,
