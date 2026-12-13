@@ -6,6 +6,7 @@
 //! leave the imported source solid unchanged.
 
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 
 use crate::SourceEntity;
 use crate::kernel_source_load::{KernelTopologyId, KernelTopologyProvenance};
@@ -585,7 +586,7 @@ pub fn plan_source_coplanar_normalization_patch(
 /// its source shell and retained kernel `StableId` journal.
 pub(crate) fn plan_source_boundary_feature_peel_from_entities(
     source: SourceEntity,
-    entities: &[step_p21::ast::EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &std::collections::HashMap<u64, usize>,
     report: &crate::planar_features::BoundaryFeatureDiagnostics,
     selected_indices: &[usize],
@@ -610,7 +611,7 @@ pub(crate) fn plan_source_boundary_feature_peel_from_entities(
 )]
 fn boundary_feature_peel_patch(
     source: SourceEntity,
-    entities: &[step_p21::ast::EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &std::collections::HashMap<u64, usize>,
     peel: &crate::planar_features::BoundaryFeaturePeelPlan,
     provenance: &crate::kernel_source_load::KernelTopologyProvenance,
@@ -785,7 +786,7 @@ fn source_loop_kernel_boundary(
 
 fn source_edge_face_users(
     faces: &BTreeSet<u64>,
-    entities: &[step_p21::ast::EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &std::collections::HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Result<BTreeMap<u64, BTreeSet<u64>>> {

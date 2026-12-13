@@ -19,6 +19,7 @@ use super::{
     intersection_curve,
     tolerance::BooleanTolerance,
 };
+use monstertruck_topology::GeometryAccess;
 mod planar;
 mod ruled;
 pub(super) use ruled::{
@@ -2152,9 +2153,11 @@ struct FacePairSupports {
 fn certified_planar_trim_bounds<C, S>(face: &Face<Point3, C, S>) -> Option<(Point3, Point3)>
 where C: BoundedCurve<Point = Point3> {
     let mut edges = face.edge_iter();
-    let mut bounds = edges.next()?.curve().certified_spatial_bounds()?;
+    let mut bounds = edges
+        .next()?
+        .with_geometry(BoundedCurve::certified_spatial_bounds)?;
     for edge in edges {
-        bounds += edge.curve().certified_spatial_bounds()?;
+        bounds += edge.with_geometry(BoundedCurve::certified_spatial_bounds)?;
     }
     Some((bounds.min(), bounds.max()))
 }

@@ -14,32 +14,10 @@ impl CreateBuffers for PolygonMesh {
         index_usage: BufferUsages,
         device: &Device,
     ) -> std::result::Result<(BufferHandler, BufferHandler), RenderError> {
-        let expanded = self.expands(|attr| AttrVertex {
-            position: [
-                narrow_f64_to_f32(attr.position.x),
-                narrow_f64_to_f32(attr.position.y),
-                narrow_f64_to_f32(attr.position.z),
-            ],
-            uv_coord: attr.uv_coord.map_or([0.0, 0.0], |v| {
-                [narrow_f64_to_f32(v.x), narrow_f64_to_f32(v.y)]
-            }),
-            normal: attr.normal.map_or([0.0, 0.0, 0.0], |v| {
-                [
-                    narrow_f64_to_f32(v.x),
-                    narrow_f64_to_f32(v.y),
-                    narrow_f64_to_f32(v.z),
-                ]
-            }),
-        })?;
-        let indices = expanded
-            .faces()
-            .triangle_iter()
-            .flatten()
-            .map(|index| gpu_index(index, "polygon triangle"))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let packed = self.triangle_buffers()?;
         Ok((
-            BufferHandler::from_slice(expanded.attributes(), device, vertex_usage),
-            BufferHandler::from_slice(&indices, device, index_usage),
+            BufferHandler::from_slice(&packed.vertices, device, vertex_usage),
+            BufferHandler::from_slice(&packed.indices, device, index_usage),
         ))
     }
 }

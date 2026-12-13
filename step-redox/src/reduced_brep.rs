@@ -9,9 +9,9 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use step_p21::ast::EntityInstance;
 
 const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.reduced_brep_direction;
@@ -32,7 +32,7 @@ pub struct ReducedFace {
 impl ReducedFace {
     pub(crate) fn from_step(
         face_id: u64,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
         tolerance_mm: f64,
         space: StepModelSpace,
@@ -114,7 +114,7 @@ struct EndpointEdit {
 /// context once per DATA section, not separately for each recognizer or face.
 /// Invalid or ambiguous representation units cannot produce metric geometry.
 pub fn physical_step_solids<'a>(
-    entities: &'a [EntityInstance],
+    entities: &'a (impl EntityRecords + ?Sized),
     index: &'a HashMap<u64, usize>,
     units: &'a SourceLengthUnits,
     solid_ids: &'a [u64],
@@ -134,7 +134,7 @@ pub fn physical_step_solids<'a>(
     })
 }
 
-fn next_source_id(entities: &[EntityInstance]) -> Option<u64> {
+fn next_source_id(entities: &(impl EntityRecords + ?Sized)) -> Option<u64> {
     entities
         .iter()
         .map(entity_id)
@@ -146,7 +146,7 @@ fn next_source_id(entities: &[EntityInstance]) -> Option<u64> {
 impl ReducedSolid {
     pub fn from_step(
         solid_id: u64,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
         space: StepModelSpace,
         recovery_tolerance_mm: f64,
@@ -163,7 +163,7 @@ impl ReducedSolid {
 
     fn from_step_with_next_id(
         solid_id: u64,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
         space: StepModelSpace,
         recovery_tolerance_mm: f64,

@@ -92,18 +92,18 @@ impl RegionBoundaryIndex<'_> {
         positions: &[crate::Point3],
         options: SharedTrimOptions,
     ) -> Result<SharedTrimGraph, RegionBoundaryError> {
-        if positions.len() != self.evidence.positions.len()
+        if positions.len() != self.evidence.source.positions.len()
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
             || self.evidence.source_planar_support.len() != partition.region_by_polygon.len()
             || self
                 .evidence
                 .source_planar_support
                 .iter()
-                .zip(&partition.region_by_polygon)
+                .zip(partition.region_by_polygon.iter())
                 .any(|(&support, &region)| {
                     partition.region_by_support.get(support) != Some(&region)
                 })
-            || self.partition_contacts(&partition.region_by_polygon)? != partition.contacts
+            || self.partition_contacts(&partition.region_by_polygon)? != *partition.contacts
         {
             return Err(RegionBoundaryError::InvalidPartition);
         }
@@ -121,7 +121,7 @@ impl RegionBoundaryIndex<'_> {
         }
         if groups
             .iter()
-            .zip(&partition.carriers)
+            .zip(partition.carriers.iter())
             .any(|(group, carrier)| group.is_empty() == carrier.is_some())
         {
             return Err(RegionBoundaryError::InvalidPartition);
@@ -130,7 +130,12 @@ impl RegionBoundaryIndex<'_> {
             trims,
             locations,
             limited_paths,
-        } = Self::shared_trim_table(partition, positions, &self.evidence.positions, options)?;
+        } = Self::shared_trim_table(
+            partition,
+            positions,
+            &self.evidence.source.positions,
+            options,
+        )?;
         let mut regions = Vec::new();
         for (region, supports) in groups
             .iter()
@@ -361,7 +366,8 @@ mod tests {
         let evidence = super::super::tests::two_faces()?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        let graph = index.assemble_shared_trims(&partition, &evidence.positions, options())?;
+        let graph =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, options())?;
         assert_eq!(graph.trims.len(), 5);
         assert_eq!(graph.regions.len(), 2);
         let shared = graph
@@ -408,7 +414,8 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        let graph = index.assemble_shared_trims(&partition, &evidence.positions, options())?;
+        let graph =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, options())?;
         assert_eq!(graph.trims.len(), 4);
         assert_eq!(
             graph

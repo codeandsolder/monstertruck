@@ -2,6 +2,7 @@ use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut, visi
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
 pub use monstertruck_io::step::load::source::representation_items_and_context;
+use monstertruck_io::step::load::source::{AppendEntityRecords, EntityRecords};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;
@@ -11,7 +12,7 @@ use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 /// An in-bounds but stale index must not silently substitute another entity.
 fn indexed_entity<'a>(
     id: u64,
-    entities: &'a [EntityInstance],
+    entities: &'a (impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<&'a EntityInstance> {
     let entity = entities.get(*index.get(&id)?)?;
@@ -23,7 +24,7 @@ fn indexed_entity<'a>(
 pub fn named_entity_parameters<'a>(
     id: u64,
     expected_name: &str,
-    entities: &'a [EntityInstance],
+    entities: &'a (impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<&'a [Parameter]> {
     let record = simple_record(indexed_entity(id, entities, index)?)?;
@@ -67,7 +68,7 @@ pub fn simple_parameters_mut<'a>(
 fn coordinate_components(
     id: u64,
     name: &str,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     let params = named_entity_parameters(id, name, entities, index)?;
@@ -82,7 +83,7 @@ fn coordinate_components(
 
 pub fn cartesian_point(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     coordinate_components(id, "CARTESIAN_POINT", entities, index)
@@ -98,7 +99,7 @@ pub fn number(param: &Parameter) -> Option<f64> {
 
 pub fn direction_components(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     coordinate_components(id, "DIRECTION", entities, index)
@@ -106,7 +107,7 @@ pub fn direction_components(
 
 pub fn vertex_point(
     vertex_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     let record = simple_record(indexed_entity(vertex_id, entities, index)?)?;
@@ -136,7 +137,7 @@ pub fn nth_entity_ref(parameter: &Parameter, idx: usize) -> Option<u64> {
 
 pub fn closure_from(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> HashSet<u64> {
     let mut seen = HashSet::new();
@@ -286,7 +287,7 @@ pub fn finite_numeric_list(parameter: &Parameter) -> Option<Vec<f64>> {
 
 pub fn edge_vertices(
     edge: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[u64; 2]> {
     let params = named_entity_parameters(edge, "EDGE_CURVE", entities, index)?;
@@ -385,7 +386,7 @@ pub fn push_point(entities: &mut Vec<EntityInstance>, next_id: &mut u64, point: 
 }
 
 pub fn push_simple(
-    entities: &mut Vec<EntityInstance>,
+    entities: &mut impl AppendEntityRecords,
     next_id: &mut u64,
     name: &str,
     params: Vec<Parameter>,

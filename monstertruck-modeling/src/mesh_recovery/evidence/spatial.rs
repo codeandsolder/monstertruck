@@ -278,7 +278,7 @@ pub(super) fn source_meridian_samples(
     ids.sort_unstable();
     let mut data = Vec::with_capacity(ids.len());
     for id in ids {
-        let relative = *evidence.positions.get(id)? - origin;
+        let relative = *evidence.source.positions.get(id)? - origin;
         let axial = relative.dot(axis);
         let radial = (relative - axis * axial).magnitude();
         if !axial.is_finite() || !radial.is_finite() {

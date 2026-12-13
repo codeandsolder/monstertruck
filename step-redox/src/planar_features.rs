@@ -18,6 +18,7 @@ use crate::step_graph::{
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::source::{AppendEntityRecords, EntityRecords};
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -83,7 +84,7 @@ struct ShellTopology {
 impl ShellTopology {
     fn new(
         shell_id: u64,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
         metric: ShellMetric,
     ) -> Option<Self> {
@@ -147,7 +148,7 @@ impl ShellTopology {
     fn plane_frame(
         &self,
         face_id: u64,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
     ) -> Option<PlaneFrame> {
         let face = self.geometry.get(&face_id)?;
@@ -756,7 +757,7 @@ fn open_chain_run(
 fn coplanar_feature_cap_holes(
     member: &BoundaryFeatureInstanceEvidence,
     host_frame: &PlaneFrame,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     metric: ShellMetric,
 ) -> Option<Vec<(u64, u64, String)>> {
@@ -796,7 +797,7 @@ fn coplanar_feature_cap_holes(
 /// The carrier, edge loops, and exact trim geometry remain shared.
 fn reversed_tool_face(
     face: u64,
-    entities: &mut Vec<EntityInstance>,
+    entities: &mut impl AppendEntityRecords,
     index: &HashMap<u64, usize>,
     next_id: &mut u64,
 ) -> Result<u64> {
@@ -868,7 +869,7 @@ pub fn materialize_boundary_feature_tools_for_analysis(
     reason = "boundary-tool materialization keeps proof, emission, and provenance bookkeeping transactional"
 )]
 pub fn materialize_boundary_feature_tools_from_report(
-    entities: &mut Vec<EntityInstance>,
+    entities: &mut impl AppendEntityRecords,
     initial_index: &HashMap<u64, usize>,
     report: &BoundaryFeatureDiagnostics,
     min_instances: usize,
@@ -1161,7 +1162,7 @@ pub fn peel_boundary_feature_family_indices_with_index(
 /// Returns an error if a selected family index is invalid, host bounds are unreadable or multiply
 /// owned, or selected families overlap in faces or interface bounds.
 pub fn plan_boundary_feature_family_peel(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     report: &BoundaryFeatureDiagnostics,
     selected_indices: &[usize],
@@ -1269,103 +1270,84 @@ pub fn plan_boundary_feature_family_peel(
     })
 }
 
-/// Materialize a temporary recognition view from immutable STEP input and an
-/// ordered, already proven deletion plans. This is not an authoritative topology edit:
-/// callers discard the view after inverse-feature analysis. Source entity IDs
-/// and index offsets remain unchanged because no entities are inserted or
-/// removed; only shell face references and host-bound references are filtered.
+/// Apply a proven semantic peel while retaining source record ordinals.
+/// All target records, reference lists, and removals are checked before
+/// the first write, including when the destination is a sparse overlay.
 ///
 /// # Errors
-/// Returns an error if any planned face or bound removal cannot be applied.
-pub fn materialize_boundary_feature_peel_plans(
-    source: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    plans: &[BoundaryFeaturePeelPlan],
-) -> Result<Vec<EntityInstance>> {
-    let mut projected = source.to_vec();
-    for plan in plans {
-        apply_boundary_feature_peel_plan(&mut projected, index, plan)?;
-    }
-    Ok(projected)
-}
-
+/// A missing, stale, malformed, or duplicated removal leaves the table unchanged.
 pub fn apply_boundary_feature_peel_plan(
-    entities: &mut [EntityInstance],
+    entities: &mut (impl EntityRecords + std::ops::IndexMut<usize> + ?Sized),
     index: &HashMap<u64, usize>,
     plan: &BoundaryFeaturePeelPlan,
 ) -> Result<()> {
-    // Complete preflight before touching even the disposable projected STEP
-    // slice. Partial or duplicate removals must not silently succeed.
-    let mut seen_faces = HashSet::new();
-    for removal in &plan.shell_face_removals {
-        let existing = ref_list_param(removal.shell_id, 1, entities, index)
-            .ok_or_else(|| anyhow::anyhow!("feature shell #{} is unreadable", removal.shell_id))?
-            .into_iter()
-            .collect::<HashSet<_>>();
-        if removal.face_ids.is_empty()
-            || removal.face_ids.iter().any(|&face| {
-                !existing.contains(&face) || !seen_faces.insert((removal.shell_id, face))
-            })
-        {
-            bail!(
-                "feature shell #{} has missing or duplicate face removals",
-                removal.shell_id
-            );
-        }
-    }
-    let mut seen_bounds = HashSet::new();
-    for removal in &plan.host_bound_removals {
-        let existing = ref_list_param(removal.host_face_id, 1, entities, index)
-            .ok_or_else(|| {
-                anyhow::anyhow!("feature host face #{} is unreadable", removal.host_face_id)
-            })?
-            .into_iter()
-            .collect::<HashSet<_>>();
-        if removal.bound_ids.is_empty()
-            || removal.bound_ids.iter().any(|&bound| {
-                !existing.contains(&bound) || !seen_bounds.insert((removal.host_face_id, bound))
-            })
-        {
-            bail!(
-                "feature host face #{} has missing or duplicate bound removals",
-                removal.host_face_id
-            );
-        }
-    }
-    for removal in &plan.shell_face_removals {
-        let Some(&shell_index) = index.get(&removal.shell_id) else {
-            bail!("feature shell #{} is missing", removal.shell_id);
+    let removals = plan
+        .shell_face_removals
+        .iter()
+        .map(|removal| {
+            (
+                removal.shell_id,
+                removal.face_ids.as_slice(),
+                &["CLOSED_SHELL"][..],
+            )
+        })
+        .chain(plan.host_bound_removals.iter().map(|removal| {
+            (
+                removal.host_face_id,
+                removal.bound_ids.as_slice(),
+                &["ADVANCED_FACE", "FACE_SURFACE"][..],
+            )
+        }));
+    let mut edits = BTreeMap::<usize, HashSet<u64>>::new();
+    for (id, ids, expected_types) in removals {
+        let ordinal = *index
+            .get(&id)
+            .ok_or_else(|| anyhow::anyhow!("missing feature record #{id}"))?;
+        let record = entities
+            .get(ordinal)
+            .filter(|entity| entity_id(entity) == id)
+            .and_then(simple_record)
+            .filter(|record| expected_types.contains(&record.name.as_str()))
+            .ok_or_else(|| anyhow::anyhow!("stale or invalid feature record #{id}"))?;
+        let Parameter::List(params) = &record.parameter else {
+            bail!("feature record #{id} has malformed parameters");
         };
-        let faces = removal.face_ids.iter().copied().collect::<HashSet<_>>();
-        if !remove_refs_from_list_param(&mut entities[shell_index], 1, &faces) {
-            bail!(
-                "failed to remove feature faces from shell #{}",
-                removal.shell_id
-            );
+        let Some(Parameter::List(items)) = params.get(1) else {
+            bail!("feature record #{id} has no reference list");
+        };
+        let existing = items
+            .iter()
+            .map(entity_ref_value)
+            .collect::<Option<HashSet<_>>>()
+            .ok_or_else(|| anyhow::anyhow!("feature record #{id} has malformed references"))?;
+        let edit = edits.entry(ordinal).or_default();
+        if ids.is_empty()
+            || ids
+                .iter()
+                .any(|id| !existing.contains(id) || !edit.insert(*id))
+        {
+            bail!("feature record #{id} has missing or duplicate removals");
         }
     }
-    for removal in &plan.host_bound_removals {
-        let Some(&host_index) = index.get(&removal.host_face_id) else {
-            bail!("feature host face #{} is missing", removal.host_face_id);
-        };
-        let bounds = removal.bound_ids.iter().copied().collect::<HashSet<_>>();
-        if !remove_refs_from_list_param(&mut entities[host_index], 1, &bounds) {
-            bail!(
-                "failed to heal interface bounds on host face #{}",
-                removal.host_face_id
-            );
-        }
+    for (ordinal, removals) in edits {
+        // Preflight guarantees the mutable record has the same readable list
+        // and contains every requested reference. No failure path is possible
+        // after starting the commit.
+        let removed = remove_refs_from_list_param(&mut entities[ordinal], 1, &removals);
+        debug_assert!(removed);
     }
     Ok(())
 }
 
-pub fn diagnose_boundary_features(entities: &[EntityInstance]) -> BoundaryFeatureDiagnostics {
+pub fn diagnose_boundary_features(
+    entities: &(impl EntityRecords + ?Sized),
+) -> BoundaryFeatureDiagnostics {
     let index = build_index(entities);
     diagnose_boundary_features_with_index_filtered(entities, &index, None)
 }
 
 pub fn diagnose_boundary_features_for_shells_with_index(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     target_shells: &HashSet<u64>,
 ) -> BoundaryFeatureDiagnostics {
@@ -1373,14 +1355,14 @@ pub fn diagnose_boundary_features_for_shells_with_index(
 }
 
 fn diagnose_boundary_features_with_index(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> BoundaryFeatureDiagnostics {
     diagnose_boundary_features_with_index_filtered(entities, index, None)
 }
 
 fn diagnose_boundary_features_with_index_filtered(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     target_shells: Option<&HashSet<u64>>,
 ) -> BoundaryFeatureDiagnostics {
@@ -1444,7 +1426,7 @@ fn diagnose_boundary_features_with_index_filtered(
 }
 
 fn grouped_boundary_features_with_index(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     target_shells: Option<&HashSet<u64>>,
 ) -> (
@@ -1604,7 +1586,7 @@ fn boundary_feature_candidate(
     frames: &HashMap<u64, PlaneFrame>,
     bound_lookups: &HashMap<u64, HostBoundLookup>,
     topology: &ShellTopology,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<BoundaryFeatureCandidate> {
     if component.is_empty() {
@@ -1846,13 +1828,13 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
 }
 
 fn collect_shell_contexts(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Vec<ShellContext> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for entity in entities {
+    for entity in entities.iter() {
         let Some(record) = simple_record(entity) else {
             continue;
         };
@@ -1918,7 +1900,7 @@ fn collect_shell_contexts(
 
 fn is_closed_shell(
     shell_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> bool {
     index
@@ -2055,7 +2037,7 @@ fn bbox_center(points: &[[f64; 3]]) -> Option<[f64; 3]> {
 
 fn plane_frame(
     host_face: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     metric: ShellMetric,
 ) -> Option<PlaneFrame> {
@@ -2075,7 +2057,7 @@ fn plane_frame(
 fn plane_frame_from_support(
     host_face: u64,
     plane: crate::brep::PlaneSupport,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<PlaneFrame> {
     let surface_id = face_surface(host_face, entities, index)?;
@@ -2097,7 +2079,7 @@ fn plane_frame_from_support(
 pub fn host_outward_directions(
     solid_id: u64,
     faces: &[u64],
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,
 ) -> Option<Vec<[f64; 3]>> {
@@ -2143,7 +2125,7 @@ fn plane_side(points: &[[f64; 3]], frame: &PlaneFrame) -> PlaneSide {
 fn component_signature(
     component: &HashSet<u64>,
     center: [f64; 3],
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<(String, u8)> {
     let mut best: Option<(String, u8)> = None;

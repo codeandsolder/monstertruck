@@ -142,7 +142,7 @@ fn stations(solid: &ReducedSolid, frame: Frame) -> Option<Vec<f64>> {
             _ => return None,
         }
     }
-    station_levels(solid, frame).filter(|levels| levels.len() >= 3)
+    station_levels(solid, frame)
 }
 
 fn station_levels(solid: &ReducedSolid, frame: Frame) -> Option<Vec<f64>> {
@@ -378,7 +378,7 @@ fn sectional_model(
             children.push(add_bounded_union_tree(&mut model, parts));
         }
     }
-    if children.len() < 2 {
+    if children.is_empty() {
         return Ok(None);
     }
     let root = add_bounded_union_tree(&mut model, children);
@@ -620,6 +620,47 @@ mod tests {
             profiles[0].loops[1].curves.as_slice(),
             [crate::cad_ir::Curve2d::CircleArc { .. }]
         ));
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn sectional_single_span_recovers_partitioned_caps() -> Result<()> {
+        let cases: &[(&str, &[u8], u64)] = &[(
+            "authored coplanar-partitioned prism",
+            include_bytes!("../../validation/fixtures/coplanar_partitioned_extrusion.step"),
+            16,
+        )];
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for &(label, bytes, id) in cases {
+            let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+            let entities = &source.data[0].entities;
+            let index = crate::step_graph::build_index(entities);
+            let sectioned = recover(
+                &SourceRecovery::from_physical(id, entities, &index, &kernel)
+                    .context("unsupported source boundary")?,
+                None,
+            )?
+            .with_context(|| format!("{label}: no independently proven sectional extrusion"))?;
+            let evaluated = kernel.evaluate(&sectioned.model, sectioned.root)?;
+            assert!(kernel.summarize(&evaluated).is_single_solid(), "{label}");
+            assert!(
+                sectioned
+                    .model
+                    .nodes
+                    .iter()
+                    .any(|node| matches!(node, CadNode::Extrude { .. })),
+                "{label}"
+            );
+            let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+            assert_eq!(report.body_count, 1, "{label}");
+            assert_eq!(
+                report.constructively_recovered_solid_count, 1,
+                "{label}: {:?}",
+                report.kernel_recovery_failures
+            );
+            assert_eq!(report.source_boundary_verified_solids.len(), 1, "{label}");
+        }
+        Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
