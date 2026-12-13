@@ -290,6 +290,29 @@ pub trait BrowserApp: Sized + 'static {
             }
         })
     }
+    fn bind_file_drop(
+        self: &Rc<Self>,
+        mode: &str,
+        open: impl Fn(&Rc<Self>, File) -> Result + 'static,
+    ) -> Result {
+        let owner = Rc::downgrade(self);
+        let feedback = Rc::downgrade(self);
+        monstertruck_inspection_model::browser::install_file_drop(
+            mode,
+            self.dom().typed("file")?,
+            move |file| {
+                let app = owner
+                    .upgrade()
+                    .ok_or_else(|| error("Retired application"))?;
+                open(&app, file)
+            },
+            move |message| {
+                if let Some(app) = feedback.upgrade() {
+                    app.activity(message);
+                }
+            },
+        )
+    }
     fn listen(
         self: &Rc<Self>,
         id: &str,

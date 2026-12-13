@@ -1,10 +1,9 @@
-use js_sys::{Function, Promise};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{
     DragEvent, Element, Event, EventTarget, File, FileList, HtmlElement, HtmlInputElement, Url,
     Window,
@@ -26,8 +25,8 @@ struct FileDrop {
     overlay: HtmlElement,
     feedback: HtmlElement,
     feedback_text: Element,
-    open: Function,
-    on_error: Function,
+    open: Box<dyn Fn(File) -> Result<(), JsValue>>,
+    on_error: Box<dyn Fn(&str)>,
     depth: Cell<u32>,
     transferring: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
@@ -73,12 +72,7 @@ impl FileDrop {
     fn fail(&self, message: &str) {
         self.feedback_text.set_text_content(Some(message));
         self.feedback.set_hidden(false);
-        if let Err(cause) = self
-            .on_error
-            .call1(&JsValue::UNDEFINED, &JsValue::from_str(message))
-        {
-            web_sys::console::error_1(&cause);
-        }
+        (self.on_error)(message);
     }
 
     fn reset(&self) {
@@ -104,20 +98,8 @@ impl FileDrop {
         };
         self.feedback.set_hidden(true);
         if target == self.mode {
-            match self.open.call1(&JsValue::UNDEFINED, file.as_ref()) {
-                Ok(value) => {
-                    if let Ok(promise) = value.dyn_into::<Promise>() {
-                        let weak = Rc::downgrade(self);
-                        spawn_local(async move {
-                            if let Err(cause) = JsFuture::from(promise).await
-                                && let Some(state) = weak.upgrade()
-                            {
-                                state.fail(&error_text(&cause));
-                            }
-                        });
-                    }
-                }
-                Err(cause) => self.fail(&error_text(&cause)),
+            if let Err(cause) = (self.open)(file.clone()) {
+                self.fail(&error_text(&cause));
             }
             return;
         }
@@ -178,8 +160,8 @@ impl FileDrop {
     fn mount(
         mode: Mode,
         input: HtmlInputElement,
-        open: Function,
-        on_error: Function,
+        open: Box<dyn Fn(File) -> Result<(), JsValue>>,
+        on_error: Box<dyn Fn(&str)>,
     ) -> Result<Rc<Self>, JsValue> {
         let doc = input
             .owner_document()
@@ -241,8 +223,10 @@ impl FileDrop {
         for name in ["dragenter", "dragover", "dragleave", "drop"] {
             let weak = Rc::downgrade(&state);
             state.listen(&doc, name, move |state, event| {
-                let event: DragEvent = event.dyn_into()?;
-                if !is_file_drag(&event) {
+                // Browser drag events can originate in another same-origin realm.
+                // Inspect their dataTransfer property rather than using instanceof.
+                let event: &DragEvent = event.unchecked_ref();
+                if !is_file_drag(event) {
                     return Ok(());
                 }
                 match name {
@@ -302,16 +286,15 @@ impl Drop for FileDrop {
     }
 }
 
-#[wasm_bindgen(js_name = installFileDrop)]
 pub fn install_file_drop(
     mode: &str,
     input: HtmlInputElement,
-    open: Function,
-    on_error: Function,
+    open: impl Fn(File) -> Result<(), JsValue> + 'static,
+    on_error: impl Fn(&str) + 'static,
 ) -> Result<(), JsValue> {
     let mode = Mode::parse(mode)?;
     FILE_DROP.with(|owner| owner.borrow_mut().take());
-    let state = FileDrop::mount(mode, input, open, on_error)?;
+    let state = FileDrop::mount(mode, input, Box::new(open), Box::new(on_error))?;
     FILE_DROP.with(|owner| owner.replace(Some(state)));
     Ok(())
 }

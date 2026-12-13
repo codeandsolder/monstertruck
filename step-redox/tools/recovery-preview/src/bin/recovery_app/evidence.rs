@@ -473,9 +473,11 @@ impl App {
         Ok(())
     }
     pub(super) fn clipboard(self: &Rc<Self>, text: String, message: &'static str) {
+        // Initiate the write during the user gesture, not a later microtask.
+        let pending = self.dom.window.navigator().clipboard().write_text(&text);
         let app = Rc::clone(self);
         spawn_local(async move {
-            match JsFuture::from(app.dom.window.navigator().clipboard().write_text(&text)).await {
+            match JsFuture::from(pending).await {
                 Ok(_) => app.activity(message),
                 Err(cause) => app.activity(&format!("Clipboard: {}", error_text(&cause))),
             }

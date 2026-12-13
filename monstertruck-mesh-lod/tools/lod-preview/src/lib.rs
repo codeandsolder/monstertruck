@@ -23,6 +23,7 @@ pub use cluster::ClusterPolicy;
 use cluster::{ClusterInfo, ClusterMesh};
 mod policy;
 pub use policy::{BakeConfig, Policy, Target, TargetSize, TopologyOptions};
+pub mod worker_protocol;
 
 const SCHEMA: &str = "monstertruck-lod-asset-v1";
 const WEIGHTS: [f32; 13] = [

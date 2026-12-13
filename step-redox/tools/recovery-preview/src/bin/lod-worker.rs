@@ -1,36 +1,13 @@
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use monstertruck_inspection_model::browser::worker::{WorkerPort, decode, source_bytes};
-    use monstertruck_lod_preview::{BakeConfig, Cut, LodSession};
-    use serde::Deserialize;
+    use monstertruck_lod_preview::{
+        Cut, LodSession,
+        worker_protocol::{Operation, Request},
+    };
     use serde_json::{Value, json};
     use std::num::NonZeroU32;
     use wasm_bindgen::JsValue;
-
-    #[derive(Deserialize)]
-    struct Request {
-        request: u64,
-        extent: f64,
-        budget: f64,
-        samples: u32,
-        ordinal: Option<usize>,
-        panels: Vec<u32>,
-        #[serde(flatten)]
-        operation: Operation,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(tag = "type", rename_all = "lowercase")]
-    enum Operation {
-        Open {
-            config: Option<BakeConfig>,
-            planar: Option<bool>,
-        },
-        Bake {
-            config: BakeConfig,
-        },
-        Cut,
-    }
 
     fn error(error: impl std::fmt::Display) -> JsValue { JsValue::from_str(&error.to_string()) }
 
@@ -46,9 +23,11 @@ mod browser {
                 ordinal,
                 panels,
                 operation,
+                config,
+                planar,
             } = decode(&value)?;
             let config = match operation {
-                Operation::Open { config, planar } => {
+                Operation::Open => {
                     document = None;
                     let session = LodSession::open(&source_bytes(&value)?).map_err(error)?;
                     let defaults = session.default_config();
@@ -60,7 +39,7 @@ mod browser {
                     document = Some(session);
                     Some(config)
                 }
-                Operation::Bake { config } => Some(config),
+                Operation::Bake => Some(config.ok_or_else(|| error("Missing bake configuration"))?),
                 Operation::Cut => None,
             };
             let doc = document.as_mut().ok_or_else(|| error("No LOD asset"))?;

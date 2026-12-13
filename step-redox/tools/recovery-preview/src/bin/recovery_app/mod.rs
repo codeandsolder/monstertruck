@@ -5,9 +5,7 @@ mod tree;
 
 use js_sys::{Array, Function};
 use monstertruck_inspection_model::{
-    browser::{
-        InspectionView, VirtualRows, install_file_drop, listener::Listener, worker::WorkerClient,
-    },
+    browser::{InspectionView, VirtualRows, listener::Listener, worker::WorkerClient},
     wasm::{AssemblyModel, DiagnosticsModel},
 };
 use monstertruck_recovery_preview::browser::{
@@ -1208,15 +1206,7 @@ impl App {
             }
             Ok(())
         })?;
-        install_file_drop(
-            "step",
-            self.dom.typed("file")?,
-            self.action(|a, v| a.open(v.dyn_into()?)),
-            self.action(|a, v| {
-                a.activity(&error_text(&v));
-                Ok(())
-            }),
-        )?;
+        self.bind_file_drop("step", |a, file| a.open(file))?;
         self.bind_tree()?;
         self.bind_evidence()?;
         self.bind_recovery_rows()?;

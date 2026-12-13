@@ -2,7 +2,7 @@
 mod browser {
     use js_sys::Array;
     use monstertruck_inspection_model::browser::{
-        InspectionView, VirtualRows, install_file_drop, listener::Listener, worker::WorkerClient,
+        InspectionView, VirtualRows, listener::Listener, worker::WorkerClient,
     };
     use monstertruck_lod_preview::wasm::{
         BudgetPlot, LodBudgetCatalogue, LodBudgetCurve, PolicyEditor, demo_asset,
@@ -1269,15 +1269,7 @@ mod browser {
                     Ok(())
                 })?;
             }
-            install_file_drop(
-                "lod",
-                self.dom.typed("file")?,
-                self.action(|a, v| a.open(v.dyn_into()?, None, Value::Null)),
-                self.action(|a, v| {
-                    a.activity(&error_text(&v));
-                    Ok(())
-                }),
-            )?;
+            self.bind_file_drop("lod", |a, file| a.open(file, None, Value::Null))?;
             Ok(())
         }
     }
