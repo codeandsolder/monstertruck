@@ -286,6 +286,100 @@ pub fn authored_cap_disagreement(precision_mm: f64) -> Result<AuthoredCapDisagre
     })
 }
 
+pub const ANNULAR_CHANNEL_END: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_annular_channel_end.step");
+
+/// A private copy of the two authored cylinder intersection splines,
+/// with a smooth radial displacement in both cylinder charts. All
+/// original end vertices, directed edges, faces and carriers survive.
+pub struct AuthoredCylinderDisagreement {
+    pub source: String,
+    pub solid_id: u64,
+    pub edges: [u64; 2],
+}
+
+pub fn authored_cylinder_disagreement() -> Result<AuthoredCylinderDisagreement> {
+    use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
+    use crate::step_graph::{
+        build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+    };
+    let exact = std::str::from_utf8(ANNULAR_CHANNEL_END)?;
+    ensure!(
+        exact.contains("LENGTH_MEASURE(1.E-07)"),
+        "expected OCCT authored precision"
+    );
+    let declared = exact.replace("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(0.00001)");
+    let mut exchange = ParsedStepSource::parse(declared.as_bytes())?.exchange;
+    let entities = &mut exchange.data[0].entities;
+    let solid_id = authored_solid_id(entities)?;
+    let index = build_index(entities);
+    let edges = entities
+        .iter()
+        .filter_map(|entity| {
+            let edge = simple_record(entity)?;
+            if edge.name != "EDGE_CURVE" {
+                return None;
+            }
+            let Parameter::List(params) = &edge.parameter else {
+                return None;
+            };
+            let curve = entity_ref_value(params.get(3)?)?;
+            let geometry = simple_record(&entities[*index.get(&curve)?])?;
+            (geometry.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some((entity_id(entity), curve))
+        })
+        .collect::<Vec<_>>();
+    let [first, second]: [(u64, u64); 2] = edges
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("expected the two annular intersection splines"))?;
+    let mut next = entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .context("missing authored entities")?
+        + 1;
+    for (_, curve) in [first, second] {
+        let params = named_entity_parameters(curve, "B_SPLINE_CURVE_WITH_KNOTS", entities, &index)
+            .context("authored crossing curve")?;
+        let Parameter::List(poles) = &params[2] else {
+            anyhow::bail!("missing authored crossing poles");
+        };
+        let count = poles.len();
+        ensure!(count > 2, "expected interior spline poles");
+        let mut private = poles.clone();
+        let denominator = f64::from(u32::try_from(count - 1)?);
+        for (i, pole) in private.iter_mut().enumerate().skip(1).take(count - 2) {
+            let id = entity_ref_value(pole).context("crossing pole reference")?;
+            let [x, y, z] = cartesian_point(id, entities, &index).context("crossing pole")?;
+            // Preserve each polar control ray about the cutter's z axis
+            // at (3,0). Endpoints do not move; both carriers have a
+            // deliberately nonzero physical residual in the interior.
+            let weight = (std::f64::consts::PI * f64::from(u32::try_from(i)?) / denominator)
+                .sin()
+                .powi(2);
+            let scale = 0.0004_f64.mul_add(weight, 1.);
+            *pole = entity_ref(push_point(
+                entities,
+                &mut next,
+                [
+                    (x - 3.).mul_add(scale, 3.),
+                    y * scale,
+                    0.00024_f64.mul_add(weight, z),
+                ],
+            ));
+        }
+        let record = simple_record_mut(&mut entities[index[&curve]]).context("crossing curve")?;
+        let Parameter::List(params) = &mut record.parameter else {
+            anyhow::bail!("curve params");
+        };
+        params[2] = Parameter::List(private);
+    }
+    Ok(AuthoredCylinderDisagreement {
+        source: crate::write_exchange(&exchange)?,
+        solid_id,
+        edges: [first.0, second.0],
+    })
+}
+
 /// Plane identity of the authored bent strip and its perpendicular tips.
 pub const RULED_BEND: &[u8] = include_bytes!("../validation/fixtures/synthetic_ruled_bend.step");
 

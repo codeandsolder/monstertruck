@@ -378,6 +378,42 @@
       "local_step": "fixtures/synthetic_drafted_round_reliefs.step",
       "sha256": "7b15849cde09ee202bb81104fbd3a1af8610d18965b7b9e961720cd6fdf3e0bb",
       "source_note": "Independent drafted rectangular host, eight rolling-ball rails, four spherical junctions, five nonconvex L-pocket tools, deliberately unsafe spherical charts. Direct topology and tool proof specimen; whole-source recovery not asserted."
+    },
+    "annular_channel_end": {
+      "filename": "synthetic_annular_channel_end.step",
+      "local_step": "fixtures/synthetic_annular_channel_end.step",
+      "sha256": "c11db2f62f1ba4dfb3702ec314572601eff7f16516ae0bfd25e15f4bbf347a04",
+      "source_note": "Independent 45-degree annular strip radii 2 and 3 mm, 6 mm wide, cut by radius .6 mm half cylinder; two regular open crossing-cylinder branches. Runtime perturbation tests keep endpoints and authored carrier geometry unchanged."
+    },
+    "rounded_channel": {
+      "filename": "synthetic_rounded_channel.step",
+      "local_step": "fixtures/synthetic_rounded_channel.step",
+      "sha256": "eb6063aad3e989a6322dd42cc1d9cdab55b93c55a4c40c183703e96963b0452c",
+      "source_note": "Independent 6 mm wide bent 2/3 mm annular band with 1.2 mm channel, .6 mm coaxial and planar round terminals."
+    },
+    "four_station_lobe": {
+      "filename": "synthetic_four_station_lobe.step",
+      "local_step": "fixtures/synthetic_four_station_lobe.step",
+      "sha256": "3d6f22f663563a568dfb1183174582b0e5ecfacd7a6fae75b639718360d3080f",
+      "source_note": "Independent bent band with terminal four-station planar loft, twelve ruled walls."
+    },
+    "rounded_channel_lobe": {
+      "filename": "synthetic_rounded_channel_lobe.step",
+      "local_step": "fixtures/synthetic_rounded_channel_lobe.step",
+      "sha256": "a1006f1db73be268b844dc5ab05943e4dc03dbc20cf555f4c40ec6e19adc0549",
+      "source_note": "Independent rounded-channel band and four-station loft on interior cap footprint."
+    },
+    "coaxial_round_cutter": {
+      "filename": "synthetic_coaxial_round_cutter.step",
+      "local_step": "fixtures/synthetic_coaxial_round_cutter.step",
+      "sha256": "cb04c04d31f55b09631cc194e101eef8149f7dbeae1cb4a681d9678f0b590c5d",
+      "source_note": "Independent OCC half-cylinder intersection with a curved band of radii 2 and 3 mm."
+    },
+    "planar_round_cutter": {
+      "filename": "synthetic_planar_round_cutter.step",
+      "local_step": "fixtures/synthetic_planar_round_cutter.step",
+      "sha256": "1e80aca0a7137c975532901ee7c8b238ae7e2f16ac2b568b991bd51c794ae4dc",
+      "source_note": "Independent OCC half-cylinder clipped by two parallel planes one mm apart."
     }
   },
   "cases": [

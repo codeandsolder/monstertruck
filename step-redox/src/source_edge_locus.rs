@@ -1089,14 +1089,17 @@ END-ISO-10303-21;"
 
     #[test]
     fn crossing_cylinder_source_splines_exceed_declared_uncertainty() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
-        let exchange = step_p21::parser::parse(std::str::from_utf8(bytes)?)?;
+        let authored = crate::test_fixtures::authored_cylinder_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
         let entities = &exchange.data[0].entities;
-        let scale =
-            monstertruck_io::step::load::units::source_solid_length_scale_mm(171, entities)?;
-        let audit = audit_source_solid_bspline_incidences(171, entities, 1e-5, 1e-9, scale)?;
+        let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(
+            authored.solid_id,
+            entities,
+        )?;
+        let audit =
+            audit_source_solid_bspline_incidences(authored.solid_id, entities, 1e-5, 1e-9, scale)?;
         assert_eq!(audit.declared_uncertainty_mm, Some(1e-5));
-        for edge_id in [1049, 1063] {
+        for edge_id in authored.edges {
             let incidences = audit
                 .incidences
                 .iter()
@@ -1113,7 +1116,7 @@ END-ISO-10303-21;"
                 assert!(
                     incidence
                         .bound
-                        .is_some_and(|bound| bound.lower_mm > 1e-4 && bound.upper_mm < 2e-4),
+                        .is_some_and(|bound| bound.lower_mm > 1e-4 && bound.upper_mm < 4e-4),
                     "{incidence:?}"
                 );
             }

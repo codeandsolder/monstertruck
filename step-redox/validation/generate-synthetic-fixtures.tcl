@@ -1469,6 +1469,119 @@ proc drafted_round_reliefs {} {
     write_authored_step $path $text $records
 }
 
+# A 45-degree annular strip with a semi-cylindrical notch through the
+# coaxial curved surfaces. Two distinct open regular intersection
+# branches terminate on the flat diametral face. No periodic seams.
+proc annular_channel_end {} {
+    set angle_pi [expr {acos(-1)}]
+    set angle0 [expr {$angle_pi/2}]
+    set angle1 [expr {3*$angle_pi/4}]
+    circle inner 0 0 0 1 0 0 0 1 0 2
+    circle outer 0 0 0 1 0 0 0 1 0 3
+    mkedge inner_arc inner $angle0 $angle1
+    mkedge outer_arc outer $angle0 $angle1
+    polyline near 0 0 2 0 0 3
+    polyline far 0 [expr {2*cos($angle1)}] [expr {2*sin($angle1)}] 0 [expr {3*cos($angle1)}] [expr {3*sin($angle1)}]
+    wire profile near outer_arc far inner_arc
+    mkplane f profile
+    prism host f 6 0 0
+    pcylinder cutter .6 5 180
+    trotate cutter 0 0 0 0 0 1 180
+    ttranslate cutter 3 0 0
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_annular_channel_end body
+    set path synthetic_annular_channel_end.step
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    mark_authored_polygon_outer_bounds records
+    write_authored_step $path $text $records
+}
+
+# A constant-thickness strip with a vertical leg, a quarter-circle
+# transition and a clipped arc end. The same sketch authors a finite
+# empty interval in the interior of a wider material extrusion.
+proc bent_channel_band {name start_z end_y width} {
+    set angle_pi [expr {acos(-1)}]
+    set points {}
+    foreach radius {2 3} {
+        set angle_end [expr {acos($end_y/$radius)}]
+        uplevel 1 [list circle c_$radius 0 0 0 1 0 0 0 1 0 $radius]
+        uplevel 1 [list mkedge arc_$radius c_$radius $angle_end $angle_pi]
+        uplevel 1 [list polyline leg_$radius 0 -$radius $start_z 0 -$radius 0]
+        lappend points [expr {sqrt($radius*$radius-$end_y*$end_y)}]
+    }
+    lassign $points inner_z outer_z
+    uplevel 1 [list polyline terminal 0 $end_y $inner_z 0 $end_y $outer_z]
+    uplevel 1 [list polyline bottom 0 -2 $start_z 0 -3 $start_z]
+    uplevel 1 {wire band_wire leg_2 arc_2 terminal arc_3 leg_3 bottom}
+    uplevel 1 {mkplane band_face band_wire}
+    uplevel 1 [list prism $name band_face $width 0 0]
+}
+
+# The 1.2 mm void has one planar-bounded rounded end and one round end
+# clipped by the actual coaxial inner and outer host cylinders.
+proc cut_rounded_channel {name host} {
+    uplevel 1 {
+        bent_channel_band void -3 -1.0 1.2
+        ttranslate void 2.4 0 0
+    }
+    uplevel 1 [list bcut $name $host void]
+    uplevel 1 {
+        pcylinder top_round .6 5 180
+        ttranslate top_round 3 -1 0
+        pcylinder lower_round .6 1.4 180
+        trotate lower_round 0 0 0 0 0 1 180
+        trotate lower_round 0 0 0 1 0 0 90
+        ttranslate lower_round 3 -1.8 -3
+    }
+    uplevel 1 [list bcut $name $name top_round]
+    uplevel 1 [list bcut $name $name lower_round]
+    uplevel 1 [list unifysamedom $name $name]
+}
+
+proc mixed_channel_solids {} {
+    bent_channel_band base -5 -.2 6
+    cut_rounded_channel rounded base
+    export_fixture synthetic_rounded_channel rounded
+    encode_3d_carriers synthetic_rounded_channel.step
+
+    # A multistage terminal loft is independently witnessed by twelve
+    # planar walls, rather than a sampled or exporter-dependent lobe.
+    planar_station_solid lobe {
+        {{.8 -3 -5} {5.2 -3 -5} {5.2 -2 -5} {.8 -2 -5}}
+        {{.8 -3 -5.6} {5.2 -3 -5.6} {5.2 -2 -5.6} {.8 -2 -5.6}}
+        {{1.1 -2.94 -6.2} {4.9 -2.94 -6.2} {4.9 -2.06 -6.2} {1.1 -2.06 -6.2}}
+        {{1.7 -2.8 -6.8} {4.3 -2.8 -6.8} {4.3 -2.2 -6.8} {1.7 -2.2 -6.8}}
+    }
+    bfuse body base lobe
+    unifysamedom body body
+    export_fixture synthetic_four_station_lobe body
+    encode_3d_carriers synthetic_four_station_lobe.step
+
+    # A different four-station loft contacts the interior of the lower
+    # carrier. This leaves an independently identifiable complete host
+    # interface in the rounded-channel assembly.
+    planar_station_solid lobe {
+        {{.8 -2.95 -5} {5.2 -2.95 -5} {5.2 -2.05 -5} {.8 -2.05 -5}}
+        {{1 -2.9 -5.4} {5 -2.9 -5.4} {5 -2.1 -5.4} {1 -2.1 -5.4}}
+        {{1.1 -2.84 -6.2} {4.9 -2.84 -6.2} {4.9 -2.16 -6.2} {1.1 -2.16 -6.2}}
+        {{1.7 -2.75 -6.8} {4.3 -2.75 -6.8} {4.3 -2.25 -6.8} {1.7 -2.25 -6.8}}
+    }
+    bfuse body rounded lobe
+    unifysamedom body body
+    export_fixture synthetic_rounded_channel_lobe body
+    encode_3d_carriers synthetic_rounded_channel_lobe.step
+
+    # Independent reference cutters, clipped by the original host.
+    bcommon upper_cutter base top_round
+    bcommon lower_cutter base lower_round
+    export_fixture synthetic_coaxial_round_cutter upper_cutter
+    encode_3d_carriers synthetic_coaxial_round_cutter.step
+    export_fixture synthetic_planar_round_cutter lower_cutter
+    encode_3d_carriers synthetic_planar_round_cutter.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1507,6 +1620,8 @@ if {[catch {
     polynomial_relief_crossings
     offset_strap_tip
     drafted_round_reliefs
+    annular_channel_end
+    mixed_channel_solids
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1
