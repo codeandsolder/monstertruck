@@ -12,7 +12,8 @@ pub enum Operation {
 
 #[derive(Deserialize)]
 pub struct Request {
-    pub request: u64,
+    #[serde(rename = "request")]
+    pub id: u64,
     pub extent: f64,
     pub budget: f64,
     pub samples: u32,

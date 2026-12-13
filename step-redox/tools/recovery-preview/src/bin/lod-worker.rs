@@ -16,7 +16,7 @@ mod browser {
         let mut document: Option<LodSession> = None;
         WorkerPort::install(move |port, value| {
             let Request {
-                request,
+                id: request,
                 extent,
                 budget,
                 samples,
