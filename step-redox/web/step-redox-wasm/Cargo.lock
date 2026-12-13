@@ -1257,7 +1257,7 @@ dependencies = [
 [[package]]
 name = "step-p11"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=46f75432e1ceb1f9732349cb8fb827c48584a0d0#46f75432e1ceb1f9732349cb8fb827c48584a0d0"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
 dependencies = [
  "Inflector",
  "check_keyword",
@@ -1276,7 +1276,7 @@ dependencies = [
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=46f75432e1ceb1f9732349cb8fb827c48584a0d0#46f75432e1ceb1f9732349cb8fb827c48584a0d0"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
 dependencies = [
  "Inflector",
  "derive_more",
@@ -1292,7 +1292,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=46f75432e1ceb1f9732349cb8fb827c48584a0d0#46f75432e1ceb1f9732349cb8fb827c48584a0d0"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
@@ -1336,7 +1336,7 @@ dependencies = [
 [[package]]
 name = "step-schema-cad"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=46f75432e1ceb1f9732349cb8fb827c48584a0d0#46f75432e1ceb1f9732349cb8fb827c48584a0d0"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
 dependencies = [
  "step-p11",
  "step-p21",
