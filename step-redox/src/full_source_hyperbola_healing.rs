@@ -786,7 +786,7 @@ mod tests {
         let external_id = index.keys().max().copied().context("empty source")? + 1;
         match &mut external_face {
             EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
-                *id = external_id
+                *id = external_id;
             }
         }
         section.entities.push(external_face);

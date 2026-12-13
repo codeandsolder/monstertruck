@@ -32,7 +32,7 @@ struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, other: &Self) {
+    const fn add(&mut self, other: &Self) {
         self.certified += other.certified;
         self.witnessed_violation += other.witnessed_violation;
         self.inconclusive += other.inconclusive;
@@ -178,7 +178,7 @@ impl FaceAudit {
                 }
             }
             Some(AuditModel::Tensor(tensor)) => {
-                self.observe_tensor(tensor, triangle, uv, tolerance)
+                self.observe_tensor(tensor, triangle, uv, tolerance);
             }
             None => self.counts.unmeasured += 1,
         }
@@ -253,7 +253,7 @@ impl FaceAudit {
 }
 
 #[derive(Default)]
-pub(super) struct Audit {
+pub struct Audit {
     counts: Counts,
     unsupported_faces: usize,
     tensor_faces: usize,
