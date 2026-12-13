@@ -11,18 +11,7 @@
 //! This is a clean-room reimplementation of a standard ISO 10303-21 / B-rep
 //! invariant; no third-party code is used.
 
-use monstertruck_io::step::save::*;
-use monstertruck_modeling::*;
 use std::collections::{BTreeMap, BTreeSet};
-
-macro_rules! dir ( () => { concat!(env!("CARGO_MANIFEST_DIR"), "/../resources/shape/") });
-
-const SOLID_JSONS: &[&str] = &[
-    concat!(dir!(), "bottle.json"),
-    concat!(dir!(), "punched-cube.json"),
-    concat!(dir!(), "torus-punched-cube.json"),
-    concat!(dir!(), "cube-in-cube.json"),
-];
 
 /// Splits a STEP data section into entity chunks and returns, for each chunk
 /// that starts with `#<id> = <TYPE>(`, the tuple `(id, type, args)`.
@@ -76,11 +65,12 @@ fn edge_uses(step: &str) -> (BTreeSet<u64>, BTreeMap<u64, usize>) {
 /// Parses `step` and asserts it describes a closed manifold: it is
 /// syntactically valid, every `EDGE_CURVE` is referenced by exactly two
 /// `ORIENTED_EDGE`s, and no `ORIENTED_EDGE` references an undefined edge.
-fn assert_closed_manifold(label: &str, step: &str) -> anyhow::Result<()> {
+pub(super) fn assert_closed_manifold(label: &str, step: &str) -> anyhow::Result<()> {
     step_p21::parser::parse(step)
         .map_err(|error| anyhow::anyhow!("{label}: emitted STEP did not parse: {error}"))?;
 
     let (defined, references) = edge_uses(step);
+    anyhow::ensure!(!defined.is_empty(), "{label}: no emitted boundary edges");
     let mut problems = Vec::new();
     for id in &defined {
         match references.get(id).copied().unwrap_or(0) {
@@ -105,19 +95,5 @@ fn assert_closed_manifold(label: &str, step: &str) -> anyhow::Result<()> {
         "{label}: STEP output is not a closed manifold:\n  {}",
         problems.join("\n  ")
     );
-    Ok(())
-}
-
-#[test]
-fn solid_fixtures_export_closed_manifolds() -> anyhow::Result<()> {
-    for json_file in SOLID_JSONS {
-        let json = std::fs::read(json_file)?;
-        let solid: CompressedSolid = serde_json::from_reader(json.as_slice())?;
-        let step =
-            CompleteStepDisplay::new(StepModel::from(&solid), StepHeaderDescriptor::default())
-                .to_string();
-
-        assert_closed_manifold(json_file, &step)?;
-    }
     Ok(())
 }

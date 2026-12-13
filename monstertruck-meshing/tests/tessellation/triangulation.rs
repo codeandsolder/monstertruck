@@ -1,57 +1,20 @@
 use super::*;
 
-type CompressedSolid = monstertruck_topology::compress::CompressedSolid<Point3, Curve, Surface>;
-
-macro_rules! dir ( () => { concat!(env!("CARGO_MANIFEST_DIR"), "/../resources/shape/") });
-
-const SHAPE_JSONS: &[&str] = &[
-    concat!(dir!(), "bottle.json"),
-    concat!(dir!(), "punched-cube.json"),
-    concat!(dir!(), "torus-punched-cube.json"),
-    concat!(dir!(), "sphere.json"),
-    concat!(dir!(), "torus.json"),
-];
-
-fn read_jsons() -> std::io::Result<Vec<Vec<u8>>> { SHAPE_JSONS.iter().map(std::fs::read).collect() }
-
-#[test]
-fn solid_is_closed() {
-    for (i, json) in read_jsons()
-        .expect("shape fixtures exist")
-        .into_iter()
-        .enumerate()
-    {
-        let solid: Solid = serde_json::from_reader(json.as_slice()).unwrap();
-        let mut poly = solid.triangulation(0.01).to_polygon();
-        poly.put_together_same_attrs(KERNEL_EPSILON * 2.0)
-            .remove_degenerate_faces()
-            .remove_unused_attrs();
-        assert_eq!(
-            poly.shell_condition(),
-            ShellCondition::Closed,
-            "not closed: file no. {i}"
-        );
-    }
+fn assert_closed_mesh(name: &str, mut mesh: PolygonMesh) {
+    assert!(!mesh.tri_faces().is_empty(), "{name}: empty tessellation");
+    mesh.put_together_same_attrs(KERNEL_EPSILON * 2.0)
+        .remove_degenerate_faces()
+        .remove_unused_attrs();
+    assert_eq!(mesh.shell_condition(), ShellCondition::Closed, "{name}");
 }
 
 #[test]
-fn csolid_is_closed() {
-    for (i, json) in read_jsons()
-        .expect("shape fixtures exist")
-        .into_iter()
-        .enumerate()
-    {
-        let solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
-        let mut poly = solid.triangulation(0.01).to_polygon();
-        poly.put_together_same_attrs(KERNEL_EPSILON * 2.0)
-            .remove_degenerate_faces()
-            .remove_unused_attrs();
-        assert_eq!(
-            poly.shell_condition(),
-            ShellCondition::Closed,
-            "not closed: file no. {i}"
-        );
+fn authored_native_and_compressed_solids_tessellate_closed() -> anyhow::Result<()> {
+    for (name, solid) in fixtures::suite()? {
+        assert_closed_mesh(name, solid.triangulation(0.01).to_polygon());
+        assert_closed_mesh(name, solid.compress().triangulation(0.01).to_polygon());
     }
+    Ok(())
 }
 
 fn assert_torus_punched_cube_mesh(mut mesh: PolygonMesh) {
@@ -91,24 +54,18 @@ fn assert_torus_punched_cube_mesh(mut mesh: PolygonMesh) {
 }
 
 #[test]
-fn torus_punched_cube_mesh_matches_analytic_geometry() {
-    let jsons = read_jsons().expect("shape fixtures exist");
-    let solid: Solid = serde_json::from_slice(jsons[2].as_slice()).unwrap();
+fn native_and_compressed_torus_channel_mesh_matches_analytic_geometry() -> anyhow::Result<()> {
+    let solid = fixtures::torus_punched_cube::build()?;
     assert_torus_punched_cube_mesh(solid.triangulation(0.005).to_polygon());
+    assert_torus_punched_cube_mesh(solid.compress().triangulation(0.005).to_polygon());
+    Ok(())
 }
 
 #[test]
-fn compressed_torus_punched_cube_mesh_matches_analytic_geometry() {
-    let jsons = read_jsons().expect("shape fixtures exist");
-    let solid: CompressedSolid = serde_json::from_slice(jsons[2].as_slice()).unwrap();
-    assert_torus_punched_cube_mesh(solid.triangulation(0.005).to_polygon());
-}
-
-#[test]
-fn large_number_meshing() {
-    let json = std::fs::read(concat!(dir!(), "large-torus.json")).unwrap();
-    let torus: Solid = serde_json::from_slice(json.as_slice()).unwrap();
-    let _ = torus.triangulation(1.0).to_polygon();
+fn large_number_meshing() -> anyhow::Result<()> {
+    let torus = fixtures::torus::build(750.0, 250.0)?;
+    assert_closed_mesh("large ring torus", torus.triangulation(1.0).to_polygon());
+    Ok(())
 }
 
 fn special_cylinder_model() -> Result<Shell> {
