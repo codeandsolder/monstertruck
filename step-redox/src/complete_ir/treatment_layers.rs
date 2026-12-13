@@ -369,6 +369,38 @@ mod tests {
         Ok(())
     }
 
+    /// Identify the terminal and sharp corner from the independently
+    /// authored geometry, not from exporter-assigned entity numbers.
+    fn contracting_chamfer_source(
+        reduced: &crate::reduced_brep::ReducedSolid,
+    ) -> Result<(u64, u64, Vec<EdgeTreatmentEvidence>)> {
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+        let corner_mm = [2., 0., 3.];
+        let terminal_face = reduced.faces().find(|face| {
+            matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
+                if (plane.normal[0].abs() - 1.).abs() <= 1e-10 && (plane.origin_mm[0] - 2.).abs() <= 1e-10)
+            && face.loop_edges().count() == 3
+        }).context("authored triangular terminal at x=2")?;
+        let corner_id = terminal_face
+            .loop_edges()
+            .find_map(|edge| close(edge.start_mm, corner_mm).then_some(edge.start_vertex))
+            .context("surviving authored corner")?;
+        let terminal_id = terminal_face.id;
+        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(reduced))
+            .into_iter()
+            .filter(|item| {
+                matches!(
+                    item.virtual_edge,
+                    crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm }
+                        if (close(start_mm, [0., 0., 3.]) && close(end_mm, corner_mm))
+                            || (close(end_mm, [0., 0., 3.]) && close(start_mm, corner_mm))
+                ) && item.kind == crate::edge_treatments::EdgeTreatmentKind::PlanarChamfer
+            })
+            .collect::<Vec<_>>();
+        Ok((terminal_id, corner_id, evidence))
+    }
+
     #[test]
     fn native_inverse_chamfer_consumes_terminal_at_existing_corner() -> Result<()> {
         let bytes = include_bytes!("../../validation/fixtures/synthetic_contracting_chamfer.step");
@@ -387,30 +419,9 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let reduced = source_reduced_solid(document.as_ref(), source)?;
+        let (terminal_id, corner_id, evidence) = contracting_chamfer_source(&reduced)?;
         let close =
             |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
-        let corner_mm = [2., 0., 3.];
-        let terminal_face = reduced.faces().find(|face| {
-            matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
-                if (plane.normal[0].abs() - 1.).abs() <= 1e-10 && (plane.origin_mm[0] - 2.).abs() <= 1e-10)
-            && face.loop_edges().count() == 3
-        }).context("authored triangular terminal at x=2")?;
-        let corner_id = terminal_face
-            .loop_edges()
-            .find_map(|edge| close(edge.start_mm, corner_mm).then_some(edge.start_vertex))
-            .context("surviving authored corner")?;
-        let terminal_id = terminal_face.id;
-        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&reduced))
-            .into_iter()
-            .filter(|item| {
-                matches!(
-                    item.virtual_edge,
-                    crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm }
-                        if (close(start_mm, [0., 0., 3.]) && close(end_mm, corner_mm))
-                            || (close(end_mm, [0., 0., 3.]) && close(start_mm, corner_mm))
-                ) && item.kind == crate::edge_treatments::EdgeTreatmentKind::PlanarChamfer
-            })
-            .collect::<Vec<_>>();
         let [item] = evidence.as_slice() else {
             anyhow::bail!("expected the authored partial chamfer");
         };
