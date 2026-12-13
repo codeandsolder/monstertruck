@@ -136,9 +136,9 @@ fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::
 #[test]
 fn round_treatment_preserves_closed_shell_through_quad_conversion() -> anyhow::Result<()> {
     let source =
-        include_bytes!("../../step-redox/validation/fixtures/native_round_treatment_abda7f6d.step");
+        include_bytes!("../../step-redox/validation/fixtures/synthetic_spherical_rounds.step");
     let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
-    let imported = document.import_solid(0, 181)?;
+    let imported = document.import_solid(0, 15)?;
     let shell = imported
         .solid
         .boundaries
