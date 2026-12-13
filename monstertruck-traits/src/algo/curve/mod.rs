@@ -30,9 +30,8 @@ where
     C::Vector: InnerSpace<Scalar = f64> + Tolerance,
 {
     let function = move |t: f64| {
-        let diff = curve.evaluate(t) - point;
-        let der = curve.derivative(t);
-        let der2 = curve.derivative_2(t);
+        let (value, der, der2) = curve.evaluate_with_second_derivatives(t);
+        let diff = value - point;
         CalcOutput {
             value: der.dot(diff),
             derivation: der2.dot(diff) + der.magnitude2(),
@@ -54,8 +53,8 @@ where
     C::Point: EuclideanSpace<Scalar = f64, Diff = C::Vector>,
     C::Vector: InnerSpace<Scalar = f64> + Tolerance, {
     let function = move |t: f64| {
-        let diff = curve.evaluate(t) - point;
-        let der = curve.derivative(t);
+        let (value, der) = curve.evaluate_with_first_derivative(t);
+        let diff = value - point;
         CalcOutput {
             value: der.dot(diff),
             derivation: der.magnitude2(),
