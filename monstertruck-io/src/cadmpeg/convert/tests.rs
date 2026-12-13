@@ -196,8 +196,7 @@ impl Builder {
         let placeholder = self.id("shell");
         IrFace {
             id: ident(id),
-            // The shell id is not read by the converter, which walks body ->
-            // region -> shell -> face rather than back up.
+            // Builder::body assigns the actual owning shell before insertion.
             shell: ident(&placeholder),
             surface: ident(surface),
             sense: Sense::Forward,
@@ -312,6 +311,11 @@ fn nurbs_curve_geometry(curve: IrNurbsCurve) -> CurveGeometry {
 /// face rather than a fragment.
 fn triangle_sheet() -> Builder {
     let mut builder = Builder::default();
+    add_triangle_sheet(&mut builder);
+    builder
+}
+
+fn add_triangle_sheet(builder: &mut Builder) -> String {
     let corners = [(0.0, 0.0), (4.0, 0.0), (0.0, 3.0)];
     let vertices: Vec<String> = corners
         .iter()
@@ -337,8 +341,7 @@ fn triangle_sheet() -> Builder {
         &surface,
         FaceLoops::classified(ident(&ring), Vec::new()),
     );
-    builder.body(BodyKind::Sheet, vec![face]);
-    builder
+    builder.body(BodyKind::Sheet, vec![face])
 }
 
 fn sheet_of(bodies: &[ImportedBody]) -> &ImportedSheet {
@@ -2242,11 +2245,10 @@ fn instance_body_replacement_preserves_other_paths() {
         translation(-100.0, 0.0, 0.0),
         1.0,
     );
-    let mut replacement = builder.ir.geometry.bodies[0].clone();
-    replacement.id = ident(&builder.id("body"));
-    replacement.transform = Some(translation(0.0, 8.0, 0.0));
-    let replacement_id = replacement.id.clone();
-    builder.ir.geometry.bodies.push(replacement);
+    // A replacement body must own its region, shell and face; copying only
+    // the body record would leave an empty body in the parent-linked IR.
+    let replacement_id = ident(&add_triangle_sheet(&mut builder));
+    builder.ir.geometry.bodies.last_mut().unwrap().transform = Some(translation(0.0, 8.0, 0.0));
     builder
         .ir
         .model
