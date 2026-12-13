@@ -494,8 +494,8 @@ mod native_tests {
         let mut strip_count = 0;
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("authored support")?;
-            if !crate::step_graph::simple_record(&entities[index[&surface]])
-                .is_some_and(|record| record.name == "B_SPLINE_SURFACE_WITH_KNOTS")
+            if crate::step_graph::simple_record(&entities[index[&surface]])
+                .is_none_or(|record| record.name != "B_SPLINE_SURFACE_WITH_KNOTS")
             {
                 continue;
             }
