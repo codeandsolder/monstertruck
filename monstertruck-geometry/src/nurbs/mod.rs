@@ -262,7 +262,7 @@ pub mod offset;
 #[inline]
 fn resolve_curve_search_hint<C, H>(curve: &C, point: C::Point, hint: H) -> f64
 where
-    C: BoundedCurve + PartialEq + 'static,
+    C: BoundedCurve + presearch_grid::CurveGridGeometry + 'static,
     C::Point: MetricSpace<Metric = f64> + Copy + 'static,
     H: Into<monstertruck_traits::SearchParameterHint1D>, {
     hint.into().resolve(
@@ -283,7 +283,7 @@ fn search_curve_with_hint<C, H>(
     solver: fn(&C, C::Point, f64, usize) -> Option<f64>,
 ) -> Option<f64>
 where
-    C: BoundedCurve + PartialEq + 'static,
+    C: BoundedCurve + presearch_grid::CurveGridGeometry + 'static,
     C::Point: MetricSpace<Metric = f64> + Copy + 'static,
     H: Into<monstertruck_traits::SearchParameterHint1D>,
 {

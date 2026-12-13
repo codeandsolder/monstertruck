@@ -8,7 +8,7 @@ use monstertruck_traits::{
 
 fn verify_search_hints<C>(curve: &C)
 where C: BoundedCurve<Point = Point2>
-        + PartialEq
+        + presearch_grid::CurveGridGeometry
         + 'static
         + SearchParameter<CurveParameter, Point = Point2>
         + SearchNearestParameter<CurveParameter, Point = Point2> {

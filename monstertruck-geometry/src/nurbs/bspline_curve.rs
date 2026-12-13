@@ -1299,7 +1299,7 @@ where
             for j in 1..=degree {
                 let t = knots[i - 1] + range * crate::usize_to_f64(j) / crate::usize_to_f64(degree);
                 let pt = ParametricCurve::evaluate(self, t);
-                let res = curve.search_nearest_parameter(pt, Some(hint), 100)?;
+                let res = algo::curve::search_nearest_parameter(curve, pt, hint, 100)?;
                 if hint > res || !curve.evaluate(res).near(&pt) {
                     return None;
                 }

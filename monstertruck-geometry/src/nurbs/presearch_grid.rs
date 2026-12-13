@@ -66,6 +66,36 @@ fn remember_grid<T: 'static>(cache: &'static GridCache, entry: T) {
     });
 }
 
+/// Compare the complete numerical representation of a spline, including
+/// signed zero and NaN payloads, without requiring equality on custom
+/// control-point types or conflating rational and polynomial mappings.
+pub(super) trait CurveGridGeometry: ParametricCurve {
+    fn same_grid_geometry(&self, other: &Self) -> bool;
+}
+
+impl<P: ControlPoint<f64>> CurveGridGeometry for super::BsplineCurve<P> {
+    fn same_grid_geometry(&self, other: &Self) -> bool {
+        self.knot_vec.len() == other.knot_vec.len()
+            && self.control_points.len() == other.control_points.len()
+            && self
+                .knot_vec
+                .iter()
+                .zip(other.knot_vec.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+            && self
+                .control_points
+                .iter()
+                .zip(&other.control_points)
+                .all(|(a, b)| (0..P::DIM).all(|axis| a[axis].to_bits() == b[axis].to_bits()))
+    }
+}
+
+impl<V: super::Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> CurveGridGeometry
+    for super::NurbsCurve<V>
+{
+    fn same_grid_geometry(&self, other: &Self) -> bool { self.0.same_grid_geometry(&other.0) }
+}
+
 struct CachedCurveGrid<C, P> {
     curve: C,
     range: (f64, f64),
@@ -83,7 +113,7 @@ pub(super) fn curve_presearch<C>(
     division: usize,
 ) -> f64
 where
-    C: ParametricCurve + PartialEq + 'static,
+    C: CurveGridGeometry + 'static,
     C::Point: MetricSpace<Metric = f64> + Copy + 'static,
 {
     let nearest = |samples: &[(f64, C::Point)]| {
@@ -91,8 +121,10 @@ where
             .map_or(range.0, |sample| sample.0)
     };
     if let Some(result) = cached_grid::<CachedCurveGrid<C, C::Point>, _>(&CURVE_GRIDS, |entry| {
-        (entry.division == division && identical_range(entry.range, range) && entry.curve == *curve)
-            .then(|| nearest(&entry.samples))
+        (entry.division == division
+            && identical_range(entry.range, range)
+            && entry.curve.same_grid_geometry(curve))
+        .then(|| nearest(&entry.samples))
     }) {
         return result;
     }
