@@ -448,7 +448,7 @@ fn singular_segment_aliases(
         };
         let Some(slack) = native_boundary_slack(
             range,
-            DEFAULT_NUMERICAL_TOLERANCES.mesh_projection_parameter_relative,
+            DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative,
         ) else {
             continue;
         };
