@@ -79,74 +79,121 @@ pub fn azimuth_direction(angles: &mut [f64], u: Vector3, v: Vector3) -> Option<V
     })
 }
 
-impl LinearMeridian {
-    /// A common convex-hull bound for a complete source facet or a proposed
-    /// replacement facet. Keep the correct apex-ray branch for affine profiles.
-    #[must_use = "the returned bound covers the filled facet, not just its vertices"]
-    pub fn absolute_polygon_bound(self, points: &[Point3]) -> Option<f64> {
-        let profile = self;
+/// A fixed carrier frame reused by the entire continuous facet proof.
+struct PreparedMeridian {
+    profile: LinearMeridian,
+    scale: f64,
+    u: Vector3,
+    v: Vector3,
+}
+
+/// The exact source coordinate and its immutable radial evidence. Every
+/// subdivision creates only one new midpoint; its sibling reuses that sample.
+#[derive(Clone, Copy)]
+struct RadialSample {
+    point: Point3,
+    radial: Vector3,
+    rho: f64,
+    expected: f64,
+    angle: Option<f64>,
+    apex: f64,
+}
+
+impl PreparedMeridian {
+    fn new(profile: LinearMeridian) -> Option<Self> {
         let scale = profile.slope.hypot(1.0);
-        if points.len() < 3 || !scale.is_finite() || !unit(profile.axis) {
+        if !scale.is_finite() || !unit(profile.axis) {
             return None;
         }
         let (u, v) = normal_basis(profile.axis);
-        let mut angles = Vec::with_capacity(points.len());
-        let mut samples = Vec::with_capacity(points.len());
+        Some(Self {
+            profile,
+            scale,
+            u,
+            v,
+        })
+    }
+
+    fn sample(&self, point: Point3) -> Option<RadialSample> {
+        let (z, radial) = self.profile.sample(point);
+        let expected = self.profile.expected(z);
+        let rho = radial.magnitude();
+        if !expected.is_finite() || !rho.is_finite() {
+            return None;
+        }
+        let slope = self.profile.slope;
+        let mut apex = 0.0_f64;
+        if slope == 0.0 {
+            if expected < 0.0 {
+                return None;
+            }
+        } else if (rho * slope).mul_add(slope, expected) < 0.0 {
+            apex = rho.hypot(expected / slope);
+        }
+        let angle = (rho > 0.0).then(|| radial.dot(self.v).atan2(radial.dot(self.u)));
+        Some(RadialSample {
+            point,
+            radial,
+            rho,
+            expected,
+            angle,
+            apex,
+        })
+    }
+
+    fn sample_polygon(&self, points: &[Point3]) -> Option<smallvec::SmallVec<[RadialSample; 4]>> {
+        if points.len() < 3 {
+            return None;
+        }
+        points.iter().map(|&point| self.sample(point)).collect()
+    }
+
+    fn bound(&self, samples: &[RadialSample]) -> Option<f64> {
+        let mut angles = smallvec::SmallVec::<[f64; 4]>::new();
         let mut above = 0.0_f64;
         let mut max_expected = 0.0_f64;
         let mut apex = 0.0_f64;
-        for &point in points {
-            let (z, radial) = profile.sample(point);
-            let expected = profile.expected(z);
-            let rho = radial.magnitude();
-            if !expected.is_finite() || !rho.is_finite() {
-                return None;
-            }
-            if profile.slope == 0.0 {
-                if expected < 0.0 {
-                    return None;
-                }
-            } else if (rho * profile.slope).mul_add(profile.slope, expected) < 0.0 {
-                apex = apex.max(rho.hypot(expected / profile.slope));
-            }
-            if rho > 0.0 {
-                angles.push(radial.dot(v).atan2(radial.dot(u)));
-            }
-            above = above.max(rho - expected);
-            max_expected = max_expected.max(expected);
-            samples.push((radial, expected));
+        for sample in samples {
+            angles.extend(sample.angle);
+            above = above.max(sample.rho - sample.expected);
+            max_expected = max_expected.max(sample.expected);
+            apex = apex.max(sample.apex);
         }
-        let below = azimuth_direction(&mut angles, u, v).map_or(max_expected, |direction| {
-            samples
-                .into_iter()
-                .map(|(radial, expected)| expected - radial.dot(direction))
-                .fold(0.0_f64, f64::max)
-                .min(max_expected)
-        });
-        let bound = (above.max(below) / scale).max(apex);
+        let below =
+            azimuth_direction(&mut angles, self.u, self.v).map_or(max_expected, |direction| {
+                samples
+                    .iter()
+                    .map(|sample| sample.expected - sample.radial.dot(direction))
+                    .fold(0.0_f64, f64::max)
+                    .min(max_expected)
+            });
+        let bound = (above.max(below) / self.scale).max(apex);
         bound.is_finite().then_some(bound)
     }
-}
 
-impl LinearMeridian {
-    // The azimuth hull bound is conservative even on small subtriangles:
-    // restricting the facet to a smaller region can change its supporting
-    // direction. Subdivide only inconclusive regions, without moving any
-    // geometry or creating mesh samples.
-    fn triangle_to_budget(self, points: [Point3; 3], budget: f64, depth: usize) -> Option<f64> {
-        let bound = self.absolute_polygon_bound(&points)?;
+    // Subdivision changes the supporting azimuth but not the radial evidence
+    // at inherited vertices. Preserve the same convex-hull and witnessed
+    // residual tests, refining only regions whose bound is inconclusive.
+    fn triangle_to_budget(
+        &self,
+        samples: [RadialSample; 3],
+        budget: f64,
+        depth: usize,
+    ) -> Option<f64> {
+        let bound = self.bound(&samples)?;
         if bound <= budget || depth == 0 {
             return Some(bound);
         }
+        if samples
+            .iter()
+            .any(|sample| (sample.rho - sample.expected).abs() / self.scale > budget)
+        {
+            return Some(bound);
+        }
+        let points = samples.map(|sample| sample.point);
         let center = points[0] + ((points[1] - points[0]) + (points[2] - points[0])) / 3.0;
-        let scale = self.slope.hypot(1.0);
-        // A witnessed radial residual already exceeding the budget is a
-        // lower bound on distance to the chosen cone/cylinder; tightening
-        // the upper bound further cannot establish compliance.
-        if points.into_iter().chain([center]).any(|point| {
-            let (z, radial) = self.sample(point);
-            (radial.magnitude() - self.expected(z)).abs() / scale > budget
-        }) {
+        let (z, radial) = self.profile.sample(center);
+        if (radial.magnitude() - self.profile.expected(z)).abs() / self.scale > budget {
             return Some(bound);
         }
         let edge = (0..3).max_by(|&a, &b| {
@@ -154,25 +201,89 @@ impl LinearMeridian {
                 .magnitude2()
                 .total_cmp(&(points[(b + 1) % 3] - points[b]).magnitude2())
         })?;
-        let [a, b, c] = [points[edge], points[(edge + 1) % 3], points[(edge + 2) % 3]];
-        let middle = a + (b - a) * 0.5;
+        let [a, b, c] = [
+            samples[edge],
+            samples[(edge + 1) % 3],
+            samples[(edge + 2) % 3],
+        ];
+        let middle = self.sample(a.point + (b.point - a.point) * 0.5)?;
         let left = self.triangle_to_budget([a, middle, c], budget, depth - 1)?;
         let right = self.triangle_to_budget([middle, b, c], budget, depth - 1)?;
         Some(bound.min(left.max(right)))
+    }
+}
+
+impl LinearMeridian {
+    /// A common convex-hull bound for a complete source facet or a proposed
+    /// replacement facet. Keep the correct apex-ray branch for affine profiles.
+    #[must_use = "the returned bound covers the filled facet, not just its vertices"]
+    pub fn absolute_polygon_bound(self, points: &[Point3]) -> Option<f64> {
+        let prepared = PreparedMeridian::new(self)?;
+        let samples = prepared.sample_polygon(points)?;
+        prepared.bound(&samples)
     }
 
     /// Tighten a continuous bound over the filled polygon's triangle fan.
     #[must_use = "compare the continuous facet bound to the requested tolerance"]
     pub fn polygon_bound_to_budget(self, points: &[Point3], budget: f64) -> Option<f64> {
-        let hull = self.absolute_polygon_bound(points)?;
+        let prepared = PreparedMeridian::new(self)?;
+        let samples = prepared.sample_polygon(points)?;
+        let hull = prepared.bound(&samples)?;
         if hull <= budget {
             return Some(hull);
         }
         let mut upper = 0.0_f64;
-        for pair in points[1..].windows(2) {
-            let bound = self.triangle_to_budget([points[0], pair[0], pair[1]], budget, 8)?;
+        for pair in samples[1..].windows(2) {
+            let bound = prepared.triangle_to_budget([samples[0], pair[0], pair[1]], budget, 8)?;
             upper = upper.max(bound);
         }
         Some(hull.min(upper))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refined_cylinder_bound_contains_filled_chord_and_handles_large_polygon() -> anyhow::Result<()>
+    {
+        let profile = LinearMeridian {
+            origin: Point3::origin(),
+            axis: Vector3::unit_z(),
+            radius: 2.0,
+            slope: 0.0,
+        };
+        let points = [
+            Point3::new(2., 0., 0.),
+            Point3::new(0., 2., 0.),
+            Point3::new(0., 2., 1.),
+            Point3::new(2., 0., 1.),
+            Point3::new(2., 0., 0.5),
+        ];
+        let hull = profile
+            .absolute_polygon_bound(&points)
+            .ok_or_else(|| anyhow::anyhow!("finite cylinder hull"))?;
+        let refined = profile
+            .polygon_bound_to_budget(&points, 0.1)
+            .ok_or_else(|| anyhow::anyhow!("finite refined cylinder hull"))?;
+        let chord_error = 2.0 - 2.0_f64.sqrt();
+        assert!(refined >= chord_error - 1e-12 && refined <= hull + 1e-12);
+        assert!(profile.polygon_bound_to_budget(&points[..2], 0.1).is_none());
+        let cone = LinearMeridian {
+            slope: 1.0,
+            radius: 0.0,
+            ..profile
+        };
+        let apex = [
+            Point3::new(0., 0., 0.),
+            Point3::new(1., 0., 1.),
+            Point3::new(0., 1., 1.),
+        ];
+        let bound = cone
+            .polygon_bound_to_budget(&apex, 0.1)
+            .ok_or_else(|| anyhow::anyhow!("finite cone including apex"))?;
+        assert!(bound.is_finite() && bound > 0.1);
+        Ok(())
     }
 }
