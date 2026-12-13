@@ -214,7 +214,7 @@ fn rings(
                 .map(|slot| slot.curve.clone())
                 .collect::<Vec<_>>();
             if !curves.iter().any(RecoveredProfileCurve::is_spline) {
-                let area = signed_area_curves(&curves);
+                let area = signed_area_curves(&curves)?;
                 if area.abs() <= LENGTH * LENGTH || (area > 0.) != outer {
                     return None;
                 }

@@ -185,7 +185,7 @@ pub fn proposals(
             .replacement
             .as_ref()
             .map(|(index, profile)| (*index, profile));
-        let (model, root) = compose_caps(&plan.parts, plan.frame, replacement)?;
+        let (model, root) = compose_caps(plan.parts.iter(), plan.frame, replacement)?;
         Ok(CadFragment {
             source: CadFragmentSource::SourceCapExtrusionUnion {
                 solid_id: solid.solid_id(),

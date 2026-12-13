@@ -598,76 +598,7 @@ mod tests {
             })?;
             let mesh = monstertruck_mesh::obj::read(obj.as_bytes())?;
             assert_eq!(mesh.positions(), []);
-            assert!(mesh.faces().is_empty());
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selected_face_obj_preserves_orientation_and_attributes() -> Result<()> {
-        let mesh = PolygonMesh::new(
-            StandardAttributes {
-                positions: vec![
-                    Point3::new(0.0, 0.0, 0.0),
-                    Point3::new(1.0, 0.0, 0.0),
-                    Point3::new(0.0, 1.0, 0.0),
-                ],
-                uv_coords: vec![
-                    Vector2::new(0.0, 0.0),
-                    Vector2::new(1.0, 0.0),
-                    Vector2::new(0.0, 1.0),
-                ],
-                normals: vec![Vector3::new(0.0, 0.0, 1.0)],
-            },
-            Faces::from_iter([[
-                (0, Some(0), Some(0)),
-                (1, Some(1), Some(0)),
-                (2, Some(2), Some(0)),
-            ]]),
-        )?;
-        let forward = face_to_obj(CompressedFace {
-            boundaries: Vec::new(),
-            orientation: true,
-            surface: Some(mesh.clone()),
-        })?;
-        let reversed = face_to_obj(CompressedFace {
-            boundaries: Vec::new(),
-            orientation: false,
-            surface: Some(mesh.clone()),
-        })?;
-        let forward = monstertruck_mesh::obj::read(forward.as_bytes())?;
-        let reversed = monstertruck_mesh::obj::read(reversed.as_bytes())?;
-        assert_eq!(forward, mesh);
-        assert_eq!(reversed.positions(), mesh.positions());
-        assert_eq!(reversed.uv_coords(), mesh.uv_coords());
-        assert_eq!(reversed.normals(), &[Vector3::new(0.0, 0.0, -1.0)]);
-        assert_eq!(
-            reversed.tri_faces()[0].map(|v| (v.pos, v.uv, v.nor)),
-            [
-                (2, Some(2), Some(0)),
-                (1, Some(1), Some(0)),
-                (0, Some(0), Some(0))
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dropped_face_exports_empty_obj() -> Result<()> {
-        for orientation in [true, false] {
-            let obj = face_to_obj(CompressedFace {
-                boundaries: Vec::new(),
-                orientation,
-                surface: None,
-            })?;
-            let mesh = monstertruck_mesh::obj::read(obj.as_bytes())?;
-            assert_eq!(mesh.positions(), []);
-            assert!(mesh.faces().is_empty());
+            assert_eq!(mesh.faces().len(), 0);
         }
         Ok(())
     }
