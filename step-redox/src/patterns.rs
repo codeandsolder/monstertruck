@@ -652,7 +652,10 @@ fn detect_implicit_identity_site(
     .then_some(site)
 }
 
-pub(crate) fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
+/// Return the number of sites in a completely witnessed one-dimensional lattice,
+/// including a proven implicit identity occurrence when present.
+#[must_use = "The witnessed site count determines whether independent pattern editing is valid."]
+pub fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
     if pattern.dimension != 1
         || pattern.basis.len() != 1
         || pattern.grid_shape.len() != 1
