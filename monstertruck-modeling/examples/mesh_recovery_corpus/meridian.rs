@@ -103,7 +103,7 @@ impl<'a> CandidateIndex<'a> {
             let Some(reference) = path
                 .edges
                 .first()
-                .map(|edge| evidence.positions[edge.vertices[0]])
+                .map(|edge| evidence.source.positions[edge.vertices[0]])
             else {
                 continue;
             };
@@ -252,7 +252,7 @@ fn applied_partition(
     });
     let mut selected = BTreeSet::new();
     let mut region_map = region_by_support.to_vec();
-    let mut merged_carriers = carriers.carriers.clone();
+    let mut merged_carriers = carriers.carriers.as_ref().clone();
     let mut merged_regions = 0;
     for candidate in candidates {
         if candidate.regions.iter().any(|id| selected.contains(id)) {
@@ -289,7 +289,7 @@ fn applied_partition(
     let merged = boundary
         .partition_contacts(&region_by_polygon)
         .map_err(|error| error.to_string())?;
-    let carriers = PartitionCarriers::new(evidence, merged_carriers, &region_by_polygon);
+    let carriers = PartitionCarriers::new(evidence, merged_carriers.into(), &region_by_polygon);
     Ok(json!({
         "selected_input_regions":selected.len(),
         "merged_regions":merged_regions,

@@ -7,6 +7,8 @@ pub mod spatial;
 
 /// Affine graph residual certificates.
 pub mod affine;
+/// Analytic planar line and circular-arc area measurements.
+pub mod curved;
 /// Oriented domain verification and constrained triangulation.
 pub mod domain;
 /// Overlay witnesses for two triangulations of a common domain.

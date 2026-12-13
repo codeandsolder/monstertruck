@@ -8,7 +8,10 @@ use crate::step_entities::{
     cartesian_point, entity_ref, number, patch_presentation_lists, push_point, push_simple,
     representation_items_and_context,
 };
-use crate::step_graph::{ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record};
+use crate::step_graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
+    indexed_entity_ordinal, simple_record,
+};
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -89,7 +92,7 @@ pub fn instance_planar_spherical_caps(entities: &mut Vec<EntityInstance>) -> Sph
     };
 
     for representation_id in representation_ids {
-        let Some(&rep_idx) = index.get(&representation_id) else {
+        let Some(rep_idx) = indexed_entity_ordinal(representation_id, entities, &index) else {
             continue;
         };
         let Some((item_ids, context_id)) = representation_items_and_context(&entities[rep_idx])
@@ -143,9 +146,8 @@ pub fn instance_planar_spherical_caps(entities: &mut Vec<EntityInstance>) -> Sph
 }
 
 fn is_manifold_solid(id: u64, entities: &[EntityInstance], index: &HashMap<u64, usize>) -> bool {
-    index
-        .get(&id)
-        .and_then(|&idx| simple_record(&entities[idx]))
+    indexed_entity(id, entities, index)
+        .and_then(simple_record)
         .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
 }
 
@@ -159,8 +161,8 @@ fn shell_face_surface_kinds(
         .copied()
         .map(|face| {
             let kind = face_surface(face, entities, index)
-                .and_then(|surface| index.get(&surface).copied())
-                .and_then(|idx| simple_record(&entities[idx]))
+                .and_then(|surface| indexed_entity(surface, entities, index))
+                .and_then(simple_record)
                 .map_or(FaceSurfaceKind::Other, |record| {
                     match record.name.as_str() {
                         "PLANE" => FaceSurfaceKind::Plane,
@@ -397,7 +399,7 @@ impl CapFamilyEdit {
             return None;
         }
         let plane_surface = face_surface(plane_face, entities, index)?;
-        if simple_record(entities.get(*index.get(&plane_surface)?)?)?.name != "PLANE" {
+        if simple_record(indexed_entity(plane_surface, entities, index)?)?.name != "PLANE" {
             return None;
         }
         let plane_sense = face_sense(plane_face, entities, index)?;
@@ -413,8 +415,8 @@ impl CapFamilyEdit {
         {
             return None;
         }
-        let shell_index = *index.get(&target.shell_id)?;
-        let plane_index = *index.get(&plane_face)?;
+        let shell_index = indexed_entity_ordinal(target.shell_id, entities, index)?;
+        let plane_index = indexed_entity_ordinal(plane_face, entities, index)?;
         let rep_index = target.rep_idx;
         if shell_index == plane_index || shell_index == rep_index || plane_index == rep_index {
             return None;
@@ -740,7 +742,7 @@ fn spherical_face_center(
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     let surface = face_surface(face_id, entities, index)?;
-    let surface_record = simple_record(&entities[*index.get(&surface)?])?;
+    let surface_record = simple_record(indexed_entity(surface, entities, index)?)?;
     if surface_record.name != "SPHERICAL_SURFACE" {
         return None;
     }
@@ -753,7 +755,7 @@ fn spherical_face_center(
         return None;
     }
     let axis_id = entity_ref_value(surface_params.get(1)?)?;
-    let axis_record = simple_record(&entities[*index.get(&axis_id)?])?;
+    let axis_record = simple_record(indexed_entity(axis_id, entities, index)?)?;
     if axis_record.name != "AXIS2_PLACEMENT_3D" {
         return None;
     }

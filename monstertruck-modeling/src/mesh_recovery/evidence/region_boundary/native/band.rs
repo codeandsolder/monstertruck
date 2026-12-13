@@ -464,7 +464,9 @@ impl BandContext<'_> {
             let sweep = coords
                 .iter()
                 .zip(coords.iter().cycle().skip(1))
-                .map(|(a, b)| (b[axis] - a[axis] + PI).rem_euclid(TAU) - PI)
+                .map(|(a, b)| {
+                    monstertruck_core::scalar::signed_periodic_delta(a[axis], b[axis], TAU)
+                })
                 .sum::<f64>();
             if (sweep.abs() - TAU).abs() > self.options.angular_resolution {
                 continue;
@@ -616,7 +618,7 @@ impl BandContext<'_> {
 
 fn coordinate_difference(carrier: SurfaceCarrier, axis: usize, a: f64, b: f64) -> f64 {
     if periodic_coordinate(carrier, axis) {
-        (a - b + PI).rem_euclid(TAU) - PI
+        monstertruck_core::scalar::signed_periodic_delta(b, a, TAU)
     } else {
         a - b
     }

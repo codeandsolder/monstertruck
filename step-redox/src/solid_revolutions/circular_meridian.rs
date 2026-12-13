@@ -11,6 +11,7 @@ use super::{
 };
 use crate::brep::{CircleSupport, CurveSupport, SphereSupport, SurfaceSupport, TorusSupport};
 use crate::math3::{norm, point_to_unit_line_distance, sub};
+use monstertruck_core::scalar::{angle_on_arc, positive_angle_delta};
 
 #[derive(Clone, Copy)]
 enum Carrier {
@@ -226,7 +227,7 @@ impl ArcEvidence {
                 (start, -std::f64::consts::FRAC_PI_2),
             ]),
             [_, end] => {
-                let ccw = meridian::positive_angle_delta(start, angle(*end)?);
+                let ccw = positive_angle_delta(start, angle(*end)?);
                 let cw = std::f64::consts::TAU - ccw;
                 if ccw <= angle_tol || cw <= angle_tol {
                     return None;
@@ -256,9 +257,7 @@ impl ArcEvidence {
                 curve.min_radius(GEOM_TOL_MM) >= -GEOM_TOL_MM
                     && self.witness_points.iter().all(|point| {
                         meridian::angle(*point, frame.center, frame.radius, GEOM_TOL_MM)
-                            .is_some_and(|angle| {
-                                meridian::angle_on_arc(angle, start, end, angle_tol)
-                            })
+                            .is_some_and(|angle| angle_on_arc(angle, start, end, angle_tol))
                     })
             });
         let (start_angle, end_angle) = valid.next()?;

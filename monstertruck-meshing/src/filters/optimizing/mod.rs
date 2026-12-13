@@ -1,6 +1,7 @@
 use super::{
     BoundingBox, ElementWise, Faces, MetricSpace, Point3, PolygonMesh, Vector2, Vector3, Vertex,
 };
+use monstertruck_core::disjoint_set::DenseDisjointSet;
 use rustc_hash::FxHashMap as HashMap;
 use std::iter::Iterator;
 use std::ops::{Div, Mul};
@@ -146,7 +147,7 @@ trait SameAttr: Copy + CastIntVector + MetricSpace<Metric = f64> {}
 impl<T> SameAttr for T where T: Copy + CastIntVector + MetricSpace<Metric = f64> {}
 
 fn sub_put_together_same_attrs<T: SameAttr>(attrs: &[T], tol: f64) -> Vec<usize> {
-    let mut uf = UnionFind::new(attrs.len());
+    let mut uf = DenseDisjointSet::new(attrs.len());
     let (map, unbucketed) = create_blocks(attrs, tol);
     for indices in map.values() {
         if indices.len() > 1 {
@@ -178,52 +179,6 @@ fn sub_put_together_same_attrs<T: SameAttr>(attrs: &[T], tol: f64) -> Vec<usize>
     }
     let components = uf.components();
     centralize(components.into_iter(), attrs)
-}
-
-struct UnionFind {
-    parent: Vec<usize>,
-    rank: Vec<usize>,
-}
-
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            rank: vec![0; n],
-        }
-    }
-
-    fn find(&mut self, x: usize) -> usize {
-        if self.parent[x] != x {
-            self.parent[x] = self.find(self.parent[x]);
-        }
-        self.parent[x]
-    }
-
-    fn union(&mut self, x: usize, y: usize) {
-        let rx = self.find(x);
-        let ry = self.find(y);
-        if rx == ry {
-            return;
-        }
-        match self.rank[rx].cmp(&self.rank[ry]) {
-            std::cmp::Ordering::Less => self.parent[rx] = ry,
-            std::cmp::Ordering::Greater => self.parent[ry] = rx,
-            std::cmp::Ordering::Equal => {
-                self.parent[ry] = rx;
-                self.rank[rx] += 1;
-            }
-        }
-    }
-
-    fn components(mut self) -> Vec<Vec<usize>> {
-        let mut map: HashMap<usize, Vec<usize>> = HashMap::default();
-        for i in 0..self.parent.len() {
-            let root = self.find(i);
-            map.entry(root).or_default().push(i);
-        }
-        map.into_values().collect()
-    }
 }
 
 type BlockMap<'a, T> = HashMap<<T as CastIntVector>::IntVector, Vec<usize>>;

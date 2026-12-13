@@ -284,10 +284,9 @@ fn solid_basic_stats(
         faces: 0,
     };
     for id in closure {
-        let Some(&entity_index) = index.get(&id) else {
-            continue;
-        };
-        let Some(record) = step_graph::simple_record(&entities[entity_index]) else {
+        let Some(record) =
+            step_graph::indexed_entity(id, entities, index).and_then(step_graph::simple_record)
+        else {
             continue;
         };
         match record.name.as_str() {
@@ -518,8 +517,7 @@ fn extract_one(
         .data
         .get(data_section)
         .with_context(|| format!("missing DATA section {data_section}"))?;
-    let &solid_index = index
-        .get(&solid_id)
+    let solid_index = step_graph::indexed_entity_ordinal(solid_id, &section.entities, index)
         .with_context(|| format!("missing solid #{solid_id}"))?;
     let record = step_graph::simple_record(&section.entities[solid_index])
         .with_context(|| format!("solid #{solid_id} is complex"))?;

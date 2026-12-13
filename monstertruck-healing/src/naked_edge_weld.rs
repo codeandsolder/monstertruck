@@ -11,7 +11,7 @@
 
 use super::{
     BsplineCurve, CompressedEdge, CompressedEdgeIndex, CompressedShell,
-    DEFAULT_NUMERICAL_TOLERANCES, EuclideanSpace, HashMap, InnerSpace, MetricSpace, NurbsCurve,
+    DEFAULT_NUMERICAL_TOLERANCES, EuclideanSpace, HashMap, MetricSpace, NurbsCurve,
     ParametricCurve, Point3, SnapCurveEndpoints, TryIntoHomogeneousBsplineCurve, Vector3, Vector4,
 };
 use monstertruck_topology::StableId;
@@ -788,14 +788,7 @@ fn segment_bound(p: Point3, q: Point3, to: &[Point3], target: f64, remaining: &m
 }
 
 fn distance_to_segment(point: Point3, start: Point3, end: Point3) -> f64 {
-    let direction = end - start;
-    let length2 = direction.magnitude2();
-    let t = if length2 > 0.0 {
-        ((point - start).dot(direction) / length2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    point.distance(start + direction * t)
+    monstertruck_core::point_segment_distance_squared(point, start, end).sqrt()
 }
 
 fn distance_to_polyline(point: Point3, polyline: &[Point3]) -> f64 {

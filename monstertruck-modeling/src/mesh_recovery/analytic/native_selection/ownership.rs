@@ -250,7 +250,7 @@ fn fit_partition(
         repaired_edges: 0,
         ownership_additions: 0,
         max_displacement,
-        max_allowance: candidate.allowances.iter().copied().fold(0.0, f64::max),
+        max_allowance: candidate.max_allowance(),
         max_additional_carrier_residual: candidate.max_additional_carrier_residual,
     };
     let assembly = NativeAssembly {
@@ -307,7 +307,11 @@ pub(super) fn accept(
     let new = &candidate.reconciled.partition;
     let old_valid = valid_regions(baseline);
     let new_valid = valid_regions(candidate);
-    for (&a, &b) in old.region_by_support.iter().zip(&new.region_by_support) {
+    for (&a, &b) in old
+        .region_by_support
+        .iter()
+        .zip(new.region_by_support.iter())
+    {
         if old_valid.contains(&a) && !new_valid.contains(&b) {
             let error = candidate
                 .native

@@ -274,7 +274,8 @@ impl TorusPlaneSection {
         })?;
         let proof = self.certify(&NurbsCurve::from(curve.clone()), tolerance)?;
         let angular = proof.angular_error_rad + tolerance / self.minor;
-        let start_delta = (proof.start_rad - start + PI).rem_euclid(TAU) - PI;
+        let start_delta =
+            monstertruck_core::scalar::signed_periodic_delta(start, proof.start_rad, TAU);
         (proof.positive_branch == positive_branch
             && start_delta.abs() <= angular
             && (proof.sweep_rad - sweep).abs() <= 2. * angular)
@@ -477,7 +478,7 @@ impl TorusPlaneSection {
         }
         let (start_angle, start_error) = self.endpoint_angle(span.values.first()?)?;
         let (end_angle, end_error) = self.endpoint_angle(span.values.last()?)?;
-        let sweep = (end_angle - start_angle + PI).rem_euclid(TAU) - PI;
+        let sweep = monstertruck_core::scalar::signed_periodic_delta(start_angle, end_angle, TAU);
         let error = 64.0_f64.mul_add(f64::EPSILON, start_error + end_error);
         if sweep.abs() + error >= PI
             || (sweep.is_sign_positive() != (numerator.lo > 0.0) && sweep.abs() > error)
@@ -560,7 +561,12 @@ impl TorusPlaneSection {
             if let Some(previous) = last
                 && (previous.positive != piece.positive
                     || previous.forward != piece.forward
-                    || ((piece.start - previous.end + PI).rem_euclid(TAU) - PI).abs()
+                    || monstertruck_core::scalar::signed_periodic_delta(
+                        previous.end,
+                        piece.start,
+                        TAU,
+                    )
+                    .abs()
                         > previous.error + piece.error)
             {
                 return None;

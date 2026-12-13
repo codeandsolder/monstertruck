@@ -1,7 +1,7 @@
 use crate::math3::{add, distance, norm, sub};
 use crate::numeric::quantize_vec3;
 use crate::step_entities::cartesian_point;
-use crate::step_graph::{build_index, entity_ref_value, simple_record};
+use crate::step_graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 use crate::step_identity::{IndexBucket, hash_parameter, parameters_equivalent};
 use crate::translated_replicas::{ReplicaEdits, ReplicaKind, TranslationCache};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -252,7 +252,7 @@ fn curve_params<'a>(
     entities: &'a [EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<&'a [Parameter]> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     let Parameter::List(params) = &record.parameter else {
         return None;
     };
