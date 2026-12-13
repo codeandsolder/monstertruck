@@ -131,6 +131,7 @@ impl<'a, P: From<&'a CartesianPoint>> From<&'a Polyline> for PolylineCurve<P> {
 
 /// `b_spline_curve_form`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BsplineCurveForm {
     PolylineForm,
     CircularArc,
@@ -142,6 +143,7 @@ pub enum BsplineCurveForm {
 
 /// `knot_type`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum KnotType {
     UniformKnots,
     Unspecified,

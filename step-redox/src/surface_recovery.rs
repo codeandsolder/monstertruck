@@ -1,5 +1,5 @@
 use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::source::EntityRecords;
+use step_p21::graph::EntityRecords;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
 #[cfg(test)]
@@ -8,9 +8,6 @@ use crate::math3::{cross, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
     ClampedKnotLayout, cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
     integer_value as integer, normalized_expanded_knots, number, positive_integer_list,
-};
-use crate::step_graph::{
-    build_index, entity_id, entity_ref_value, indexed_entity, simple_record, visit_entity_refs,
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_geometry::analytic_affine_sweep::{
@@ -23,6 +20,9 @@ pub use precision_rechart::{
 };
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
+use step_p21::graph::{
+    build_index, entity_id, entity_ref_value, indexed_entity, simple_record, visit_entity_refs,
+};
 
 // Use the original source's physical precision for recovery. Parameter
 // identity remains a separate requirement for changing an authored chart.
@@ -137,7 +137,7 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
     let mut old_points = HashSet::new();
     for candidate in candidates {
         let Some(surface_idx) =
-            crate::step_graph::indexed_entity_ordinal(candidate.surface_id, entities, &index)
+            step_p21::graph::indexed_entity_ordinal(candidate.surface_id, entities, &index)
         else {
             continue;
         };

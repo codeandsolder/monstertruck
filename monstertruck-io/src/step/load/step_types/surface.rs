@@ -61,7 +61,7 @@ pub enum ElementarySurfaceAny {
     #[holder(use_place_holder)]
     ToroidalSurface(Box<ToroidalSurface>),
     /// STEP's sheet-selecting degenerate torus subtype. Present so the record
-    /// deserializes into a named class instead of `Table::dummy`; true spindle
+    /// deserializes into a named class instead of `Table::opaque`; true spindle
     /// instances remain typed refusals until the selected sheet is represented.
     #[holder(use_place_holder)]
     DegenerateToroidalSurface(Box<DegenerateToroidalSurface>),
@@ -251,7 +251,7 @@ impl TryFrom<&ToroidalSurface> for step_geometry::ToroidalSurface {
 /// `major_radius < minor_radius`.
 ///
 /// The entity exists in the schema, so it deserializes here rather than falling
-/// into `Table::dummy`: a record that lands in `dummy` can only ever be refused
+/// into `Table::opaque`: a record that lands in `opaque` can only ever be refused
 /// as a lookup miss (`Lookup failed for #145`), which names neither the class nor
 /// the reason. Conversion keeps the subtype distinct so its selected-sheet
 /// semantics cannot silently become a full immersed torus.
@@ -375,6 +375,7 @@ impl TryFrom<&BsplineSurfaceAny> for Surface {
 
 /// `b_spline_surface_form`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BsplineSurfaceForm {
     PlaneSurf,
     CylindricalSurf,

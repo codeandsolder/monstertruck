@@ -3,10 +3,10 @@
 use crate::math3::distance;
 use crate::numeric::quantize_vec3;
 use crate::step_entities::{entity_ref, push_point, push_simple};
-use crate::step_graph::{ReferenceGraph, entity_id, rewrite_entity_refs};
 use crate::step_identity::IndexBucket;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{ReferenceGraph, entity_id, rewrite_entity_refs};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TranslationKey {

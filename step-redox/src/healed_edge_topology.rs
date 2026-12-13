@@ -8,14 +8,14 @@ use crate::{
     native_hyperbola_intersection::native_healed_intersection_curve,
     source_edge_healing::{HyperbolaHealingCandidate, unique_original_face_edge_use},
     step_entities::{enumeration_bool, named_entity_parameters, vertex_point},
-    step_graph::{build_index, entity_id, entity_ref_value},
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_geometry::prelude::{InnerSpace, Point3};
 use monstertruck_io::step::save::StepDisplay;
-use monstertruck_io::step::save::source_text::format_real;
 use serde::Serialize;
 use step_p21::ast::EntityInstance;
+use step_p21::graph::{build_index, entity_id, entity_ref_value};
+use step_p21::text::RealDisplay;
 
 /// Fresh local entity IDs, with original IDs retained in healing evidence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -239,9 +239,9 @@ ENDSEC;\nDATA;\n{geometry}\nENDSEC;\nEND-ISO-10303-21;\n"
     let xyz = |p: Point3| {
         format!(
             "({},{},{})",
-            format_real(p.x),
-            format_real(p.y),
-            format_real(p.z)
+            RealDisplay(p.x),
+            RealDisplay(p.y),
+            RealDisplay(p.z)
         )
     };
     let native_step_fragment = format!(
@@ -356,7 +356,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             assert_eq!(table.oriented_edge.len(), 2);
             assert_eq!(table.surface_curve.len(), 1);
             assert_eq!(table.pcurve.len(), 0);
-            assert!(table.dummy.is_empty());
+            assert!(table.opaque.is_empty());
             let plane_use = <Table as EntityTable<OrientedEdgeHolder>>::get_owned(
                 &table,
                 healed.ids.plane_oriented_edge,

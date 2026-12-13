@@ -611,7 +611,7 @@ mod tests {
         let &[id] = ids.as_slice() else {
             anyhow::bail!("expected exactly one solid");
         };
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let source = SourceRecovery::from_physical(id, entities, &index, &kernel)
             .context("unsupported source boundary")?;
         let sectioned =
@@ -678,7 +678,7 @@ mod tests {
             let &[id] = ids.as_slice() else {
                 anyhow::bail!("{label}: expected exactly one solid");
             };
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let sectioned = recover(
                 &SourceRecovery::from_physical(id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,

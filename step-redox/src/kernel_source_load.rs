@@ -50,6 +50,17 @@ pub trait SourceStepLoadInspector {
     /// Returns an error if the backend cannot initialize the source document.
     fn resolve_source_exchange(&self, exchange: step_p21::ast::Exchange) -> Result<Self::Document>;
 
+    /// Borrow the authored entity index and physical units for a DATA section.
+    /// The document owns this evidence; native and semantic recovery share it.
+    fn section_evidence<'a>(
+        &self,
+        document: &'a Self::Document,
+        section: usize,
+    ) -> Option<(
+        &'a std::collections::HashMap<u64, usize>,
+        &'a monstertruck_io::step::load::units::SourceLengthUnits,
+    )>;
+
     /// Inspect the already resolved source document.
     ///
     /// # Errors
@@ -335,7 +346,6 @@ mod monstertruck_adapter {
         KernelTopologyPatch, SourceTopologyEditor,
     };
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
-    use crate::step_graph;
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
     use monstertruck_geometry::analytic_line_segment::{
@@ -344,7 +354,6 @@ mod monstertruck_adapter {
     use monstertruck_geometry::prelude::UnitHyperbola;
     use monstertruck_io::step::load::ParsedStepSource;
     use monstertruck_io::step::load::convert::StepCompressedTrimmedSolid;
-    use monstertruck_io::step::load::source::StepSection;
     use monstertruck_io::step::load::step_geometry::{
         BsplineSurface, Conic3D, Curve3D, DEFAULT_NUMERICAL_TOLERANCES, ElementarySurface,
         ExactParameterBoundary2D, KERNEL_EPSILON, Line, Matrix4, Point3, Processor, Surface,
@@ -364,6 +373,7 @@ mod monstertruck_adapter {
         NewCompressedEdge, PatchEdgeRef, PatchEdgeUse, PatchVertexRef, RetainedCompressedEdge,
     };
     use monstertruck_topology::repair::unify_same_domain_compressed_trimmed_faces;
+    use step_p21::source::StepSection;
 
     impl SourceStepLoadInspector for MonstertruckKernel {
         type Document = ResolvedStepDocument;
@@ -376,6 +386,18 @@ mod monstertruck_adapter {
                 exchange,
                 monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
             ))
+        }
+
+        fn section_evidence<'a>(
+            &self,
+            document: &'a Self::Document,
+            section: usize,
+        ) -> Option<(
+            &'a std::collections::HashMap<u64, usize>,
+            &'a monstertruck_io::step::load::units::SourceLengthUnits,
+        )> {
+            let evidence = document.indexed_section(section)?;
+            Some((evidence.index, evidence.units()))
         }
 
         fn inspect_source_document(
@@ -512,7 +534,7 @@ mod monstertruck_adapter {
                                     "STEP face provenance references missing entity #{source_id}"
                                 )
                             })
-                            .map(monstertruck_io::step::load::source::StepEntity::source)
+                            .map(step_p21::source::StepEntity::source)
                     })
                     .transpose()
                 };
@@ -1007,7 +1029,7 @@ mod monstertruck_adapter {
                         source.data_section
                     )
                 })?;
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let section_source = StepSection::new(source.data_section, &section.entities, &index);
             let actual_source = section_source
                 .entity(source.id)
@@ -1249,11 +1271,11 @@ mod monstertruck_adapter {
             let [section] = exchange.data.as_slice() else {
                 anyhow::bail!("native STEP projection must contain exactly one DATA section");
             };
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let view = StepSection::new(0, &section.entities, &index);
             let entity = |id: usize| -> Result<SourceEntity> {
                 view.entity(u64::try_from(id)?)
-                    .map(monstertruck_io::step::load::source::StepEntity::source)
+                    .map(step_p21::source::StepEntity::source)
                     .context("native projection omitted a scheduled STEP entity")
             };
             let mut topology = KernelTopologyProvenance {
@@ -1583,7 +1605,7 @@ mod monstertruck_adapter {
             first_source: tally
                 .first_id
                 .and_then(|id| source.entity(id))
-                .map(monstertruck_io::step::load::source::StepEntity::source),
+                .map(step_p21::source::StepEntity::source),
             first_detail: tally.first_detail.clone(),
         }
     }

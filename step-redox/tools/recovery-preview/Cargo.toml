@@ -19,6 +19,7 @@ monstertruck-io = { workspace = true, features = ["step"] }
 monstertruck-mesh.workspace = true
 monstertruck-meshing.workspace = true
 monstertruck-modeling.workspace = true
+step-p21.workspace = true
 step-redox = { path = "../..", features = ["cad-kernel-monstertruck"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

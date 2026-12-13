@@ -1,4 +1,5 @@
 use std::fmt::{Debug, Display, Formatter, Result};
+use step_p21::text::{RealDisplay, StringDisplay};
 
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -14,9 +15,6 @@ const ERR: Result = Err(std::fmt::Error);
 
 pub use monstertruck_derive::{StepFormat, StepLength};
 
-/// Serialization of authored Part 21 records.
-pub mod source_text;
-
 /// display boolean number to step file
 #[derive(Clone, Copy, Debug)]
 pub struct BooleanDisplay(pub bool);
@@ -27,78 +25,6 @@ impl Display for BooleanDisplay {
             f.write_str(".T.")
         } else {
             f.write_str(".F.")
-        }
-    }
-}
-
-/// A STEP REAL literal that round-trips every finite binary64 value.
-///
-/// Scientific notation is a presentation choice only: it never reduces the
-/// number of significant digits. STEP requires an uppercase exponent and
-/// a decimal point even when a mantissa is integral.
-#[derive(Clone, Copy, Debug)]
-pub struct FloatDisplay(pub f64);
-
-impl Display for FloatDisplay {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        const SCIENTIFIC_NOTATION_BELOW: f64 = 0.01;
-        let Self(x) = *self;
-        let text = if x != 0.0 && x.abs() < SCIENTIFIC_NOTATION_BELOW {
-            format!("{x:E}")
-        } else {
-            format!("{x:?}")
-        };
-        let Some((mantissa, exponent)) = text.split_once(['E', 'e']) else {
-            return f.write_str(&text);
-        };
-        f.write_str(mantissa)?;
-        if !mantissa.contains('.') {
-            f.write_str(".0")?;
-        }
-        f.write_fmt(format_args!("E{exponent}"))
-    }
-}
-
-#[cfg(test)]
-mod real_format_tests {
-    use super::FloatDisplay;
-
-    #[test]
-    fn step_real_roundtrips_binary64_without_losing_small_coordinates() {
-        let test = |value: f64| {
-            let text = FloatDisplay(value).to_string();
-            assert!(text.contains('.') && !text.contains('e'), "{text}");
-            assert_eq!(
-                text.parse::<f64>().expect("STEP REAL").to_bits(),
-                value.to_bits(),
-                "{value:?} -> {text}"
-            );
-        };
-        for value in [
-            0.,
-            -0.,
-            1.,
-            -1.,
-            0.009_876_543_210_987_654,
-            -0.001_234_567_890_123_456_7,
-            1e-6,
-            5e-4,
-            f64::MIN_POSITIVE,
-            f64::from_bits(1),
-            f64::MAX,
-            f64::MIN,
-        ] {
-            test(value);
-        }
-        // Deterministic bit-pattern coverage spans subnormals, tiny/huge
-        // exponents, both signs, and arbitrary significands.
-        let mut bits = 0x1234_5678_9abc_def0_u64;
-        for _ in 0..10_000 {
-            bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            let value = f64::from_bits(bits);
-            if value.is_finite() {
-                test(value);
-            }
         }
     }
 }
@@ -122,7 +48,7 @@ impl Display for SliceDisplay<'_, f64> {
             if i != 0 {
                 f.write_str(", ")?;
             }
-            Display::fmt(&FloatDisplay(*x), f)
+            Display::fmt(&RealDisplay(*x), f)
         })?;
         f.write_str(")")
     }
@@ -148,7 +74,7 @@ impl Display for SliceDisplay<'_, String> {
             if i != 0 {
                 f.write_str(", ")?;
             }
-            f.write_fmt(format_args!("'{x}'"))
+            Display::fmt(&StringDisplay(x), f)
         })?;
         f.write_str(")")
     }
@@ -429,11 +355,11 @@ impl Display for StepHeader {
         f.write_fmt(format_args!(
             "HEADER;
 FILE_DESCRIPTION(('Shape Data from monstertruck'), '2;1');
-FILE_NAME('{file_name}', '{time_stamp}', {authors}, {organization}, 'monstertruck', '{origination_system}', '{authorization}');
-FILE_SCHEMA(('{schema}'));
+FILE_NAME({file_name}, {time_stamp}, {authors}, {organization}, 'monstertruck', {origination_system}, {authorization});
+FILE_SCHEMA(({schema}));
 ENDSEC;\n",
-            file_name = self.file_name,
-            time_stamp = self.time_stamp,
+            file_name = StringDisplay(&self.file_name),
+            time_stamp = StringDisplay(&self.time_stamp),
             authors = if self.authors.is_empty() {
                 SliceDisplay(&empty_string)
             } else {
@@ -444,10 +370,56 @@ ENDSEC;\n",
             } else {
                 SliceDisplay(&self.organization)
             },
-            origination_system = self.origination_system,
-            authorization = self.authorization,
-            schema = self.schema,
+            origination_system = StringDisplay(&self.origination_system),
+            authorization = StringDisplay(&self.authorization),
+            schema = StringDisplay(&self.schema),
         ))
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::{CompleteStepDisplay, StepHeaderDescriptor};
+    use step_p21::ast::Parameter;
+
+    #[test]
+    fn header_round_trips_exporter_metadata() -> anyhow::Result<()> {
+        let name = "O'Brien\\測試";
+        let time_stamp = "2026-12-13T00:00:00";
+        let author = "A'B";
+        let organization = "Organisation \u{1f600}";
+        let system = "C:\\CAD";
+        let authorization = "approved 'internally'";
+        let display = CompleteStepDisplay::new(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));\n",
+            StepHeaderDescriptor {
+                file_name: name.into(),
+                time_stamp: time_stamp.into(),
+                authors: vec![author.into()],
+                organization: vec![organization.into()],
+                organization_system: system.into(),
+                authorization: authorization.into(),
+            },
+        );
+        let exchange = step_p21::parser::parse(&display.to_string())?;
+        let file_name = exchange
+            .header
+            .iter()
+            .find(|record| record.name == "FILE_NAME")
+            .ok_or_else(|| anyhow::anyhow!("missing FILE_NAME"))?;
+        assert_eq!(
+            file_name.parameter,
+            Parameter::List(vec![
+                Parameter::String(name.into()),
+                Parameter::String(time_stamp.into()),
+                Parameter::List(vec![Parameter::String(author.into())]),
+                Parameter::List(vec![Parameter::String(organization.into())]),
+                Parameter::String("monstertruck".into()),
+                Parameter::String(system.into()),
+                Parameter::String(authorization.into()),
+            ])
+        );
+        Ok(())
     }
 }
 
@@ -542,9 +514,7 @@ impl Default for StepMeasurementContext {
 
 impl StepMeasurementContext {
     /// STEP `REAL` literal for the distance accuracy value.
-    pub(super) const fn accuracy(&self) -> FloatDisplay {
-        FloatDisplay(self.distance_accuracy_value)
-    }
+    pub(super) const fn accuracy(&self) -> RealDisplay { RealDisplay(self.distance_accuracy_value) }
 }
 
 /// STEP entity numbers assigned to the elements of a compressed shell,

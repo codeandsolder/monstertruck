@@ -15,7 +15,6 @@ use crate::{
     },
     source_edge_locus::StepEdge,
     step_entities::{enumeration_bool, simple_parameters_mut},
-    step_graph::{build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs},
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, bail};
@@ -24,6 +23,7 @@ use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
+use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs};
 
 /// Explicit request to heal a particular source edge in its own solid.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -86,7 +86,7 @@ fn verify_scope(
             continue;
         }
         if let Some(record) =
-            crate::step_graph::indexed_entity(id, &source.entities, index).and_then(simple_record)
+            step_p21::graph::indexed_entity(id, &source.entities, index).and_then(simple_record)
         {
             let outside = match record.name.as_str() {
                 "ADVANCED_FACE" | "FACE_SURFACE" => {

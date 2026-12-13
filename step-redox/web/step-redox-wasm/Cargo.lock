@@ -655,7 +655,6 @@ name = "monstertruck-io"
 version = "0.4.1"
 dependencies = [
  "derive_more",
- "encoding_rs",
  "jiff",
  "monstertruck-assembly",
  "monstertruck-core",
@@ -1105,10 +1104,11 @@ dependencies = [
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "derive_more",
+ "encoding_rs",
  "itertools",
  "nom",
  "nom-language",
@@ -1120,7 +1120,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "proc-macro-crate",

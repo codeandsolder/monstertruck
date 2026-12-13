@@ -5,15 +5,15 @@
 //! Neither the original entity graph nor the original imported solid is mutated.
 
 use super::{
-    LoadError, StepModelSpace, StepSolidImport, Table,
-    convert::StepCompressedTrimmedSolid,
-    source::{StepSection, build_index},
+    LoadError, StepModelSpace, StepSolidImport, Table, convert::StepCompressedTrimmedSolid,
     units::SourceLengthUnits,
 };
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use step_p21::ast::Exchange;
+use step_p21::{
+    ast::{EntityInstance, Exchange},
+    source::{IndexedExchange, StepSection},
+};
 
 type CachedImport = OnceLock<Result<StepSolidImport<StepCompressedTrimmedSolid>, String>>;
 
@@ -37,7 +37,7 @@ impl ParsedStepSource {
     /// # Errors
     /// Returns a Part 21 parser error for a structurally invalid exchange.
     pub fn parse(input: &[u8]) -> Result<Self, LoadError> {
-        let (text, input_encoding) = decode_step_input(input);
+        let (text, input_encoding) = step_p21::encoding::decode_legacy_cad_input(input);
         let exchange = step_p21::parser::parse(&text)?;
         Ok(Self {
             exchange,
@@ -52,26 +52,6 @@ impl ParsedStepSource {
     }
 }
 
-/// Decode STEP input without rewriting geometric coordinates.
-///
-/// Part 21 geometry is ASCII; byte-encoding differences occur in metadata.
-/// A non-UTF8/GBK byte sequence is preserved as ISO-8859-1 so loading does
-/// not fail solely because the exporter emitted legacy name strings.
-#[must_use = "The decoded STEP text and its encoding are returned together for parsing."]
-pub fn decode_step_input(input: &[u8]) -> (Cow<'_, str>, &'static str) {
-    if let Ok(text) = std::str::from_utf8(input) {
-        return (Cow::Borrowed(text), "utf-8");
-    }
-    let (decoded, _, had_errors) = encoding_rs::GBK.decode(input);
-    if !had_errors {
-        return (decoded, "gbk");
-    }
-    (
-        Cow::Owned(input.iter().map(|&byte| char::from(byte)).collect()),
-        "iso-8859-1",
-    )
-}
-
 /// Coordinate policy of one immutable resolved source document.
 /// Imports cached under different policies cannot be mixed accidentally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,71 +62,96 @@ pub enum StepCoordinateSpace {
     Millimetres,
 }
 
-/// Parsed STEP records, typed entity references and lazily imported B-reps,
-/// scoped independently to each DATA section.
+/// Parsed STEP records, lazily resolved typed entities and lazily imported
+/// B-reps, scoped independently to each DATA section.
 #[derive(Debug)]
 pub struct ResolvedStepDocument {
-    exchange: Exchange,
+    source: IndexedExchange,
     coordinates: StepCoordinateSpace,
-    units: Vec<SourceLengthUnits>,
-    indexes: Vec<HashMap<u64, usize>>,
-    tables: Vec<Table>,
-    imports: Vec<HashMap<u64, CachedImport>>,
+    sections: Vec<CadSectionCache>,
+}
+
+#[derive(Debug, Default)]
+struct CadSectionCache {
+    units: OnceLock<SourceLengthUnits>,
+    table: OnceLock<Table>,
+    imports: OnceLock<HashMap<u64, CachedImport>>,
+}
+
+/// Borrowed CAD evidence for a DATA section. Physical units are resolved only
+/// by consumers that request them; the source index belongs to the parser.
+pub struct IndexedCadSection<'a> {
+    /// Authored entity records in original order.
+    pub entities: &'a [EntityInstance],
+    /// Local entity ID to original record ordinal.
+    pub index: &'a HashMap<u64, usize>,
+    cache: &'a CadSectionCache,
+}
+
+impl<'a> IndexedCadSection<'a> {
+    /// Resolve and reuse the section's representation length and angle units.
+    #[must_use = "The source unit context is borrowed for geometric analysis."]
+    pub fn units(&self) -> &'a SourceLengthUnits {
+        self.cache
+            .units
+            .get_or_init(|| SourceLengthUnits::new(self.entities, self.index))
+    }
 }
 
 impl ResolvedStepDocument {
-    /// Resolve every DATA section exactly once.
+    /// Take ownership of the exchange without constructing any typed tables,
+    /// indexes, unit contexts or native solid caches.
     #[must_use = "The newly constructed value is returned rather than retained by this constructor."]
     pub fn from_exchange(exchange: Exchange, coordinates: StepCoordinateSpace) -> Self {
-        let indexes: Vec<_> = exchange
-            .data
-            .iter()
-            .map(|section| build_index(&section.entities))
-            .collect();
-        let units = exchange
-            .data
-            .iter()
-            .zip(&indexes)
-            .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
-            .collect();
-        let tables: Vec<Table> = exchange.data.iter().map(Table::from_data_section).collect();
-        let imports = tables
-            .iter()
-            .map(|table| {
-                table
-                    .manifold_solid_brep
-                    .keys()
-                    .map(|&id| (id, OnceLock::new()))
-                    .collect()
-            })
+        let sections = (0..exchange.data.len())
+            .map(|_| CadSectionCache::default())
             .collect();
         Self {
-            exchange,
+            source: IndexedExchange::new(exchange),
             coordinates,
-            units,
-            indexes,
-            tables,
-            imports,
+            sections,
         }
     }
 
     /// The original STEP AST, including its DATA-section namespaces.
     #[must_use = "The exchange accessor exposes its value only through the returned reference."]
-    pub const fn exchange(&self) -> &Exchange { &self.exchange }
+    pub const fn exchange(&self) -> &Exchange { self.source.exchange() }
 
     /// Borrow an indexed source section without rebuilding the record lookup.
     #[must_use = "The source section retains authored entity identities."]
     pub fn source_section(&self, data_section: usize) -> Option<StepSection<'_>> {
-        Some(StepSection::new(
-            data_section,
-            &self.exchange.data.get(data_section)?.entities,
-            self.indexes.get(data_section)?,
-        ))
+        self.source.section(data_section)
     }
 
-    /// The typed resolver for one DATA section, if present.
+    /// Borrow the common indexed CAD source evidence for one DATA section.
+    #[must_use = "The section evidence retains authored identities and physical units."]
+    pub fn indexed_section(&self, section: usize) -> Option<IndexedCadSection<'_>> {
+        Some(IndexedCadSection {
+            entities: &self.exchange().data.get(section)?.entities,
+            index: self.source.index(section)?,
+            cache: self.sections.get(section)?,
+        })
+    }
+
+    /// Iterate indexed CAD sections in authored order without constructing tables.
+    pub fn indexed_sections(&self) -> impl Iterator<Item = IndexedCadSection<'_>> {
+        self.source
+            .indexed_sections()
+            .zip(&self.sections)
+            .map(|((data, index), cache)| IndexedCadSection {
+                entities: &data.entities,
+                index,
+                cache,
+            })
+    }
+
+    /// Resolve and reuse the typed table only for the requested DATA section.
     #[must_use = "The optional table outcome must be inspected to distinguish a value from absence."]
-    pub fn table(&self, data_section: usize) -> Option<&Table> { self.tables.get(data_section) }
+    pub fn table(&self, data_section: usize) -> Option<&Table> {
+        let data = self.exchange().data.get(data_section)?;
+        let cache = self.sections.get(data_section)?;
+        Some(cache.table.get_or_init(|| Table::from_data_section(data)))
+    }
 
     /// Resolve a representation's declared physical length scale.
     ///
@@ -166,8 +171,8 @@ impl ResolvedStepDocument {
         let PlaceHolder::Ref(Name::Entity(context)) = &representation.context_of_items else {
             return Err("assembly representation lacks a referenced context".into());
         };
-        self.units
-            .get(section)
+        self.indexed_section(section)
+            .map(|section| section.units())
             .ok_or("missing assembly unit index")?
             .context_scale_mm(*context)
     }
@@ -204,8 +209,8 @@ impl ResolvedStepDocument {
         data_section: usize,
         solid_id: u64,
     ) -> Result<f64, LoadError> {
-        self.units
-            .get(data_section)
+        self.indexed_section(data_section)
+            .map(|section| section.units())
             .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?
             .scale_mm(solid_id)
     }
@@ -214,8 +219,8 @@ impl ResolvedStepDocument {
     /// the selected model-space policy or any application fitting allowance.
     #[must_use = "Use the physical source precision when choosing a recovery budget."]
     pub fn source_uncertainty_mm(&self, data_section: usize, solid_id: u64) -> Option<f64> {
-        self.units
-            .get(data_section)?
+        self.indexed_section(data_section)
+            .map(|section| section.units())?
             .declared_uncertainties_mm()
             .get(&solid_id)
             .copied()
@@ -231,8 +236,8 @@ impl ResolvedStepDocument {
         solid_id: u64,
     ) -> Result<StepModelSpace, LoadError> {
         let units = self
-            .units
-            .get(data_section)
+            .indexed_section(data_section)
+            .map(|section| section.units())
             .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?;
         match self.coordinates {
             StepCoordinateSpace::Authored => {
@@ -257,15 +262,25 @@ impl ResolvedStepDocument {
         solid_id: u64,
     ) -> Result<&StepSolidImport<StepCompressedTrimmedSolid>, LoadError> {
         let table = self
-            .tables
-            .get(data_section)
+            .table(data_section)
             .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?;
         let solid = table.manifold_solid_brep.get(&solid_id).ok_or_else(|| {
             LoadError::Conversion(format!(
                 "missing solid #{solid_id} in DATA section {data_section}"
             ))
         })?;
-        let slot = self.imports[data_section].get(&solid_id).ok_or_else(|| {
+        let cache = self
+            .sections
+            .get(data_section)
+            .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?;
+        let slots = cache.imports.get_or_init(|| {
+            table
+                .manifold_solid_brep
+                .keys()
+                .map(|&id| (id, OnceLock::new()))
+                .collect()
+        });
+        let slot = slots.get(&solid_id).ok_or_else(|| {
             LoadError::Conversion(format!(
                 "missing import cache for solid #{solid_id} in DATA section {data_section}"
             ))
@@ -285,11 +300,11 @@ impl ResolvedStepDocument {
 
     /// Number of resolved STEP DATA sections.
     #[must_use = "The computed len quantity is reported through this return value."]
-    pub const fn len(&self) -> usize { self.tables.len() }
+    pub const fn len(&self) -> usize { self.sections.len() }
 
     /// Whether the document contains no DATA sections.
     #[must_use = "The boolean result of `is_empty` must be observed to use the predicate."]
-    pub const fn is_empty(&self) -> bool { self.tables.is_empty() }
+    pub const fn is_empty(&self) -> bool { self.sections.is_empty() }
 }
 
 impl AsRef<Exchange> for ResolvedStepDocument {
@@ -302,20 +317,35 @@ mod tests {
     use step_p21::parser::parse;
 
     #[test]
-    fn shared_input_decoding_retains_utf8_and_gbk_labels() {
-        let (utf8, label) = decode_step_input("STEP ü".as_bytes());
-        assert_eq!(label, "utf-8");
-        assert_eq!(utf8, "STEP ü");
-        let (gbk, label) = decode_step_input(&[b'S', b'T', b'E', b'P', b' ', 0xD6, 0xD0]);
-        assert_eq!(label, "gbk");
-        assert_eq!(gbk, "STEP 中");
-    }
-
-    #[test]
-    fn invalid_gbk_does_not_refuse_valid_ascii_geometry() {
-        let (decoded, label) = decode_step_input(&[b'A', b' ', 0x81]);
-        assert_eq!(label, "iso-8859-1");
-        assert_eq!(decoded, "A \u{0081}");
+    fn source_only_queries_do_not_hydrate_typed_tables() -> anyhow::Result<()> {
+        let text = "ISO-10303-21;HEADER;FILE_SCHEMA(('X'));ENDSEC;DATA;#1=CARTESIAN_POINT('',(1.,2.,3.));ENDSEC;DATA;#1=CARTESIAN_POINT('',(4.,5.,6.));ENDSEC;END-ISO-10303-21;";
+        let document =
+            ResolvedStepDocument::from_exchange(parse(text)?, StepCoordinateSpace::Authored);
+        let source = document
+            .source_section(1)
+            .ok_or_else(|| anyhow::anyhow!("source section missing"))?;
+        assert_eq!(
+            source.entity(1).map(|entity| entity.source().data_section),
+            Some(1)
+        );
+        assert!(
+            document
+                .sections
+                .iter()
+                .all(|section| section.table.get().is_none())
+        );
+        let table = document
+            .table(1)
+            .ok_or_else(|| anyhow::anyhow!("typed section missing"))?;
+        assert!(table.cartesian_point.contains_key(&1));
+        assert!(document.sections[0].table.get().is_none());
+        assert!(std::ptr::eq(
+            table,
+            document
+                .table(1)
+                .ok_or_else(|| anyhow::anyhow!("cached table missing"))?
+        ));
+        Ok(())
     }
 
     #[test]
