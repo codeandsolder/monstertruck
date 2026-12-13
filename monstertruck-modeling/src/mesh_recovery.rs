@@ -140,6 +140,7 @@ pub use faceted_compression::{
     FacetedCompression, FacetedCompressionOptions, FacetedCompressionPass,
     FacetedCompressionTransaction, compress_faceted_shell,
 };
+use monstertruck_core::polyhedral_volume::{PolyhedralVolume, VolumeIntegral};
 use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod microscopic_edges;
@@ -300,25 +301,11 @@ fn signed_polygon_volume<'a>(
     let mut polygons = polygons.into_iter();
     let first = polygons.next()?;
     let origin = *positions.get(*first.first()?)?;
-    let mut six_volume = 0.0_f64;
-    let mut compensation = 0.0_f64;
+    let mut volume = PolyhedralVolume::new(origin, VolumeIntegral::Tetrahedra);
     for polygon in std::iter::once(first).chain(polygons) {
-        if polygon.len() < 3 {
-            return None;
-        }
-        let a = *positions.get(polygon[0])? - origin;
-        for pair in polygon[1..].windows(2) {
-            let b = *positions.get(pair[0])? - origin;
-            let c = *positions.get(pair[1])? - origin;
-            let term = a.dot(b.cross(c));
-            let corrected = term - compensation;
-            let next = six_volume + corrected;
-            compensation = (next - six_volume) - corrected;
-            six_volume = next;
-        }
+        volume.add_polygon(polygon.iter().map(|&id| positions.get(id).copied()))?;
     }
-    let volume = six_volume / 6.0;
-    volume.is_finite().then_some(volume)
+    volume.volume()
 }
 
 /// Positive material-volume orientation for a previously proven closed source
