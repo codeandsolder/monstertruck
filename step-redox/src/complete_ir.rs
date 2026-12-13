@@ -4600,6 +4600,12 @@ END-ISO-10303-21;
     #[test]
     fn shallow_relief_cohort_peels_complete_tools() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let (corrupted, _) = crate::test_fixtures::contradictory_strip_senses(
+            crate::test_fixtures::TAPERED_RELIEF_ARRAY,
+            24,
+            10,
+        )?;
+        let corrupted = crate::write_exchange(&corrupted)?;
         let fixtures: &[(&[u8], usize, usize, bool)] = &[
             (crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 71, 6, false),
             (
@@ -4614,14 +4620,7 @@ END-ISO-10303-21;
                 14,
                 true,
             ),
-            (
-                // The correctly oriented subtractive tools now remove 55
-                // additional faces in this first native transaction.
-                include_bytes!("../validation/fixtures/native_relief_housing_0914dda4.step"),
-                385,
-                90,
-                false,
-            ),
+            (corrupted.as_bytes(), 130, 14, false),
         ];
         for &(bytes, original_faces, healed_faces, nested) in fixtures {
             assert_native_relief_peel(&kernel, bytes, original_faces, healed_faces, nested)?;
@@ -5114,7 +5113,11 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn synthetic_blind_spline_recesses_reconcile_only_corrupted_flags() -> Result<()> {
-        let (source, corrupted_faces) = crate::test_fixtures::contradictory_strip_senses(4)?;
+        let (source, corrupted_faces) = crate::test_fixtures::contradictory_strip_senses(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+            13,
+            4,
+        )?;
         let bytes = crate::write_exchange(&source)?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let report = recover_complete_ir_with_kernel_bytes(bytes.as_bytes(), &kernel)?;
@@ -5182,10 +5185,15 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_relief_housing_reconciles_only_certified_strip_face_senses() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_relief_housing_0914dda4.step");
+    fn authored_tapered_housing_reconciles_only_certified_strip_face_senses() -> Result<()> {
+        let (source, corrupted_faces) = crate::test_fixtures::contradictory_strip_senses(
+            crate::test_fixtures::TAPERED_RELIEF_ARRAY,
+            24,
+            10,
+        )?;
+        let bytes = crate::write_exchange(&source)?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        let report = recover_complete_ir_with_kernel_bytes(bytes.as_bytes(), &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
         assert_eq!(report.source_boundary_verified_solids.len(), 0);
@@ -5199,7 +5207,7 @@ END-ISO-10303-21;
                 .iter()
                 .map(|r| r.face_id)
                 .collect::<Vec<_>>(),
-            [799, 1682, 2395, 3004, 3833, 4324, 4496, 4755, 6122, 8592]
+            corrupted_faces
         );
         assert!(
             reconciliation

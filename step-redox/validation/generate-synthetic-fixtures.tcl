@@ -1265,6 +1265,51 @@ proc partitioned_spline_reliefs {} {
     encode_spline_strips synthetic_multispan_cubic.step 3. 1
 }
 
+# Twenty-four shallow pockets on a non-prismatic four-station host.
+# The separate cap chart is a different exact parameterization, not
+# a copy of the carrier's parameter interval.
+proc tapered_relief_array {} {
+    planar_station_solid host [rectangular_stations {{12 10 0} {12 10 1.} {11.5 9.5 2.} {11 9 3.}}]
+    copy host body
+    for {set i 0} {$i<24} {incr i} {
+        set x [expr {-9+3.5*($i%6)}]
+        set y [expr {-7+4.*($i/6)}]
+        set depth [expr {.05+.025*($i%9)}]
+        spline_relief_tool tool $x $y [expr {3.-$depth}] $depth
+        bcut body body tool
+    }
+    unifysamedom body body
+    set name synthetic_tapered_relief_array
+    export_fixture $name body
+    set path $name.step
+    encode_spline_strips $path 3. 24
+    lassign [read_authored_step $path] text records
+    set changed 0
+    set uncertainty 0
+    dict for {id record} $records {
+        if {[string match "UNCERTAINTY_MEASURE_WITH_UNIT(*" $record]} {
+            if {![regsub {LENGTH_MEASURE\(1\.E-07\)} $record {LENGTH_MEASURE(1.E-05)} record]} {
+                error "unexpected original authored precision"
+            }
+            dict set records $id $record
+            incr uncertainty
+        }
+        if {!$changed && [string match "EDGE_CURVE(*" $record]} {
+            set curve [lindex [record_refs $record] end]
+            set basis [dict get $records $curve]
+            if {[string match "B_SPLINE_CURVE_WITH_KNOTS(*" $basis]} {
+                if {![regsub {\(0\.,1\.\)} $basis {(2.,3.)} basis]} {
+                    error "expected unit cubic cap domain"
+                }
+                dict set records $curve $basis
+                incr changed
+            }
+        }
+    }
+    if {$changed!=1 || $uncertainty!=1} {error "expected one independently recharted cap and one precision declaration"}
+    write_authored_step $path $text $records
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1299,6 +1344,7 @@ if {[catch {
     mixed_carrier_chamfers
     nested_cubic_reliefs
     partitioned_spline_reliefs
+    tapered_relief_array
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

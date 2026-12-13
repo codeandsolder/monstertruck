@@ -2254,7 +2254,11 @@ mod tests {
         use monstertruck_io::step::load::ParsedStepSource;
         use monstertruck_io::step::load::units::SourceLengthUnits;
 
-        let (corrupted, _) = crate::test_fixtures::contradictory_strip_senses(4)?;
+        let (corrupted, _) = crate::test_fixtures::contradictory_strip_senses(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+            13,
+            4,
+        )?;
         let corrupted = crate::write_exchange(&corrupted)?;
         let fixtures = [
             (corrupted.as_bytes(), 13),

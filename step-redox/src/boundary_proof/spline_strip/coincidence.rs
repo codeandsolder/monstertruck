@@ -671,14 +671,31 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn independent_manufacturer_housing_cap_precision() -> anyhow::Result<()> {
-        let housing =
-            include_bytes!("../../../validation/fixtures/native_relief_housing_0914dda4.step");
-        let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
-        assert_eq!(independent.strip_faces, 112);
-        assert_eq!(independent.fully_certified_strip_faces, 112);
+    fn independently_recharted_tapered_housing_cap_precision() -> anyhow::Result<()> {
+        let housing = crate::test_fixtures::TAPERED_RELIEF_ARRAY;
+        let exchange = ParsedStepSource::parse(housing)?.exchange;
+        let solid_id = crate::test_fixtures::authored_solid_id(&exchange.data[0].entities)?;
+        let independent = audit_source_spline_cap_precision(housing, 0, solid_id, None)?;
+        assert_eq!(
+            independent.authored_uncertainty_mm.map(f64::to_bits),
+            Some(1e-5_f64.to_bits())
+        );
+        assert_eq!(independent.strip_faces, 24);
+        assert_eq!(independent.fully_certified_strip_faces, 24);
+        assert_eq!(independent.cap_witnesses.len(), 48);
         assert_eq!(independent.unresolved_strip_faces.len(), 0);
-
+        assert!(
+            independent
+                .cap_witnesses
+                .iter()
+                .any(|witness| witness.bound_mm > 0.)
+        );
+        assert!(
+            independent
+                .cap_witnesses
+                .iter()
+                .all(|witness| witness.bound_mm <= independent.target_bound_mm)
+        );
         Ok(())
     }
 

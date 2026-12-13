@@ -354,6 +354,12 @@
       "local_step": "fixtures/synthetic_multispan_cubic.step",
       "sha256": "1be43746b53002385afbb673d8099be9897180ba277750265c70747ef0fa4126",
       "source_note": "Independent blind pocket with a six-control degree-three two-span curve, internal knot multiplicity two, tensor-product carrier."
+    },
+    "tapered_relief_array": {
+      "filename": "synthetic_tapered_relief_array.step",
+      "local_step": "fixtures/synthetic_tapered_relief_array.step",
+      "sha256": "291586f1322237c55aae88f2c6a513d591343246c7641c1ce4bb8b6aa0c78463",
+      "source_note": "Independent four-station tapered host, 24 shallow cubic blind reliefs, one independently reparameterized cap curve, declared 10 nm precision."
     }
   },
   "cases": [

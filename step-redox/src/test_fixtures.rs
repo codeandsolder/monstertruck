@@ -130,10 +130,18 @@ pub fn incline_authored_fixture(bytes: &[u8]) -> Result<String> {
     crate::write_exchange(&exchange)
 }
 
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const TAPERED_RELIEF_ARRAY: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_tapered_relief_array.step");
+
 /// Flip only the selected strip's face sense, leaving its complete oriented
 /// trim, carrier geometry and topology unchanged.
-pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> {
-    let mut source = ParsedStepSource::parse(BATCHED_SPLINE_RELIEFS)?.exchange;
+pub fn contradictory_strip_senses(
+    bytes: &[u8],
+    strip_count: usize,
+    count: usize,
+) -> Result<(Exchange, Vec<u64>)> {
+    let mut source = ParsedStepSource::parse(bytes)?.exchange;
     let [section] = source.data.as_mut_slice() else {
         anyhow::bail!("expected one authored DATA section");
     };
@@ -154,7 +162,7 @@ pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> 
         .collect::<Vec<_>>();
     strips.sort_unstable();
     ensure!(
-        count > 0 && strips.len() == 13 && count <= strips.len(),
+        count > 0 && strips.len() == strip_count && count <= strips.len(),
         "invalid strip corruption count"
     );
     strips.truncate(count);
