@@ -14,6 +14,7 @@ use crate::solid_sweeps::{
     RecoveredRoundSweep, RecoveredSweepSegment,
 };
 use anyhow::{Result, bail};
+use monstertruck_core::scalar::angle_on_arc;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 
 /// Build the *proposal* from one source cap and an observed axial station.
@@ -683,42 +684,6 @@ fn add_transformed_prism(
     }))
 }
 
-fn rectangular_profile_bounds(points: &[[f64; 2]]) -> Option<([f64; 2], [f64; 2])> {
-    if points.len() != 4 {
-        return None;
-    }
-    let min = [
-        points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
-        points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
-    ];
-    let max = [
-        points
-            .iter()
-            .map(|p| p[0])
-            .fold(f64::NEG_INFINITY, f64::max),
-        points
-            .iter()
-            .map(|p| p[1])
-            .fold(f64::NEG_INFINITY, f64::max),
-    ];
-    let tolerance = DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_frame;
-    let corners = [
-        [min[0], min[1]],
-        [max[0], min[1]],
-        [max[0], max[1]],
-        [min[0], max[1]],
-    ];
-    (max[0] - min[0] > tolerance
-        && max[1] - min[1] > tolerance
-        && corners.iter().all(|corner| {
-            points.iter().any(|point| {
-                (point[0] - corner[0]).abs() <= tolerance
-                    && (point[1] - corner[1]).abs() <= tolerance
-            })
-        }))
-    .then_some((min, max))
-}
-
 fn rectangular_section_profile(
     x_range_mm: [f64; 2],
     z_range_mm: [f64; 2],
@@ -768,9 +733,13 @@ fn add_planar_sweep_leg(
         );
     };
 
-    let (profile_min, profile_max) = rectangular_profile_bounds(&leg.profile_points_mm)
-        .ok_or_else(|| anyhow::anyhow!("tapered sweep leg base is not rectangular"))?;
     let tolerance = DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_frame;
+    let (profile_min, profile_max) = monstertruck_planar::spatial::axis_aligned_rectangle_bounds(
+        &leg.profile_points_mm,
+        tolerance,
+        |a, b| (a - b).abs() <= tolerance,
+    )
+    .ok_or_else(|| anyhow::anyhow!("tapered sweep leg base is not rectangular"))?;
     let base_is_min = (tip.base_y_mm - profile_min[1]).abs() <= tolerance;
     let base_is_max = (tip.base_y_mm - profile_max[1]).abs() <= tolerance;
     if base_is_min == base_is_max
@@ -1422,21 +1391,15 @@ fn circle_arc_min_radius(center_radius: f64, radius: f64, start_angle: f64, end_
     let mut minimum = radius
         .mul_add(start_angle.cos(), center_radius)
         .min(radius.mul_add(end_angle.cos(), center_radius));
-    if angle_on_sweep(std::f64::consts::PI, start_angle, end_angle) {
+    if angle_on_arc(
+        std::f64::consts::PI,
+        start_angle,
+        end_angle,
+        DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad,
+    ) {
         minimum = minimum.min(center_radius - radius);
     }
     minimum
-}
-
-fn angle_on_sweep(angle: f64, start: f64, end: f64) -> bool {
-    let sweep = end - start;
-    if sweep >= 0.0 {
-        (angle - start).rem_euclid(std::f64::consts::TAU)
-            <= sweep + DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad
-    } else {
-        (start - angle).rem_euclid(std::f64::consts::TAU)
-            <= -sweep + DEFAULT_STEP_RECOVERY_TOLERANCES.source_revolution_angle_floor_rad
-    }
 }
 
 pub(super) const fn local_frame_transform(

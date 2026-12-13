@@ -235,6 +235,7 @@ fn nurbs_cylinder_fixture() -> (Shell, Edge) {
                 p[2].to_homogeneous(),
                 Point3::new(1.0 / f64::sqrt(2.0), 1.0 / f64::sqrt(2.0), 1.0),
             )
+            .expect("valid fixture arc")
             .into(),
         ),
         line(2, 0),
@@ -248,6 +249,7 @@ fn nurbs_cylinder_fixture() -> (Shell, Edge) {
                 p[5].to_homogeneous(),
                 Point3::new(1.0 / f64::sqrt(2.0), 1.0 / f64::sqrt(2.0), 0.0),
             )
+            .expect("valid fixture arc")
             .into(),
         ),
     ];
@@ -272,6 +274,7 @@ fn nurbs_cylinder_fixture() -> (Shell, Edge) {
                 p[2].to_homogeneous(),
                 Point3::new(1.0 / f64::sqrt(2.0), 1.0 / f64::sqrt(2.0), 1.0),
             )
+            .expect("valid fixture arc")
             .control_points()
             .clone(),
             circle_arc_by_three_points(
@@ -279,6 +282,7 @@ fn nurbs_cylinder_fixture() -> (Shell, Edge) {
                 p[5].to_homogeneous(),
                 Point3::new(1.0 / f64::sqrt(2.0), 1.0 / f64::sqrt(2.0), 0.0),
             )
+            .expect("valid fixture arc")
             .control_points()
             .clone(),
         ],

@@ -4,8 +4,8 @@ use crate::step_entities::{
     styled_items_by_target as styles_by_target,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    undirected_components,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    indexed_entity_ordinal, simple_record, simple_record_mut, undirected_components,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -321,7 +321,7 @@ fn apply_coalescence(
             ],
         );
 
-        let &canonical_idx = index.get(&plan.canonical)?;
+        let canonical_idx = indexed_entity_ordinal(plan.canonical, entities, &index)?;
         let canonical_name = {
             let record = simple_record(&entities[canonical_idx])?;
             let Parameter::List(params) = &record.parameter else {
@@ -355,8 +355,10 @@ fn apply_coalescence(
     // first member's position.
     let current_index = build_index(entities);
     for (shell, mapping) in &shell_maps {
-        let &idx = current_index.get(shell)?;
-        rewrite_shell_faces(&mut entities[idx], mapping)?;
+        rewrite_shell_faces(
+            indexed_entity_mut(*shell, entities, &current_index)?,
+            mapping,
+        )?;
     }
 
     // Remove duplicate direct styles from presentation root aggregates.
@@ -411,7 +413,7 @@ fn parse_face_info(
     index: &HashMap<u64, usize>,
     allowed_supports: &[&str],
 ) -> Option<FaceInfo> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let record = simple_record(indexed_entity(face, entities, index)?)?;
     if record.name != "ADVANCED_FACE" {
         return None;
     }
@@ -423,7 +425,7 @@ fn parse_face_info(
     }
 
     let support = entity_ref_value(params.get(2)?)?;
-    let support_record = simple_record(entities.get(*index.get(&support)?)?)?;
+    let support_record = simple_record(indexed_entity(support, entities, index)?)?;
     if !allowed_supports.contains(&support_record.name.as_str()) {
         return None;
     }
@@ -432,7 +434,7 @@ fn parse_face_info(
     let bounds = entity_ref_list(params.get(1)?)?;
     let mut oes = Vec::new();
     for bound in bounds {
-        let bound_record = simple_record(entities.get(*index.get(&bound)?)?)?;
+        let bound_record = simple_record(indexed_entity(bound, entities, index)?)?;
         if !matches!(
             bound_record.name.as_str(),
             "FACE_BOUND" | "FACE_OUTER_BOUND"
@@ -448,7 +450,7 @@ fn parse_face_info(
             return None;
         }
         let loop_id = entity_ref_value(bound_params.get(1)?)?;
-        let loop_record = simple_record(entities.get(*index.get(&loop_id)?)?)?;
+        let loop_record = simple_record(indexed_entity(loop_id, entities, index)?)?;
         if loop_record.name != "EDGE_LOOP" {
             return None;
         }
@@ -457,7 +459,7 @@ fn parse_face_info(
         };
         let oe_ids = entity_ref_list(loop_params.get(1)?)?;
         for oe in oe_ids {
-            let oe_record = simple_record(entities.get(*index.get(&oe)?)?)?;
+            let oe_record = simple_record(indexed_entity(oe, entities, index)?)?;
             let edge = oriented_edge_element(oe_record)?;
             oes.push((oe, edge));
         }
@@ -523,7 +525,7 @@ fn oriented_vertices(
     index: &HashMap<u64, usize>,
 ) -> Option<(u64, u64)> {
     let [v0, v1] = edge_vertices(edge, entities, index)?;
-    let record = simple_record(entities.get(*index.get(&oe)?)?)?;
+    let record = simple_record(indexed_entity(oe, entities, index)?)?;
     let forward = oriented_edge_orientation(record)?;
     Some(if forward { (v0, v1) } else { (v1, v0) })
 }
@@ -548,9 +550,8 @@ fn face_shell_owners(
             continue;
         };
         for face in faces {
-            if index
-                .get(&face)
-                .and_then(|idx| simple_record(&entities[*idx]))
+            if indexed_entity(face, entities, index)
+                .and_then(simple_record)
                 .is_some_and(|r| r.name == "ADVANCED_FACE")
             {
                 out.entry(face).or_default().insert(shell);

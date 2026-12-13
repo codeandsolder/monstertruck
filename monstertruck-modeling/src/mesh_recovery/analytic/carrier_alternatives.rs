@@ -163,22 +163,32 @@ fn replace_carrier(
     slot: usize,
     variant: &IndexedCarrier,
 ) -> PartitionAlternative {
-    let mut candidate = original.clone();
-    let region = candidate.partition.region_by_support[variant.proposal.supports[0]];
-    candidate.partition.carriers[region] = Some(variant.proposal.carrier);
-    candidate.partition.selected_proposals[slot] = variant.id;
-    candidate.selected[slot] = variant.proposal.clone();
-    // Selection IDs must stay sorted and paired with the corresponding
-    // evidence records, including after a same-ownership replacement.
-    let mut pairs = candidate
+    let mut partition = original.partition.clone();
+    let region = partition.region_by_support[variant.proposal.supports[0]];
+    std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(variant.proposal.carrier);
+    // Selection IDs must stay sorted and paired with their evidence records.
+    let mut pairs = original
         .partition
         .selected_proposals
-        .into_iter()
-        .zip(candidate.selected)
+        .iter()
+        .copied()
+        .zip(&original.selected)
+        .enumerate()
+        .map(|(index, (id, proposal))| {
+            if index == slot {
+                (variant.id, variant.proposal.clone())
+            } else {
+                (id, proposal.clone())
+            }
+        })
         .collect::<Vec<_>>();
     pairs.sort_unstable_by_key(|(id, _)| *id);
-    (candidate.partition.selected_proposals, candidate.selected) = pairs.into_iter().unzip();
-    candidate
+    let (ids, selected): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+    partition.selected_proposals = ids.into();
+    PartitionAlternative {
+        partition,
+        selected,
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +279,8 @@ mod tests {
         ];
         let partition = boundary.select_surface_partition(&proposals[..1], evidence, 100)?;
         let ownership = partition.region_by_support.clone();
+        let polygon_ownership = partition.region_by_polygon.clone();
+        let contacts = partition.contacts.clone();
         let mut alternative = PartitionAlternative {
             selected: vec![SelectedSurfaceProposal::from_measured(&proposals[0])],
             partition,
@@ -287,8 +299,19 @@ mod tests {
         let trials = alternatives.repair(evidence, &mut alternative, &mut assembly, &options)?;
         assert_eq!(trials.trials, 1);
         assert_eq!(trials.accepted, 1);
-        assert_eq!(alternative.partition.selected_proposals, vec![1]);
-        assert_eq!(alternative.partition.region_by_support, ownership);
+        assert_eq!(alternative.partition.selected_proposals.as_slice(), &[1]);
+        assert!(std::sync::Arc::ptr_eq(
+            &alternative.partition.region_by_support,
+            &ownership
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &alternative.partition.region_by_polygon,
+            &polygon_ownership
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &alternative.partition.contacts,
+            &contacts
+        ));
         assert!(native_complete_shell(&assembly.trims, &assembly.native).is_some());
         Ok(())
     }

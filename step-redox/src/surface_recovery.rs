@@ -1,4 +1,5 @@
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
 #[cfg(test)]
@@ -9,7 +10,7 @@ use crate::step_entities::{
     integer_value as integer, normalized_expanded_knots, number, positive_integer_list,
 };
 use crate::step_graph::{
-    build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
+    build_index, entity_id, entity_ref_value, indexed_entity, simple_record, visit_entity_refs,
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_geometry::analytic_affine_sweep::{
@@ -135,7 +136,9 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
     let mut last_id = entities.iter().map(entity_id).max().unwrap_or(0);
     let mut old_points = HashSet::new();
     for candidate in candidates {
-        let Some(&surface_idx) = index.get(&candidate.surface_id) else {
+        let Some(surface_idx) =
+            crate::step_graph::indexed_entity_ordinal(candidate.surface_id, entities, &index)
+        else {
             continue;
         };
         let Some([replacement, profile, direction, vector]) =
@@ -219,10 +222,10 @@ fn plan_extrusion_edit(candidate: &Candidate, last_id: u64) -> Option<[EntityIns
 
 fn parse_surface(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<ParsedSurface> {
-    match &entities[*index.get(&id)?] {
+    match indexed_entity(id, entities, index)? {
         EntityInstance::Simple { record, .. } if record.name == "B_SPLINE_SURFACE_WITH_KNOTS" => {
             parse_simple_bspline_surface(record)
         }
@@ -368,7 +371,7 @@ fn is_not_true(parameter: &Parameter) -> bool {
 fn detect_v_extrusion(
     surface_id: u64,
     surface: &ParsedSurface,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
     space: StepModelSpace,
@@ -499,7 +502,7 @@ fn oriented_planar_control_net_normal(grid: &[Vec<[f64; 3]>]) -> Option<[f64; 3]
 
 pub fn analyze_planar_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
     space: StepModelSpace,
@@ -546,7 +549,7 @@ pub fn analyze_planar_surface(
 /// Extract the authored rational tensor, without changing its surface chart.
 fn rational_surface_net(
     parsed: ParsedSurface,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<monstertruck_geometry::prelude::BsplineSurface<monstertruck_geometry::prelude::Vector4>>
@@ -601,7 +604,7 @@ fn rational_surface_net(
 
 pub fn analyze_toroidal_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance: f64,
     space: StepModelSpace,
@@ -630,7 +633,7 @@ pub fn analyze_toroidal_surface(
 /// occupied-solid certificate.
 pub fn analyze_rational_screw_strip(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
     space: StepModelSpace,
@@ -647,7 +650,7 @@ pub fn analyze_rational_screw_strip(
 /// Recognize the affine carrier without rewriting its authored UV chart.
 pub fn analyze_affine_extrusion_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
     space: StepModelSpace,
@@ -707,7 +710,7 @@ pub fn analyze_affine_extrusion_surface(
 /// full trim; a swapped U/V chart reverses the surface normal.
 pub fn boundary_strip_profiles(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<([crate::brep::BSplineSupport; 2], bool)> {
@@ -880,7 +883,7 @@ fn record_by_name<'a>(subsuper: &'a SubSuperRecord, name: &str) -> Option<&'a Re
 
 fn surface_is_face_support_only(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     parents: &HashMap<u64, Vec<u64>>,
 ) -> bool {
@@ -889,10 +892,8 @@ fn surface_is_face_support_only(
     };
     !parent_ids.is_empty()
         && parent_ids.iter().all(|parent_id| {
-            let Some(&parent_index) = index.get(parent_id) else {
-                return false;
-            };
-            let Some(record) = simple_record(&entities[parent_index]) else {
+            let Some(record) = indexed_entity(*parent_id, entities, index).and_then(simple_record)
+            else {
                 return false;
             };
             if record.name != "ADVANCED_FACE" {
@@ -906,11 +907,11 @@ fn surface_is_face_support_only(
 }
 
 fn targeted_inbound_parents(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     targets: &HashSet<u64>,
 ) -> HashMap<u64, Vec<u64>> {
     let mut out = HashMap::<u64, Vec<u64>>::new();
-    for entity in entities {
+    for entity in entities.iter() {
         let parent = entity_id(entity);
         visit_entity_refs(entity, &mut |child| {
             if targets.contains(&child) {
@@ -922,11 +923,11 @@ fn targeted_inbound_parents(
 }
 
 fn targeted_inbound_counts(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     targets: &HashSet<u64>,
 ) -> HashMap<u64, usize> {
     let mut out = HashMap::<u64, usize>::new();
-    for entity in entities {
+    for entity in entities.iter() {
         visit_entity_refs(entity, &mut |child| {
             if targets.contains(&child) {
                 *out.entry(child).or_default() += 1;

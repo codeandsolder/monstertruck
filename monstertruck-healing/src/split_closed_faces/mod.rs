@@ -1,8 +1,8 @@
 use super::{
-    BoundedCurve, CurveParameter, Cut, Edge, EdgeIndex, EuclideanSpace, Face, HashMap, HashSet,
-    InnerSpace, Instant, Invertible, Line, MetricSpace, Origin, ParameterBoundary2D,
-    ParameterCurve, ParameterDivision1D, ParametricCurve, ParametricCurve3D, ParametricSurface3D,
-    Point2, Point3, PolylineCurve, SP, SearchNearestParameter, Shell, Tolerance, Wire,
+    BoundedCurve, CurveParameter, Cut, Edge, EdgeIndex, Face, HashMap, HashSet, Instant,
+    Invertible, Line, MetricSpace, Origin, ParameterBoundary2D, ParameterCurve,
+    ParameterDivision1D, ParametricCurve, ParametricCurve3D, ParametricSurface3D, Point2, Point3,
+    PolylineCurve, SP, SearchNearestParameter, Shell, Tolerance, Wire,
     append_unassigned_stable_ids,
 };
 use monstertruck_core::scalar::lift_periodic_parameter;
@@ -357,152 +357,14 @@ fn non_simple_wire_divisor<C>(
     )
 }
 
-/// Topological 2D decisions are invariant under *independent positive affine*
-/// reparameterizations of U and V. Work on a unit-square-normalized chart,
-/// rather than applying physical/model-length epsilon to raw parameter units.
-fn normalized_polygon(points: &[Point2]) -> Option<Vec<Point2>> {
-    let (min, max) = points.iter().try_fold(
-        (
-            Point2::new(f64::INFINITY, f64::INFINITY),
-            Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-        ),
-        |(min, max), point| {
-            (point.x.is_finite() && point.y.is_finite()).then(|| {
-                (
-                    Point2::new(min.x.min(point.x), min.y.min(point.y)),
-                    Point2::new(max.x.max(point.x), max.y.max(point.y)),
-                )
-            })
-        },
-    )?;
-    let span = max - min;
-    if !span.x.is_finite() || !span.y.is_finite() || span.x <= 0.0 || span.y <= 0.0 {
-        return None;
-    }
-    points
-        .iter()
-        .map(|point| {
-            let x = (point.x - min.x) / span.x;
-            let y = (point.y - min.y) / span.y;
-            (x.is_finite() && y.is_finite()).then_some(Point2::new(x, y))
-        })
-        .collect()
-}
-
+/// Propose a splitting diagonal in the chord polygon of the original UV
+/// vertices. The exact-curve intersection and divisor construction below
+/// still operate on the actual source trim curves.
 fn concave_wire_divisor(vertices: &[(usize, Point2)]) -> Option<(usize, usize)> {
-    if vertices.len() < 4 {
-        return None;
-    }
-    let raw_polygon: Vec<_> = vertices.iter().map(|(_, point)| *point).collect();
-    let polygon = normalized_polygon(&raw_polygon)?;
-    let area = PolylineCurve(polygon.clone()).area();
-    let epsilon = DEFAULT_NUMERICAL_TOLERANCES.healing_polygon_normalized_geometric;
-    if !area.is_finite() || area.abs() <= epsilon {
-        return None;
-    }
-    let orientation = area.signum();
-    (0..polygon.len()).find_map(|i| {
-        reflex_vertex_index(&polygon, orientation, i).and_then(|_| {
-            (0..polygon.len())
-                .filter(|&j| diagonal_candidate_indices(i, j, polygon.len()))
-                .find(|&j| diagonal_is_inside(&polygon, i, j))
-                .map(|j| (vertices[i].0, vertices[j].0))
-        })
-    })
-}
-
-fn reflex_vertex_index(points: &[Point2], orientation: f64, index: usize) -> Option<usize> {
-    let len = points.len();
-    let prev = points[(index + len - 1) % len];
-    let curr = points[index];
-    let next = points[(index + 1) % len];
-    let cross =
-        (curr.y - prev.y).mul_add(-(next.x - curr.x), (curr.x - prev.x) * (next.y - curr.y));
-    (orientation * cross < -DEFAULT_NUMERICAL_TOLERANCES.healing_polygon_normalized_geometric)
-        .then_some(index)
-}
-
-const fn diagonal_candidate_indices(i: usize, j: usize, len: usize) -> bool {
-    i != j && (i + 1) % len != j && (j + 1) % len != i
-}
-
-fn diagonal_is_inside(polygon: &[Point2], i: usize, j: usize) -> bool {
-    let start = polygon[i];
-    let end = polygon[j];
-    let midpoint = Point2::from_vec((start.to_vec() + end.to_vec()) * 0.5);
-    polygon_contains_point(polygon, midpoint) && !diagonal_intersects_edges(polygon, i, j)
-}
-
-fn diagonal_intersects_edges(polygon: &[Point2], i: usize, j: usize) -> bool {
-    (0..polygon.len()).any(|k| {
-        let next = (k + 1) % polygon.len();
-        if k == i || next == i || k == j || next == j {
-            false
-        } else {
-            segments_intersect_strict(polygon[i], polygon[j], polygon[k], polygon[next])
-        }
-    })
-}
-
-fn segments_intersect_strict(a0: Point2, a1: Point2, b0: Point2, b1: Point2) -> bool {
-    Line(a0, a1)
-        .intersection(Line(b0, b1))
-        .is_some_and(|(s, t, _)| {
-            let eps = DEFAULT_NUMERICAL_TOLERANCES.healing_polygon_intersection_parameter;
-            let unit = eps..(1.0 - eps);
-            unit.contains(&s) && unit.contains(&t)
-        })
-}
-
-/// Winding test in a normalized UV chart. A point on any actual edge
-/// belongs to the domain; duplicated (zero-length) edges must not
-/// accidentally declare the entire plane to be inside.
-fn polygon_contains_point(polygon: &[Point2], point: Point2) -> bool {
-    if !point.x.is_finite() || !point.y.is_finite() || polygon.is_empty() {
-        return false;
-    }
-    let epsilon = DEFAULT_NUMERICAL_TOLERANCES.healing_polygon_normalized_geometric;
-    let mut winding = 0isize;
-    for (start, end) in polygon
-        .iter()
-        .copied()
-        .zip(polygon.iter().copied().cycle().skip(1).take(polygon.len()))
-    {
-        if segment_contains_point(start, end, point) {
-            return true;
-        }
-        let upward = start.y <= point.y && end.y > point.y;
-        let downward = start.y > point.y && end.y <= point.y;
-        if upward || downward {
-            let cross = (end.y - start.y).mul_add(
-                -(point.x - start.x),
-                (end.x - start.x) * (point.y - start.y),
-            );
-            if upward && cross > epsilon {
-                winding += 1;
-            } else if downward && cross < -epsilon {
-                winding -= 1;
-            }
-        }
-    }
-    winding != 0
-}
-
-fn segment_contains_point(start: Point2, end: Point2, point: Point2) -> bool {
-    let edge = end - start;
-    let rel = point - start;
-    let length_squared = edge.magnitude2();
-    if !length_squared.is_finite() || !rel.x.is_finite() || !rel.y.is_finite() {
-        return false;
-    }
-    let epsilon = DEFAULT_NUMERICAL_TOLERANCES.healing_polygon_normalized_geometric;
-    let nearest_fraction = if length_squared == 0.0 {
-        0.0
-    } else {
-        (rel.dot(edge) / length_squared).clamp(0.0, 1.0)
-    };
-    let nearest = start + edge * nearest_fraction;
-    point.distance2(nearest) <= epsilon * epsilon
+    let points = vertices.iter().map(|(_, p)| [p.x, p.y]).collect::<Vec<_>>();
+    let ring = (0..points.len()).collect::<Vec<_>>();
+    let (a, b) = monstertruck_planar::domain::concave_diagonal(&points, &ring)?;
+    Some((vertices[a].0, vertices[b].0))
 }
 
 fn find_loop() -> impl FnMut((usize, &EdgeIndex)) -> Option<(usize, usize)> {
@@ -542,10 +404,12 @@ fn same_nonperiodic_section<S: ParametricSurface3D>(
         return false;
     }
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
-    let slack = (policy.healing_seam_axis_roundoff_ulps * f64::EPSILON).mul_add(
-        min.abs().max(max.abs()),
-        span * policy.healing_seam_axis_relative,
-    );
+    let Some(slack) = monstertruck_core::tolerance::parameter_interval_slack(
+        (min, max),
+        policy.native_parameter_relative,
+    ) else {
+        return false;
+    };
     if (first[axis] - last[axis]).abs() > slack {
         return false;
     }
@@ -1252,6 +1116,12 @@ fn collapsed_periodic_section<S: ParametricSurface3D>(
 /// Check native UV seam residual independently on each axis, not via a
 /// world-distance approximate-equality predicate.
 fn sequence_uv_closed(points: &[Point2]) -> bool {
+    if points
+        .iter()
+        .any(|point| !point.x.is_finite() || !point.y.is_finite())
+    {
+        return false;
+    }
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return false;
     };
@@ -1267,10 +1137,12 @@ fn sequence_uv_closed(points: &[Point2]) -> bool {
             return false;
         }
         let policy = DEFAULT_NUMERICAL_TOLERANCES;
-        let slack = (policy.healing_boundary_uv_roundoff_ulps * f64::EPSILON).mul_add(
-            min.abs().max(max.abs()),
-            span * policy.healing_boundary_uv_relative,
-        );
+        let Some(slack) = monstertruck_core::tolerance::parameter_interval_slack(
+            (min, max),
+            policy.native_parameter_relative,
+        ) else {
+            return false;
+        };
         (first[axis] - last[axis]).abs() <= slack
     })
 }
@@ -1662,7 +1534,7 @@ where
         .into_iter()
         .try_for_each(|(boundary, poly_boundary)| {
             let p = poly_boundary[0];
-            let vec = assorted.iter_mut().find(|vec| vec[0].1.include(p))?;
+            let vec = assorted.iter_mut().find(|vec| vec[0].1.include(p, 0.0))?;
             vec.push((boundary, poly_boundary));
             Some(())
         })?;
@@ -1821,31 +1693,7 @@ fn boundary_type<S: ParametricSurface3D>(
     let (Some(first), Some(last)) = (poly.first(), poly.last()) else {
         return BoundaryType::NotClosed;
     };
-    if !poly
-        .iter()
-        .all(|point| point.x.is_finite() && point.y.is_finite())
-    {
-        return BoundaryType::NotClosed;
-    }
-    let uv_closed = (0..2).all(|axis| {
-        let (min, max) = poly
-            .iter()
-            .map(|point| point[axis])
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), value| {
-                (min.min(value), max.max(value))
-            });
-        let span = max - min;
-        if !span.is_finite() || span < 0.0 {
-            return false;
-        }
-        let policy = DEFAULT_NUMERICAL_TOLERANCES;
-        let slack = (policy.healing_boundary_uv_roundoff_ulps * f64::EPSILON).mul_add(
-            min.abs().max(max.abs()),
-            policy.healing_boundary_uv_relative * span,
-        );
-        ((*first)[axis] - (*last)[axis]).abs() <= slack
-    });
-    if !uv_closed {
+    if !sequence_uv_closed(poly) {
         return BoundaryType::NotClosed;
     }
     let source = surface.evaluate(first.x, first.y);

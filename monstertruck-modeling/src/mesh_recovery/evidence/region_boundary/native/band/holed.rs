@@ -65,7 +65,9 @@ fn cuts(holes: &[(usize, Bounds)], tol: f64) -> Option<[f64; 2]> {
         .filter(|&pair| angular_distance(pair) > tol)
 }
 
-fn angular_distance([a, b]: [f64; 2]) -> f64 { ((a - b + PI).rem_euclid(TAU) - PI).abs() }
+fn angular_distance([a, b]: [f64; 2]) -> f64 {
+    monstertruck_core::scalar::signed_periodic_delta(b, a, TAU).abs()
+}
 
 impl BandContext<'_> {
     // Two isoparametric rings bound a regular chart only when its

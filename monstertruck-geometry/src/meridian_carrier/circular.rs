@@ -368,10 +368,10 @@ fn harmonic_range(cosine: f64, sine: f64, sweep: f64) -> [f64; 2] {
     let mut lower = cosine.min(end);
     let mut upper = cosine.max(end);
     let allowance = 32.0 * f64::EPSILON;
-    if (phase - lo).rem_euclid(TAU) <= hi - lo + allowance {
+    if monstertruck_core::scalar::angle_on_arc(phase, lo, hi, allowance) {
         upper = amplitude;
     }
-    if (phase + PI - lo).rem_euclid(TAU) <= hi - lo + allowance {
+    if monstertruck_core::scalar::angle_on_arc(phase + PI, lo, hi, allowance) {
         lower = -amplitude;
     }
     let roundoff = allowance * amplitude;

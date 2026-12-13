@@ -935,9 +935,7 @@ fn audited_carrier(
     entities: &[EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
 ) -> Result<Option<AuditedCarrier>> {
-    let name = index
-        .get(&surface_id)
-        .and_then(|&i| entities.get(i))
+    let name = crate::step_graph::indexed_entity(surface_id, entities, index)
         .and_then(crate::step_graph::simple_record)
         .map(|record| record.name.as_str());
     let carrier = match name {

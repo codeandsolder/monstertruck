@@ -51,7 +51,7 @@ fn plane_residual(
     let mut residual: f64 = 0.0;
     for &polygon in &plane.source_face_indices {
         for &vertex in evidence.source_polygon_vertices(polygon)? {
-            for positions in [&evidence.positions, &assembly.reconciled.positions] {
+            for positions in [&evidence.source.positions, &assembly.reconciled.positions] {
                 let distance = (positions[vertex] - origin).dot(normal).abs();
                 if !distance.is_finite() || distance > options.intersection_tolerance {
                     return None;
@@ -152,7 +152,7 @@ pub(super) fn repair(
         return Ok(Vec::new());
     }
     let original = &assembly.reconciled.partition;
-    let mut labels = original.region_by_support.clone();
+    let mut labels = original.region_by_support.as_ref().clone();
     for (&support, &(target, _)) in &selected {
         labels[support] = target;
     }
@@ -179,7 +179,7 @@ pub(super) fn repair(
     let candidate = NativeAssembly {
         reconciled: super::ReconciledPartition {
             partition,
-            positions: Vec::new(),
+            positions: assembly.reconciled.positions.clone(),
             planes: Vec::new(),
             max_displacement: assembly.reconciled.max_displacement,
             rejected: assembly.reconciled.rejected,
@@ -198,7 +198,7 @@ pub(super) fn repair(
         || original
             .region_by_support
             .iter()
-            .zip(&new_partition.region_by_support)
+            .zip(new_partition.region_by_support.iter())
             .any(|(old, new)| old_valid.contains(old) && !new_valid.contains(new))
     {
         return Ok(Vec::new());
