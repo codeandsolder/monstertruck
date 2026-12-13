@@ -1067,6 +1067,33 @@ proc split_spherical_reliefs {} {
     encode_split_sphere_charts synthetic_split_spherical_reliefs.step
 }
 
+# Exercise high-cardinality feature recovery, not just small isolated
+# tools. Both signed polarities and two distinct host cap planes occur.
+# The two grids never intersect the stepped host's shared side wall.
+proc large_stepped_reliefs {} {
+    box base 24 28 3
+    box raised 12 0 3 12 28 1.2
+    bfuse host base raised
+    unifysamedom host host
+    copy host body
+    for {set i 0} {$i<48} {incr i} {
+        set x [expr {1+2.6*($i%4)+12*(($i%8)>=4)}]
+        set y [expr {1+4*($i/8)}]
+        set cap [expr {$x<12 ? 3. : 4.2}]
+        set depth [expr {.05+.025*($i%7)}]
+        if {$i%5==0} {
+            spline_relief_tool tool $x $y $cap $depth
+            bfuse body body tool
+        } else {
+            spline_relief_tool tool $x $y [expr {$cap-$depth}] $depth
+            bcut body body tool
+        }
+    }
+    unifysamedom body body
+    export_fixture synthetic_large_stepped_reliefs body
+    encode_3d_carriers synthetic_large_stepped_reliefs.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1096,6 +1123,7 @@ if {[catch {
     partial_cap_ruled_ends
     hooked_tube
     split_spherical_reliefs
+    large_stepped_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

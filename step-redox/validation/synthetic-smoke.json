@@ -306,6 +306,12 @@
       "local_step": "fixtures/synthetic_split_spherical_reliefs.step",
       "sha256": "31b1ae7cea1cbda65da04265416130be9160e3c2c0234de8051c1df55c024f21",
       "source_note": "Independent box with six blind square recesses and three split spherical caps. Each cap has two independently modeled half-faces sharing a deliberately misaligned private spherical chart."
+    },
+    "large_stepped_reliefs": {
+      "filename": "synthetic_large_stepped_reliefs.step",
+      "local_step": "fixtures/synthetic_large_stepped_reliefs.step",
+      "sha256": "5b29542a23cc324c66d5346d61197d667c3f01be70c2008f939bed542637d24b",
+      "source_note": "Independent two-height stepped host with 48 signed cubic relief tools, seven depths and 248 boundary faces."
     }
   },
   "cases": [

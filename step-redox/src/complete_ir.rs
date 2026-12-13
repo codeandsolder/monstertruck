@@ -4788,13 +4788,39 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     source_verified_relief_cases! {
-        native_large_relief_housing_recovery_is_source_verified => "native_relief_housing_271239a1.step",
         synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
         synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
         native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
         synthetic_relief_is_source_verified => "synthetic_relief.step",
         native_relief_partitioned_63d50d37_is_source_verified => "native_relief_partitioned_63d50d37.step",
         native_relief_partitioned_67cf7259_is_source_verified => "native_relief_partitioned_67cf7259.step",
+    }
+
+    /// High-cardinality relief recovery with multiple host planes and
+    /// both signed feature polarities, independent of any vendor housing.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn large_stepped_relief_array_is_source_verified() -> Result<()> {
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let bytes = include_bytes!("../validation/fixtures/synthetic_large_stepped_reliefs.step");
+        let (report, entities, solid_id) =
+            certified_single_source(bytes, &kernel, "large stepped relief array")?;
+        assert_eq!(report.body_scan.solids[0].faces, 248);
+        let fragment = selected_unique_source_fragment(&report)?;
+        assert!(matches!(
+            fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                feature_instances: 48,
+                ..
+            }
+        ));
+        verify_fragment_replay(
+            &kernel,
+            fragment,
+            solid_id,
+            &entities,
+            "large stepped relief array",
+        )
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
