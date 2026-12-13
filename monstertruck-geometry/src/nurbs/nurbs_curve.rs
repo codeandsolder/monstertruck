@@ -556,6 +556,24 @@ impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> ParametricCurve
     #[inline]
     fn evaluate(&self, t: f64) -> Self::Point { self.0.evaluate(t).to_point() }
     #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) {
+        let values = self.0.derivative_window::<2>(t);
+        (values[0].to_point(), rational_derivative(&values))
+    }
+    #[inline]
+    fn evaluate_with_second_derivatives(
+        &self,
+        t: f64,
+    ) -> (Self::Point, Self::Vector, Self::Vector) {
+        let values = self.0.derivative_window::<3>(t);
+        (
+            values[0].to_point(),
+            rational_derivative(&values[..2]),
+            rational_derivative(&values),
+        )
+    }
+
+    #[inline]
     fn derivative(&self, t: f64) -> Self::Vector {
         rational_derivative(&self.0.derivative_window::<2>(t))
     }
