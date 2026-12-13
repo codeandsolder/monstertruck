@@ -76,7 +76,7 @@ impl<'a> ConnectorSearch<'a> {
             return Err(HybridRecoveryError::InvalidInput);
         }
         let mut sizes = vec![0; partition.carriers.len()];
-        for &id in &partition.region_by_polygon {
+        for &id in partition.region_by_polygon.iter() {
             sizes[id] += 1;
         }
         let required = required.iter().copied().collect::<BTreeSet<_>>();
@@ -225,7 +225,7 @@ mod tests {
     use super::super::super::super::patch_lift::tests::spherical_fixture;
     use super::*;
     use crate::mesh_recovery::{
-        AnalyticRecoveryOptions, ReconciledPartition, SharedTrimOptions, SurfaceRegionBudget,
+        AnalyticRecoveryOptions, ReconciledPartition, SurfaceRegionBudget,
         recover_analytic_evidence,
     };
 
@@ -233,29 +233,13 @@ mod tests {
     fn connector_search_respects_permission_and_polygon_budget()
     -> Result<(), Box<dyn std::error::Error>> {
         let (evidence, partition, fallback, sphere) = spherical_fixture()?;
-        let index = RegionBoundaryIndex::new(&evidence)?;
-        let trims = index.assemble_shared_trims(
-            &partition,
-            &evidence.positions,
-            SharedTrimOptions {
-                absolute_tolerance: 1.0e-7,
-                relative_tolerance: 1.0e-5,
-                max_interval_edges: 100,
-                source_chord_budget: None,
-            },
-        )?;
-        let strict = NativeTrimOptions {
-            max_vertex_displacement: 1.0e-7,
-            intersection_tolerance: 1.0e-10,
-            angular_resolution: 1.0e-8,
-        };
-        let native =
-            index.construct_native_trims(&partition, &trims, &evidence.positions, strict)?;
+        let (trims, native, strict) =
+            super::super::tests::spherical_fixture_native(&evidence, &partition)?;
         let discovery =
             recover_analytic_evidence(&evidence, &AnalyticRecoveryOptions::default())?.discovery;
         let reconciled = ReconciledPartition {
             partition,
-            positions: evidence.positions.clone(),
+            positions: evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,

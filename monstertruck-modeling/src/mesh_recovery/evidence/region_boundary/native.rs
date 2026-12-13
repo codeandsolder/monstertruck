@@ -276,7 +276,7 @@ impl RegionBoundaryIndex<'_> {
         positions: &[Point3],
         options: NativeTrimOptions,
     ) -> Result<NativeTrimGraph, NativeTrimError> {
-        if positions.len() != self.evidence.positions.len()
+        if positions.len() != self.evidence.source.positions.len()
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
             || !options.max_vertex_displacement.is_finite()
             || options.max_vertex_displacement <= 0.0
@@ -302,7 +302,7 @@ impl RegionBoundaryIndex<'_> {
             &intervals,
             options,
             graph.source_chord_budget.map(|budget| NativeSourceLocus {
-                source: &self.evidence.positions,
+                source: &self.evidence.source.positions,
                 fitted: positions,
                 budget,
             }),
@@ -511,8 +511,12 @@ impl RegionAssemblyInput<'_> {
         if radial_center.abs() > crate::KERNEL_EPSILON {
             return None;
         }
-        let alternate =
-            sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
+        let alternate = sphere_chart::rim_axis(
+            axial_center,
+            boundary,
+            self.graph,
+            &self.evidence.source.positions,
+        )?;
         if axis.cross(alternate).magnitude() <= self.options.angular_resolution {
             return None;
         }
@@ -1722,11 +1726,12 @@ mod tests {
             )
             .ok_or("carrier proposal")?;
         let partition = index.select_surface_partition(&[proposal], evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         Ok(index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?)
     }
@@ -1783,35 +1788,11 @@ mod tests {
             [1.1, 1.5],
             [1.0, 1.6],
         ];
-        let mesh = PolygonMesh::new(
-            StandardAttributes {
-                positions: uv.map(point).to_vec(),
-                ..Default::default()
-            },
-            Faces::from_iter([vec![0, 1, 2], vec![3, 4, 5]]),
-        )?;
-        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
-        let supports = evidence.source_planar_support.clone();
         let carrier = SurfaceCarrier::LinearRevolution {
             origin,
             axis,
             radius_at_origin: 1.0,
             slope: 0.0,
-        };
-        let (surface, outward) = native_surface(
-            carrier,
-            &evidence,
-            &supports,
-            &evidence.positions,
-            native_options(),
-        )?;
-        assert!(outward);
-        let graph = SharedTrimGraph {
-            source_chord_budget: Some(0.05),
-            trims: Vec::new(),
-            regions: Vec::new(),
-            ambiguous_edges: Vec::new(),
-            limited_paths: 0,
         };
         // This is a genuine curved wire on the native cylinder, not a
         // polygonal substitute for its UV domain. Its upper notch omits
@@ -1827,39 +1808,7 @@ mod tests {
             [0., 2.],
         ];
         let wire = cylindrical_fixture_wire(&domain, origin, axis, 1.0)?;
-        let face = Face::new(vec![wire], surface.clone())?;
-        assert!(face.is_geometric_consistent());
-        let context = band::BandContext {
-            carrier,
-            surface: &surface,
-            outward,
-            evidence: &evidence,
-            supports: &supports,
-            positions: &evidence.positions,
-            graph: &graph,
-            lifted_deviations: &[],
-            options: native_options(),
-        };
-        let faces = [face];
-        let witness = band::missing_source_vertex(&context, &faces, 0.05)
-            .ok_or("missing source vertex in notch")?;
-        assert!(
-            uv[3..]
-                .iter()
-                .any(|&p| (evidence.positions[witness] - point(p)).magnitude() < 1e-8)
-        );
-        assert!(
-            band::missing_source_vertex(
-                &band::BandContext {
-                    supports: &supports[..1],
-                    ..context
-                },
-                &faces,
-                0.05
-            )
-            .is_none()
-        );
-        Ok(())
+        assert_missing_projected_sector_with_orientation(uv.map(point), carrier, wire, true)
     }
 
     #[test]
@@ -1882,7 +1831,7 @@ mod tests {
             carrier,
             &evidence,
             &supports,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         let wire = |coords: [[f64; 2]; 4]| {
@@ -1912,7 +1861,7 @@ mod tests {
             outward,
             evidence: &evidence,
             supports: &supports,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             graph: &graph,
             lifted_deviations: &[],
             options: native_options(),
@@ -1985,6 +1934,15 @@ mod tests {
         carrier: SurfaceCarrier,
         wire: Wire,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_missing_projected_sector_with_orientation(points, carrier, wire, false)
+    }
+
+    fn assert_missing_projected_sector_with_orientation(
+        points: [Point3; 6],
+        carrier: SurfaceCarrier,
+        wire: Wire,
+        require_outward: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mesh = PolygonMesh::new(
             StandardAttributes {
                 positions: points.to_vec(),
@@ -1998,9 +1956,10 @@ mod tests {
             carrier,
             &evidence,
             &supports,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
+        assert!(!require_outward || outward);
         let graph = SharedTrimGraph {
             source_chord_budget: Some(0.05),
             trims: Vec::new(),
@@ -2016,7 +1975,7 @@ mod tests {
             outward,
             evidence: &evidence,
             supports: &supports,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             graph: &graph,
             lifted_deviations: &[],
             options: native_options(),
@@ -2027,7 +1986,7 @@ mod tests {
         assert!(
             points[3..]
                 .iter()
-                .any(|&p| (evidence.positions[witness] - p).magnitude() < 1e-8)
+                .any(|&p| (evidence.source.positions[witness] - p).magnitude() < 1e-8)
         );
         assert!(
             band::missing_source_vertex(
@@ -2131,11 +2090,12 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         let native = index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         assert_eq!(native.trims.len(), 12);
@@ -2588,8 +2548,11 @@ mod tests {
                 )
                 .ok_or("cylinder")?;
             let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-            let trims =
-                index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+            let trims = index.assemble_shared_trims(
+                &partition,
+                &evidence.source.positions,
+                trim_options(),
+            )?;
             assert!(
                 trims
                     .trims
@@ -2599,7 +2562,7 @@ mod tests {
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                &evidence.source.positions,
                 native_options(),
             )?;
             assert!(
@@ -2682,6 +2645,7 @@ mod tests {
                 Faces::from_iter(faces),
             )?;
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+            let source_positions = &evidence.source.positions;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
             let proposal = index
@@ -2696,11 +2660,11 @@ mod tests {
                 .ok_or("torus")?;
             let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
             let trims =
-                index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+                index.assemble_shared_trims(&partition, source_positions, trim_options())?;
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                source_positions,
                 native_options(),
             )?;
             assert_eq!(native.regions.len(), 1);
@@ -2715,21 +2679,12 @@ mod tests {
                 .iter()
                 .cloned()
                 .collect::<crate::Shell>();
-            assert_eq!(shell.len(), 4);
-            assert_eq!(
-                shell.shell_condition(),
-                monstertruck_topology::shell::ShellCondition::Closed
-            );
-            assert_eq!(
-                shell.singular_vertices(),
-                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
-            );
-            assert!(shell.is_geometric_consistent());
+            assert_complete_torus_shell(&shell);
             let (surface, outward) = native_surface(
                 carrier,
                 &evidence,
                 &supports,
-                &evidence.positions,
+                source_positions,
                 native_options(),
             )?;
             assert_eq!(outward, !inward);
@@ -2739,7 +2694,7 @@ mod tests {
                 outward,
                 evidence: &evidence,
                 supports: &supports[1..],
-                positions: &evidence.positions,
+                positions: source_positions,
                 graph: &trims,
                 lifted_deviations: &[],
                 options: native_options(),
@@ -2760,6 +2715,19 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn assert_complete_torus_shell(shell: &crate::Shell) {
+        assert_eq!(shell.len(), 4);
+        assert_eq!(
+            shell.shell_condition(),
+            monstertruck_topology::shell::ShellCondition::Closed
+        );
+        assert_eq!(
+            shell.singular_vertices(),
+            [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+        );
+        assert!(shell.is_geometric_consistent());
     }
 
     #[test]
@@ -2998,11 +2966,12 @@ mod tests {
             )
             .ok_or("torus patch")?;
         let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         let native = index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         Ok((native, trims))
@@ -3155,9 +3124,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn spherical_patch_with_multiple_distinct_rims_avoids_chart_poles()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn spherical_octant_fixture() -> Result<(PolygonMesh, usize), Box<dyn std::error::Error>> {
         // Three circular boundaries meeting at the original chart's poles:
         // the source patch is an octant, not an annulus or a complete cap.
         let steps = 6_usize;
@@ -3208,7 +3175,15 @@ mod tests {
             },
             Faces::from_iter(faces),
         )?;
+        Ok((mesh, sphere_polygons))
+    }
+
+    #[test]
+    fn spherical_patch_with_multiple_distinct_rims_avoids_chart_poles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mesh, sphere_polygons) = spherical_octant_fixture()?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let source_positions = &evidence.source.positions;
         let mut supports = evidence.source_planar_support[..sphere_polygons].to_vec();
         supports.sort_unstable();
         supports.dedup();
@@ -3230,7 +3205,7 @@ mod tests {
             )
             .ok_or("carrier proposal")?;
         let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims = index.assemble_shared_trims(&partition, source_positions, trim_options())?;
         // The larger allowance exceeds the radius of the largest common
         // open-hemisphere certificate of these octant vertices. It is an
         // authorization, not evidence that the actual trims have moved.
@@ -3238,7 +3213,7 @@ mod tests {
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                source_positions,
                 NativeTrimOptions {
                     max_vertex_displacement: displacement,
                     ..native_options()

@@ -7,6 +7,7 @@ use super::{
     push_simple, ref_list_param, remove_refs_from_list_param, representation_items_and_context,
     rigid_translation, simple_record, simple_record_mut, toggle_tf,
 };
+use crate::step_graph::indexed_entity_ordinal;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 // Emission profitability policy, not a feature-recognition condition.
 const MIN_GROUP: usize = 8;
@@ -106,7 +107,9 @@ fn plan_additive_mapped_features(
         if ref_list_param(host_face_id, 1, entities, &index).is_none() {
             bail!("feature host face #{host_face_id} has no editable bound list");
         }
-        let Some(&representation_index) = index.get(&context.representation_id) else {
+        let Some(representation_index) =
+            indexed_entity_ordinal(context.representation_id, entities, &index)
+        else {
             bail!(
                 "feature representation #{} is missing",
                 context.representation_id
@@ -237,13 +240,16 @@ fn apply_mapped_feature_plan(
     let mut delete_seed = HashSet::new();
 
     for host in hosts {
-        let Some(&representation_index) = index.get(&host.context.representation_id) else {
+        let Some(representation_index) =
+            indexed_entity_ordinal(host.context.representation_id, entities, &index)
+        else {
             bail!("planned feature representation disappeared before apply");
         };
-        let Some(&shell_index) = index.get(&host.context.shell_id) else {
+        let Some(shell_index) = indexed_entity_ordinal(host.context.shell_id, entities, &index)
+        else {
             bail!("planned feature shell disappeared before apply");
         };
-        let Some(&host_index) = index.get(&host.host_face_id) else {
+        let Some(host_index) = indexed_entity_ordinal(host.host_face_id, entities, &index) else {
             bail!("planned feature host disappeared before apply");
         };
 

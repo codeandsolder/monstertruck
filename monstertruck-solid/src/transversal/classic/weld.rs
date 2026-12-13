@@ -11,6 +11,7 @@ use super::{
     conversion, faces_classification,
 };
 use monstertruck_core::{cgmath64::MetricSpace, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
+use monstertruck_topology::GeometryAccess;
 use std::{cmp::Ordering, collections::BTreeMap};
 
 fn certified_homogeneous_curve_box(curve: &NurbsCurve<Vector4>) -> Option<BoundingBox<Point3>> {
@@ -94,12 +95,19 @@ fn curves_sampled_coincident<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     rhs: &AltEdge<C, S>,
     tolerances: BooleanTolerance,
 ) -> bool {
-    let lhs = lhs.oriented_curve();
-    let rhs = rhs.oriented_curve();
-    validate_endpoint_aligned_coincidence::<Point3, _>(&lhs, &rhs, tolerances)
-        == CurveCoincidence::SampledValidation
-        || validate_sampled_coincidence::<Point3, _>(&lhs, &rhs, tolerances)
+    lhs.with_geometry_pair(rhs, |lhs_curve, rhs_curve| {
+        // Retain the original oriented numerical charts for reversed uses.
+        let lhs_owned = (!lhs.orientation())
+            .then(|| monstertruck_geometry::prelude::Invertible::inverse(lhs_curve));
+        let rhs_owned = (!rhs.orientation())
+            .then(|| monstertruck_geometry::prelude::Invertible::inverse(rhs_curve));
+        let lhs = lhs_owned.as_ref().unwrap_or(lhs_curve);
+        let rhs = rhs_owned.as_ref().unwrap_or(rhs_curve);
+        validate_endpoint_aligned_coincidence::<Point3, _>(lhs, rhs, tolerances)
             == CurveCoincidence::SampledValidation
+            || validate_sampled_coincidence::<Point3, _>(lhs, rhs, tolerances)
+                == CurveCoincidence::SampledValidation
+    })
 }
 
 /// Immutable source graph, with a separate ordered point index for each
@@ -169,33 +177,30 @@ struct WeldContext<C: ShapeOpsCurve<S>, S: ShapeOpsSurface> {
 impl<C: ShapeOpsCurve<S>, S: ShapeOpsSurface> WeldContext<C, S> {
     fn new(regions: &[AltRegion<C, S>], tolerances: BooleanTolerance) -> Option<Self> {
         let mut source_edges_by_id =
-            HashMap::<SourceEdgeId<C, S>, (SourceVertexId, SourceVertexId, AltCurve<C, S>)>::new();
+            HashMap::<SourceEdgeId<C, S>, (SourceVertexId, SourceVertexId, Point3)>::new();
         let mut source_vertex_points = HashMap::<SourceVertexId, Point3>::new();
         for edge in regions
             .iter()
             .flat_map(super::faces_classification::BooleanRegion::absolute_boundaries)
             .flat_map(|wire| wire.iter())
         {
-            let absolute = edge.absolute_clone();
-            let front = absolute.absolute_front();
-            let back = absolute.absolute_back();
+            let front = edge.absolute_front();
+            let back = edge.absolute_back();
             source_vertex_points
                 .entry(front.id())
                 .or_insert_with(|| front.point());
             source_vertex_points
                 .entry(back.id())
                 .or_insert_with(|| back.point());
-            source_edges_by_id
-                .entry(absolute.id())
-                .or_insert_with(|| (front.id(), back.id(), absolute.oriented_curve()));
-        }
-        let source_edges = source_edges_by_id
-            .into_values()
-            .map(|(front, back, curve)| {
-                let (t0, t1) = curve.range_tuple();
-                (front, back, curve.evaluate(f64::midpoint(t0, t1)))
+            source_edges_by_id.entry(edge.id()).or_insert_with(|| {
+                let midpoint = edge.with_geometry(|curve| {
+                    let (t0, t1) = curve.range_tuple();
+                    curve.evaluate(f64::midpoint(t0, t1))
+                });
+                (front.id(), back.id(), midpoint)
             });
-        let source = SourceIncidence::new(source_vertex_points, source_edges)?;
+        }
+        let source = SourceIncidence::new(source_vertex_points, source_edges_by_id.into_values())?;
         let mut context = Self {
             vertices_by_x: BTreeMap::new(),
             tolerances,
@@ -477,13 +482,7 @@ pub(super) fn node_selected_regions<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                     Some(Wire::from(pieces.into_iter().flatten().collect::<Vec<_>>()))
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Some(faces_classification::BooleanRegion::new(
-                wires,
-                region.surface(),
-                region.orientation(),
-                region.key(),
-                region.source_face(),
-            ))
+            Some(region.with_boundaries(wires))
         })
         .collect()
 }

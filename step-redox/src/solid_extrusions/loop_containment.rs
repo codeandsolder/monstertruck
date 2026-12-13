@@ -10,12 +10,14 @@
 //! or occupied solid. Those checks remain part of the native and final
 //! complete-boundary proofs.
 
-use super::{RecoveredProfileCurve, profile_contains_with_rotated_ray};
+use super::RecoveredProfileCurve;
 use crate::math2::distance;
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_geometry::{
     prelude::{BsplineCurve, KnotVector, Vector4},
     proof_bezier_spans, subdivide_homogeneous_bezier,
 };
+use monstertruck_planar::curved::{AnalyticEdge, ContainmentTolerance, analytic_contains};
 use num_traits::ToPrimitive;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -347,16 +349,15 @@ fn append_chords(
     witness: [f64; 2],
     tolerance: f64,
     remaining: &mut usize,
-    chords: &mut Vec<RecoveredProfileCurve>,
+    chords: &mut Vec<AnalyticEdge>,
 ) -> Option<()> {
     *remaining = remaining.checked_sub(1)?;
     if span.bounds.excludes(witness) {
         let [start_mm, end_mm] = span.endpoints()?;
         if distance(start_mm, end_mm) > tolerance {
-            chords.push(RecoveredProfileCurve::Line {
-                source_edge_ids: Vec::new(),
-                start_mm,
-                end_mm,
+            chords.push(AnalyticEdge::Line {
+                start: start_mm,
+                end: end_mm,
             });
         }
     } else {
@@ -375,7 +376,15 @@ fn contains(wire: &Wire, witness: [f64; 2], tolerance: f64, remaining: &mut usiz
     for span in &wire.spans {
         append_chords(span, witness, tolerance, remaining, &mut chords)?;
     }
-    profile_contains_with_rotated_ray(&chords, witness, tolerance)
+    analytic_contains(
+        chords.iter().copied().map(Some),
+        witness,
+        ContainmentTolerance {
+            margin: tolerance,
+            minimum_length: DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+            angular: DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction,
+        },
+    )
 }
 
 /// Prove one outer boundary enclosing all other (mutually nonnesting) wires.

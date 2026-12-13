@@ -176,9 +176,7 @@ fn require_3d_master(
     let mut seen = HashSet::new();
     loop {
         ensure!(seen.insert(id), "cyclic source curve master references");
-        let entity = index
-            .get(&id)
-            .and_then(|&i| entities.get(i))
+        let entity = crate::step_graph::indexed_entity(id, entities, index)
             .context("missing source boundary curve")?;
         let Some(record) = simple_record(entity) else {
             return Ok(id);

@@ -10,7 +10,7 @@
 use super::BSplineSupport;
 use crate::{
     brep::{self, CurveSupport, OrientedEdgeUse},
-    math3::{cross, distance, dot, norm, normalize, sub},
+    math3::{cross, distance, dot, norm, normalize, point_to_unit_line_distance, sub},
 };
 
 fn endpoints_match(edge: &OrientedEdgeUse, profile: &BSplineSupport, tolerance: f64) -> bool {
@@ -86,7 +86,7 @@ fn verify_generator_run(
             let along = dot(sub(point, start), direction);
             if along < -tolerance
                 || along > length + tolerance
-                || norm(cross(sub(point, start), direction)) > tolerance
+                || point_to_unit_line_distance(point, start, direction) > tolerance
             {
                 return false;
             }
@@ -112,10 +112,9 @@ fn verify_generator_run(
         if norm(cross(support_axis, direction)) > tolerance {
             return false;
         }
-        if [edge.start_mm, edge.end_mm]
-            .into_iter()
-            .any(|point| norm(cross(sub(point, line.origin_mm), support_axis)) > tolerance)
-        {
+        if [edge.start_mm, edge.end_mm].into_iter().any(|point| {
+            point_to_unit_line_distance(point, line.origin_mm, support_axis) > tolerance
+        }) {
             return false;
         }
         prior = edge.end_mm;
