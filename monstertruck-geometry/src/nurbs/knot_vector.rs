@@ -890,11 +890,16 @@ mod fused_basis_tests {
                 [q * q * q, 3.0 * t * q * q, 3.0 * t * t * q, t * t * t],
                 [
                     -3.0 * q * q,
-                    3.0 * q * (1.0 - 3.0 * t),
-                    3.0 * t * (2.0 - 3.0 * t),
+                    3.0 * q * 3.0_f64.mul_add(-t, 1.0),
+                    3.0 * t * 3.0_f64.mul_add(-t, 2.0),
                     3.0 * t * t,
                 ],
-                [6.0 * q, 18.0 * t - 12.0, 6.0 - 18.0 * t, 6.0 * t],
+                [
+                    6.0 * q,
+                    18.0_f64.mul_add(t, -12.0),
+                    18.0_f64.mul_add(-t, 6.0),
+                    6.0 * t,
+                ],
             ];
             for (window, expected) in [value, first, second].into_iter().zip(expected) {
                 assert_eq!(window.start_index(), 0);
@@ -926,8 +931,13 @@ mod fused_basis_tests {
             let expected = binomial * t.powf(x) * q.powf(y);
             let slope = x / t - y / q;
             assert!((b - expected).abs() < 1e-12);
-            assert!((d - expected * slope).abs() < 1e-11);
-            assert!((dd - expected * (slope * slope - x / (t * t) - y / (q * q))).abs() < 1e-10);
+            assert!(expected.mul_add(-slope, d).abs() < 1e-11);
+            assert!(
+                expected
+                    .mul_add(-(slope.mul_add(slope, -(x / (t * t))) - y / (q * q)), dd)
+                    .abs()
+                    < 1e-10
+            );
             binomial *= y / (x + 1.0);
         }
         assert_eq!(value.len(), degree + 1);
