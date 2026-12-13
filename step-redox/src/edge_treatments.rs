@@ -1283,7 +1283,25 @@ mod tests {
             )
             .ok_or_else(|| anyhow::anyhow!("authored multiwire cap absent"))?;
             assert_eq!(loops.len(), 2);
-            assert!(loops.iter().any(|ring| ring.outer && ring.edges.len() == 8));
+            // STEP permits FACE_BOUND for both wires. Identify the
+            // independently authored outer octagon and inner circular bore
+            // by their geometry, not an optional FACE_OUTER_BOUND marker.
+            assert!(loops.iter().any(|ring| {
+                ring.edges.len() == 8
+                    && ring
+                        .edges
+                        .iter()
+                        .all(|edge| matches!(edge.support, CurveSupport::Line(_)))
+            }));
+            assert!(
+                loops
+                    .iter()
+                    .any(|ring| matches!(ring.edges.as_slice(), [edge]
+                if matches!(edge.support, CurveSupport::Circle(circle)
+                    if (circle.radius_mm - 0.6).abs() <= 1e-10
+                        && (circle.center_mm[0] - 3.).abs() <= 1e-10
+                        && (circle.center_mm[1] - 2.).abs() <= 1e-10)))
+            );
             assert!(evidence.iter().all(|item| item.treatment_face_id != cap));
         }
         Ok(())

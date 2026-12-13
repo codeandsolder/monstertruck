@@ -1765,6 +1765,24 @@ mod tests {
             .context("source has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
         let index = crate::step_graph::build_index(&section.entities);
+        let reduced =
+            crate::kernel_topology::source_reduced_solid(document.as_ref(), loaded.source)?;
+        let bores = reduced
+            .faces()
+            .filter(|face| matches!(face.surface, SurfaceSupport::Cylinder(_)))
+            .collect::<Vec<_>>();
+        let [bore] = bores.as_slice() else {
+            anyhow::bail!("expected the one authored cylindrical bore");
+        };
+        let bore_edges = bore
+            .loop_edges()
+            .map(|edge| edge.edge_id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(bore_edges.len(), 3);
+        assert!(
+            bore.loop_edges()
+                .any(|edge| edge.start_vertex == edge.end_vertex)
+        );
         let evidence = crate::test_fixtures::authored_corner_chamfers()?;
         let senses = evidence
             .iter()
@@ -1798,6 +1816,17 @@ mod tests {
             let summary = kernel.inspect_edited_source(&edited)?;
             assert_eq!(summary.boundary_shells, 1, "{selected:?}");
             assert_eq!(summary.faces, 11 - selected.len(), "{selected:?}");
+            let retained = &summary.retained_source_topology;
+            assert_eq!(
+                retained.face_for_source_id(loaded.source.data_section, bore.id),
+                provenance.face_for_source_id(loaded.source.data_section, bore.id)
+            );
+            for &edge in &bore_edges {
+                assert_eq!(
+                    retained.edge_for_source_id(loaded.source.data_section, edge),
+                    provenance.edge_for_source_id(loaded.source.data_section, edge)
+                );
+            }
         }
         Ok(())
     }

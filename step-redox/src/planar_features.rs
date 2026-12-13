@@ -2257,14 +2257,14 @@ mod tests {
         let (corrupted, _) = crate::test_fixtures::contradictory_strip_senses(4)?;
         let corrupted = crate::write_exchange(&corrupted)?;
         let fixtures = [
-            (corrupted.as_bytes(), 9, 13),
-            (crate::test_fixtures::SPHERICAL_RELIEFS, 4, 6),
+            (corrupted.as_bytes(), 13),
+            (crate::test_fixtures::SPHERICAL_RELIEFS, 6),
         ];
-        for (bytes, expected_families, expected_instances) in fixtures {
+        for (bytes, expected_instances) in fixtures {
             let mut exchange = ParsedStepSource::parse(bytes)?.exchange;
             let entities = &mut exchange.data[0].entities;
             let original = entities.clone();
-            let (_, tools) = materialize_boundary_feature_tools_for_analysis(entities, 1)?;
+            let (report, tools) = materialize_boundary_feature_tools_for_analysis(entities, 1)?;
             let index = build_index(entities);
             let extrusions = detect_solid_extrusions_with_units(
                 entities,
@@ -2276,11 +2276,23 @@ mod tests {
                 .iter()
                 .filter(|tool| tool.polarity == FeaturePolarity::Subtractive)
                 .collect::<Vec<_>>();
-            assert_eq!(cutters.len(), expected_families);
+            // Analysis materializes raw families before sense
+            // reconciliation. Count the independently authored pockets,
+            // not orientation-sensitive signature groups.
             assert_eq!(
                 cutters.iter().map(|tool| tool.instances).sum::<usize>(),
                 expected_instances
             );
+            let interfaces = cutters
+                .iter()
+                .flat_map(|tool| {
+                    report.families[tool.family_index]
+                        .members
+                        .iter()
+                        .flat_map(|member| &member.interface_bound_ids)
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(interfaces.len(), expected_instances);
             for tool in cutters {
                 assert!(
                     extrusions
