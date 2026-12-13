@@ -312,6 +312,12 @@
       "local_step": "fixtures/synthetic_large_stepped_reliefs.step",
       "sha256": "5b29542a23cc324c66d5346d61197d667c3f01be70c2008f939bed542637d24b",
       "source_note": "Independent two-height stepped host with 48 signed cubic relief tools, seven depths and 248 boundary faces."
+    },
+    "contracting_chamfer": {
+      "filename": "synthetic_contracting_chamfer.step",
+      "local_step": "fixtures/synthetic_contracting_chamfer.step",
+      "sha256": "d808383de5536abe483a54a6f17bc6e035fe494ce7c5825e2d970724485f8907",
+      "source_note": "Independent box with a partial edge chamfer terminating at an exposed triangular face and surviving sharp corner."
     }
   },
   "cases": [

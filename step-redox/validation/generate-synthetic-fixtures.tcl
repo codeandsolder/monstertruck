@@ -1094,6 +1094,21 @@ proc large_stepped_reliefs {} {
     encode_3d_carriers synthetic_large_stepped_reliefs.step
 }
 
+# A partial chamfer on the top/front edge. It ends inside the edge's
+# interval, exposing a triangular terminal whose third vertex is
+# exactly the surviving sharp corner. Inverse treatment must consume
+# that triangle and reuse the vertex rather than create a duplicate.
+proc contracting_chamfer {} {
+    box host 6 4 3
+    polyline outline 0 0 3 0 0 2.6 0 .4 3 0 0 3
+    mkplane f outline
+    prism cutter f 2 0 0
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_contracting_chamfer body
+    encode_3d_carriers synthetic_contracting_chamfer.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1124,6 +1139,7 @@ if {[catch {
     hooked_tube
     split_spherical_reliefs
     large_stepped_reliefs
+    contracting_chamfer
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -278,9 +278,44 @@ mod tests {
 
     #[test]
     fn native_miter_rounds_peel_as_one_connected_chain() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");
+        use crate::cad_ir::{
+            CadModel, CadNode, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile, Profile2d,
+        };
         let kernel = MonstertruckKernel::project_standard();
+        let outline = [[0., 0.], [6., 0.], [6., 2.], [3., 2.], [3., 5.], [0., 5.]];
+        let mut model = CadModel::new();
+        let host = model.add_node(CadNode::Extrude {
+            profile: Profile2d::polygon(outline.to_vec())?,
+            vector_mm: [0., 0., 3.],
+        });
+        let edges = outline
+            .windows(2)
+            .map(|ends| {
+                let at_top = |p: [f64; 2]| [p[0], p[1], 3.];
+                EdgeTreatmentEdge {
+                    selector: EdgeSelector::Segment {
+                        start_mm: at_top(ends[0]),
+                        end_mm: at_top(ends[1]),
+                    },
+                    radius_mm: 0.2,
+                }
+            })
+            .collect();
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child: host,
+            profile: EdgeTreatmentProfile::Round,
+            edges,
+        });
+        model.add_root(root)?;
+        let rounded = kernel.evaluate_replay(
+            &model,
+            root,
+            None,
+            crate::cad_kernel::ReplayMode::AnalyticOnly,
+        )?;
+        assert_eq!(kernel.summarize(&rounded).faces, 13);
+        let step = kernel.to_step(&rounded)?;
+        let bytes = step.as_bytes();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
@@ -308,6 +343,22 @@ mod tests {
                 )
             })?;
         assert_eq!(rounds.face_ids.len(), 5);
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+        for ends in outline.windows(2) {
+            let at_top = |p: [f64; 2]| [p[0], p[1], 3.];
+            let [a, b] = [at_top(ends[0]), at_top(ends[1])];
+            assert!(
+                rounds.edges.iter().any(|edge| {
+                    (edge.radius_mm - 0.2).abs() <= 1e-8
+                        && matches!(edge.selector, EdgeSelector::Segment { start_mm, end_mm }
+                        if (close(a, start_mm) && close(b, end_mm))
+                            || (close(a, end_mm) && close(b, start_mm)))
+                }),
+                "missing sharp original rim interval {ends:?}"
+            );
+        }
+        assert_eq!(kernel.inspect_edited_source(&result.edited)?.faces, 8);
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
         assert!(reduced.validate_closed_topology().is_some());
         assert!(
@@ -320,8 +371,7 @@ mod tests {
 
     #[test]
     fn native_inverse_chamfer_consumes_terminal_at_existing_corner() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");
+        let bytes = include_bytes!("../../validation/fixtures/synthetic_contracting_chamfer.step");
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -329,7 +379,7 @@ mod tests {
         let load = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one real connector body");
+            anyhow::bail!("expected one authored chamfered box");
         };
         let source = loaded.source;
         let provenance = loaded
@@ -337,28 +387,49 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let reduced = source_reduced_solid(document.as_ref(), source)?;
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+        let corner_mm = [2., 0., 3.];
+        let terminal_face = reduced.faces().find(|face| {
+            matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
+                if (plane.normal[0].abs() - 1.).abs() <= 1e-10 && (plane.origin_mm[0] - 2.).abs() <= 1e-10)
+            && face.loop_edges().count() == 3
+        }).context("authored triangular terminal at x=2")?;
+        let corner_id = terminal_face
+            .loop_edges()
+            .find_map(|edge| close(edge.start_mm, corner_mm).then_some(edge.start_vertex))
+            .context("surviving authored corner")?;
+        let terminal_id = terminal_face.id;
         let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&reduced))
             .into_iter()
-            .filter(|item| item.treatment_face_id == 1340)
+            .filter(|item| {
+                matches!(
+                    item.virtual_edge,
+                    crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm }
+                        if (close(start_mm, [0., 0., 3.]) && close(end_mm, corner_mm))
+                            || (close(end_mm, [0., 0., 3.]) && close(start_mm, corner_mm))
+                ) && item.kind == crate::edge_treatments::EdgeTreatmentKind::PlanarChamfer
+            })
             .collect::<Vec<_>>();
         let [item] = evidence.as_slice() else {
-            anyhow::bail!("expected the source chamfer at the end of the comb");
+            anyhow::bail!("expected the authored partial chamfer");
         };
         let crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm } =
             item.virtual_edge
         else {
             anyhow::bail!("expected the sharp chamfer segment");
         };
+        let chamfer_id = item.treatment_face_id;
         let corner = provenance
-            .vertex_for_source_id(source.data_section, 1460)
+            .vertex_for_source_id(source.data_section, corner_id)
             .context("missing original sharp corner")?
             .raw();
         let terminal = provenance
-            .face_for_source_id(source.data_section, 602)
+            .face_for_source_id(source.data_section, terminal_id)
             .context("missing triangular terminal")?
             .raw();
         let chamfer = provenance
-            .face_for_source_id(source.data_section, 1340)
+            .face_for_source_id(source.data_section, chamfer_id)
             .context("missing chamfer face")?
             .raw();
         let mut edited = kernel.edit_source_topology(&document, source, &[])?;
@@ -369,7 +440,9 @@ mod tests {
         let [group] = layer.groups.as_slice() else {
             anyhow::bail!("expected one forward chamfer operation");
         };
-        assert_eq!(group.face_ids, [602, 1340]);
+        let mut expected = [terminal_id, chamfer_id];
+        expected.sort_unstable();
+        assert_eq!(group.face_ids, expected);
         assert_eq!(group.edges.len(), 1);
         let after = kernel.inspect_edited_source(&edited)?;
         assert_eq!(after.faces, before.faces - 2);
@@ -378,8 +451,6 @@ mod tests {
         assert!(native.validate_closed_topology().is_some());
         assert!(native.face(terminal).is_none());
         assert!(native.face(chamfer).is_none());
-        let close =
-            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
         let uses = native
             .faces()
             .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
