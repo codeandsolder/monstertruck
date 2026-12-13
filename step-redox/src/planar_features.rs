@@ -2257,10 +2257,10 @@ mod tests {
         let (corrupted, _) = crate::test_fixtures::contradictory_strip_senses(4)?;
         let corrupted = crate::write_exchange(&corrupted)?;
         let fixtures = [
-            corrupted.as_bytes(),
-            crate::test_fixtures::SPHERICAL_RELIEFS,
+            (corrupted.as_bytes(), 9, 13),
+            (crate::test_fixtures::SPHERICAL_RELIEFS, 4, 6),
         ];
-        for bytes in fixtures {
+        for (bytes, expected_families, expected_instances) in fixtures {
             let mut exchange = ParsedStepSource::parse(bytes)?.exchange;
             let entities = &mut exchange.data[0].entities;
             let original = entities.clone();
@@ -2276,7 +2276,11 @@ mod tests {
                 .iter()
                 .filter(|tool| tool.polarity == FeaturePolarity::Subtractive)
                 .collect::<Vec<_>>();
-            assert!(cutters.len() >= 5);
+            assert_eq!(cutters.len(), expected_families);
+            assert_eq!(
+                cutters.iter().map(|tool| tool.instances).sum::<usize>(),
+                expected_instances
+            );
             for tool in cutters {
                 assert!(
                     extrusions
