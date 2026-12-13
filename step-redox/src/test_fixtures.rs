@@ -184,6 +184,105 @@ pub fn contradictory_strip_senses(
     Ok((source, strips))
 }
 
+/// Deliberately inconsistent authored cap loci: only a private interior
+/// control point of each selected cap curve changes. The strip carriers,
+/// endpoints, source topology and all other coordinates stay exact.
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub struct AuthoredCapDisagreement {
+    pub source: String,
+    pub solid_id: u64,
+    pub perturbed_edges: Vec<u64>,
+    pub flipped_faces: Vec<u64>,
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn authored_cap_disagreement(precision_mm: f64) -> Result<AuthoredCapDisagreement> {
+    use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
+    use crate::step_graph::{
+        build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+    };
+    let exact = std::str::from_utf8(BATCHED_SPLINE_RELIEFS)?;
+    ensure!(
+        exact.contains("LENGTH_MEASURE(1.E-07)"),
+        "expected authored source precision"
+    );
+    let authored = exact.replace(
+        "LENGTH_MEASURE(1.E-07)",
+        &format!("LENGTH_MEASURE({precision_mm:.12})"),
+    );
+    let (mut exchange, flipped_faces) = contradictory_strip_senses(authored.as_bytes(), 13, 10)?;
+    let entities = &mut exchange.data[0].entities;
+    let solid_id = authored_solid_id(entities)?;
+    let index = build_index(entities);
+    // The recipe authors thirteen cubic strips, each with two cap
+    // curves. The remaining edges are lines. Locate the authored caps
+    // from their literal records rather than the precision auditor.
+    let mut caps = entities
+        .iter()
+        .filter_map(|entity| {
+            let edge = simple_record(entity)?;
+            if edge.name != "EDGE_CURVE" {
+                return None;
+            }
+            let Parameter::List(params) = &edge.parameter else {
+                return None;
+            };
+            let curve = entity_ref_value(params.get(3)?)?;
+            let record = simple_record(&entities[*index.get(&curve)?])?;
+            (record.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some((entity_id(entity), curve))
+        })
+        .collect::<Vec<_>>();
+    caps.sort_unstable();
+    ensure!(
+        caps.len() == 26,
+        "expected exactly 26 authored spline cap edges"
+    );
+    ensure!(
+        caps.iter()
+            .map(|(_, curve)| *curve)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == 26,
+        "authored cap curves must be distinct"
+    );
+    caps.truncate(10);
+    let mut next = entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .context("missing source entities")?
+        + 1;
+    for &(_, curve) in &caps {
+        let params = named_entity_parameters(curve, "B_SPLINE_CURVE_WITH_KNOTS", entities, &index)
+            .context("authored cap curve")?;
+        let Parameter::List(poles) = &params[2] else {
+            anyhow::bail!("missing authored cap poles");
+        };
+        ensure!(poles.len() == 4, "expected an independently authored cubic");
+        let pole = entity_ref_value(&poles[1]).context("authored cap interior pole")?;
+        let mut point = cartesian_point(pole, entities, &index).context("authored cap point")?;
+        // 20 picometres: far below the strict geometric proof quantum,
+        // but distinctly larger than the picometre audit target.
+        point[1] += 2e-8;
+        let new_pole = push_point(entities, &mut next, point);
+        let record =
+            simple_record_mut(&mut entities[index[&curve]]).context("authored cap curve")?;
+        let Parameter::List(params) = &mut record.parameter else {
+            anyhow::bail!("cap params");
+        };
+        let Parameter::List(poles) = &mut params[2] else {
+            anyhow::bail!("cap poles");
+        };
+        poles[1] = entity_ref(new_pole);
+    }
+    Ok(AuthoredCapDisagreement {
+        source: crate::write_exchange(&exchange)?,
+        solid_id,
+        perturbed_edges: caps.into_iter().map(|(edge, _)| edge).collect(),
+        flipped_faces,
+    })
+}
+
 /// Plane identity of the authored bent strip and its perpendicular tips.
 pub const RULED_BEND: &[u8] = include_bytes!("../validation/fixtures/synthetic_ruled_bend.step");
 
