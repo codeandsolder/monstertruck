@@ -617,13 +617,19 @@ fn exact_node_points<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 if enclosure.is_some_and(|b| !point_inside_padded_box(b, point, pad)) {
                     continue;
                 }
+                // An accepted nearby node already covers this endpoint. The
+                // old path performed inverse search only to discard the hit
+                // afterwards; no failed endpoint query can reject the overlay.
+                if nodes.iter().any(|existing| existing.distance(point) <= tol) {
+                    continue;
+                }
                 let on_curve = edge.with_geometry(|curve| {
                     curve
                         .search_parameter(point, None, 100)
                         .or_else(|| curve.search_nearest_parameter(point, None, 100))
                         .is_some_and(|parameter| curve.evaluate(parameter).distance(point) <= tol)
                 });
-                if on_curve && !nodes.iter().any(|existing| existing.distance(point) <= tol) {
+                if on_curve {
                     nodes.push(point);
                 }
             }
