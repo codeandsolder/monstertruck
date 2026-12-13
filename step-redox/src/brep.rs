@@ -1473,20 +1473,69 @@ mod tests {
     use crate::step_graph::entity_id;
 
     #[test]
-    fn manufacturer_cones_use_declared_plane_angle_context() -> anyhow::Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
-        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let entities = &exchange.data[0].entities;
+    fn authored_conical_rings_use_declared_degree_context() -> anyhow::Result<()> {
+        let input = crate::test_fixtures::MULTI_SPLIT_RINGS;
+        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &mut exchange.data[0].entities;
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
+        let angle_id = entities
+            .iter()
+            .find_map(|entity| {
+                let EntityInstance::Complex { id, subsuper } = entity else {
+                    return None;
+                };
+                subsuper
+                    .0
+                    .iter()
+                    .any(|record| record.name == "PLANE_ANGLE_UNIT")
+                    .then_some(*id)
+            })
+            .ok_or_else(|| anyhow::anyhow!("source radian unit"))?;
+        let next = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
+        let conversion = wrapped(&format!(
+            "#{angle_id}=(CONVERSION_BASED_UNIT('DEGREE',#{})NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#{next}=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#{}=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#{next});",
+            next + 1,
+            next + 1
+        ));
+        let mut degree_entities = step_p21::parser::parse(&conversion)?
+            .data
+            .remove(0)
+            .entities;
+        entities.retain(|entity| entity_id(entity) != angle_id);
+        entities.append(&mut degree_entities);
+        let mut cone_ids = Vec::new();
+        for entity in &mut *entities {
+            let id = entity_id(entity);
+            let Some(record) = simple_record_mut(entity) else {
+                continue;
+            };
+            if record.name != "CONICAL_SURFACE" {
+                continue;
+            }
+            let Parameter::List(params) = &mut record.parameter else {
+                anyhow::bail!("cone parameters")
+            };
+            params[3] = Parameter::Real(45.);
+            cone_ids.push(id);
+        }
         let index = crate::step_graph::build_index(entities);
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let space = units.model_space(7849)?;
-        for id in [3178, 3243] {
+        let space = units.model_space(solid_id)?;
+        assert_eq!(cone_ids.len(), 4);
+        let mut radii = Vec::new();
+        for id in cone_ids {
             let SurfaceSupport::Cone(cone) = surface_support(id, entities, &index, 0.01, space)
             else {
-                anyhow::bail!("source cone #{id} not recognized");
+                anyhow::bail!("authored cone #{id} not recognized");
             };
             assert!((cone.semi_angle_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
-            assert!((cone.reference_radius_mm - 0.5).abs() < 1e-12);
+            radii.push(cone.reference_radius_mm);
+        }
+        radii.sort_by(f64::total_cmp);
+        for (actual, expected) in radii.into_iter().zip([3.2, 3.2, 3.75, 3.75]) {
+            assert!((actual - expected).abs() < 1e-12);
         }
         Ok(())
     }

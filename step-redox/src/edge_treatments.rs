@@ -1461,27 +1461,12 @@ mod tests {
     }
 
     #[test]
-    fn real_split_ring_conical_chamfers_preserve_physical_setbacks() -> anyhow::Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
-        let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
-        for (face, expected) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
-            let item = evidence
-                .iter()
-                .find(|item| {
-                    item.treatment_face_id == face && item.kind == EdgeTreatmentKind::ConicalChamfer
-                })
-                .ok_or_else(|| anyhow::anyhow!("missing authored conical chamfer #{face}"))?;
-            assert!(item.carrier_pair_unique);
-            let setbacks = item
-                .inferred_setbacks_mm
-                .ok_or_else(|| anyhow::anyhow!("missing physical setbacks for #{face}"))?;
-            for setback in setbacks {
-                assert!(
-                    (setback - expected).abs() <= 1.0e-9,
-                    "face #{face}: {setbacks:?}"
-                );
-            }
-        }
+    fn authored_split_ring_chamfers_and_round_preserve_physical_dimensions() -> anyhow::Result<()> {
+        let families = crate::test_fixtures::authored_ring_families(
+            crate::test_fixtures::MULTI_SPLIT_RINGS,
+            2,
+        )?;
+        assert_eq!(families.into_iter().flatten().count(), 6);
         Ok(())
     }
 

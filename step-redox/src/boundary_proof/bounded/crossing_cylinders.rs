@@ -463,11 +463,12 @@ mod tests {
     }
 
     #[test]
-    fn manufacturer_intersection_edges_fit_original_physical_precision() -> Result<()> {
+    fn authored_intersection_edges_fit_only_the_full_physical_budget() -> Result<()> {
+        let authored = crate::test_fixtures::authored_near_budget_cylinder_intersections()?;
         super::super::certify_manufacturer_intersection_edges(
-            include_bytes!("../../../validation/fixtures/native_split_ring_hollow_cylinder.step"),
-            7849,
-            &[4055, 5470],
+            authored.source.as_bytes(),
+            authored.solid_id,
+            &authored.edges,
             |edge, curve, loci, tolerance| {
                 let Some(BoundedEdge::CylinderIntersection(_, arc)) =
                     certify_crossing_cylinders(edge, curve, loci, tolerance)

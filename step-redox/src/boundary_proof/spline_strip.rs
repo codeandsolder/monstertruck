@@ -1923,63 +1923,147 @@ mod tests {
     }
 
     #[test]
-    fn split_ring_native_sweep_carriers_recover_planar_geometry() -> Result<()> {
-        use monstertruck_io::step::load::units::SourceLengthUnits;
-        let input =
-            include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
-        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
-        let units = SourceLengthUnits::new(entities, &index);
-        let space = units.model_space(7849)?;
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
-        let faces = brep::solid_face_ids(7849, entities, &index).context("source shell")?;
-        let mut authored = 0;
-        let mut straight_boundary = 0;
-        let mut plane = 0;
-        let mut supported = 0;
-        let mut unresolved = Vec::new();
+    fn authored_native_sweep_carriers_recover_planar_and_curved_geometry() -> Result<()> {
+        use crate::step_entities::{entity_ref, named_entity_parameters, push_point, push_simple};
+        use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
+        use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+        use step_p21::ast::Parameter;
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+        )?
+        .exchange;
+        let original = &exchange.data[0].entities;
+        let mut entities = original.clone();
+        let solid_id = crate::test_fixtures::authored_solid_id(original)?;
+        let stats = crate::surface_recovery::recover_v_extrusion_surfaces(&mut entities);
+        assert_eq!(stats.surfaces_recovered, 13);
+        let index = build_index(&entities);
+        let plane_ids = entities
+            .iter()
+            .filter_map(|entity| {
+                crate::step_graph::simple_record(entity)
+                    .is_some_and(|record| record.name == "PLANE")
+                    .then_some(entity_id(entity))
+            })
+            .collect::<Vec<_>>();
+        let mut next = entities
+            .iter()
+            .map(entity_id)
+            .max()
+            .context("authored entities")?
+            + 1;
+        let empty = || Parameter::String(String::new());
+        let vector = |entities: &mut Vec<_>, next: &mut u64, direction: [f64; 3]| {
+            let direction = push_simple(
+                entities,
+                next,
+                "DIRECTION",
+                vec![
+                    empty(),
+                    Parameter::List(direction.into_iter().map(Parameter::Real).collect()),
+                ],
+            );
+            push_simple(
+                entities,
+                next,
+                "VECTOR",
+                vec![empty(), entity_ref(direction), Parameter::Real(1.)],
+            )
+        };
+        // Rewrite the literal 3-D plane chart as an exact native linear
+        // extrusion. The original trims and oriented edge incidences stay
+        // untouched; half the generators have a finite degree-one basis.
+        assert_eq!(plane_ids.len(), 58);
+        for (i, id) in plane_ids.into_iter().enumerate() {
+            let params = named_entity_parameters(id, "PLANE", &entities, &index)
+                .context("authored plane")?;
+            let placement = entity_ref_value(&params[1]).context("authored placement")?;
+            let (origin, normal, x) =
+                brep::axis2_placement_3d(placement, &entities, &index).context("authored chart")?;
+            let y = crate::math3::cross(normal, x);
+            let profile = if i % 2 == 0 {
+                let first = push_point(&mut entities, &mut next, origin);
+                let along = vector(&mut entities, &mut next, x);
+                push_simple(
+                    &mut entities,
+                    &mut next,
+                    "LINE",
+                    vec![empty(), entity_ref(first), entity_ref(along)],
+                )
+            } else {
+                // Enclose every trim of this 20 x 15 x 3 mm specimen
+                // within the finite generator domain.
+                let first = push_point(
+                    &mut entities,
+                    &mut next,
+                    crate::math3::add(origin, crate::math3::scale(x, -30.)),
+                );
+                let second = push_point(
+                    &mut entities,
+                    &mut next,
+                    crate::math3::add(origin, crate::math3::scale(x, 30.)),
+                );
+                push_simple(
+                    &mut entities,
+                    &mut next,
+                    "B_SPLINE_CURVE_WITH_KNOTS",
+                    vec![
+                        empty(),
+                        Parameter::Integer(1),
+                        Parameter::List(vec![entity_ref(first), entity_ref(second)]),
+                        Parameter::Enumeration("UNSPECIFIED".into()),
+                        Parameter::Enumeration("F".into()),
+                        Parameter::Enumeration("F".into()),
+                        Parameter::List(vec![Parameter::Integer(2), Parameter::Integer(2)]),
+                        Parameter::List(vec![Parameter::Real(0.), Parameter::Real(1.)]),
+                        Parameter::Enumeration("UNSPECIFIED".into()),
+                    ],
+                )
+            };
+            let sweep = vector(&mut entities, &mut next, y);
+            let record =
+                simple_record_mut(&mut entities[index[&id]]).context("authored plane record")?;
+            record.name = "SURFACE_OF_LINEAR_EXTRUSION".into();
+            record.parameter =
+                Parameter::List(vec![empty(), entity_ref(profile), entity_ref(sweep)]);
+        }
+        let index = build_index(&entities);
+        let units = SourceLengthUnits::new(&entities, &index);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
+        let space = StepModelSpace::AUTHORED;
+        let faces = brep::solid_face_ids(solid_id, &entities, &index).context("authored shell")?;
+        assert_eq!(faces.len(), 71);
+        let mut planar = 0;
+        let mut straight = 0;
         for face in faces {
-            let surface = brep::face_surface(face, entities, &index).context("face support")?;
-            if index
-                .get(&surface)
-                .and_then(|&position| crate::step_graph::simple_record(&entities[position]))
-                .is_none_or(|record| record.name != "SURFACE_OF_LINEAR_EXTRUSION")
-            {
-                continue;
-            }
-            authored += 1;
+            let support =
+                brep::face_surface(face, &entities, &index).context("authored support")?;
             let loops =
-                brep::face_loops(face, entities, &index, space).context("native sweep trim")?;
-            let geometry = brep::surface_support(surface, entities, &index, tolerance, space);
+                brep::face_loops(face, &entities, &index, space).context("native sweep trim")?;
+            let geometry = brep::surface_support(support, &entities, &index, tolerance, space);
             if loops
                 .iter()
                 .flat_map(|wire| &wire.edges)
                 .all(|edge| matches!(edge.support, CurveSupport::Line(_)))
             {
-                straight_boundary += 1;
-                assert!(
-                    matches!(geometry, brep::SurfaceSupport::Plane(_)),
-                    "face #{face} has a complete planar generating curve"
-                );
+                straight += 1;
+                assert!(matches!(geometry, brep::SurfaceSupport::Plane(_)));
             }
-            plane += usize::from(matches!(geometry, brep::SurfaceSupport::Plane(_)));
+            planar += usize::from(matches!(geometry, brep::SurfaceSupport::Plane(_)));
             let mut cells = BoundaryProofContext::new(tolerance, space);
-            if super::super::oriented_support_key(face, entities, &index, &mut cells).is_some() {
-                supported += 1;
-            } else {
-                unresolved.push(face);
-            }
+            assert!(
+                super::super::oriented_support_key(face, &entities, &index, &mut cells).is_some(),
+                "face #{face} lost native swept geometry"
+            );
         }
-        eprintln!(
-            "split ring native sweep carrier census: authored={authored}, straight_boundary={straight_boundary}, plane={plane}, supported={supported}, unresolved={unresolved:?}"
-        );
-        assert_eq!(authored, 73);
-        assert_eq!(straight_boundary, 17);
-        assert_eq!(plane, 44);
-        assert_eq!(
-            supported, authored,
-            "previously certified native geometry regressed: {unresolved:?}"
+        assert_eq!(planar, 58);
+        assert_eq!(straight, 44);
+        let proof =
+            super::super::compare_analytic_boundaries(solid_id, original, solid_id, &entities);
+        assert!(
+            proof.equivalent,
+            "rechart changed physical boundary: {:?} {:?}",
+            proof.first.reason, proof.second.reason
         );
         Ok(())
     }

@@ -1797,6 +1797,26 @@ proc radial_slot {} {
     encode_hyperbolic_cubics synthetic_radial_slot.step 8
 }
 
+# An independently authored stepped hollow turning. Two unequal conical
+# chamfers and a toroidal shoulder fillet, with actual half-ring seams
+# retained by fusing separate semicircular revolutions. The open sector
+# uses the same meridian with independent radial closure faces.
+proc split_and_open_rings {} {
+    polyline a 2 0 0 3.75 0 0 4 0 .25 4 0 1.75
+    circle round 3.75 0 1.75 0 -1 0 1 0 0 .25
+    mkedge arc round 0 [expr {acos(-1)/2}]
+    polyline b 3.75 0 2 3.2 0 2 3.2 0 4.65 2.85 0 5 2 0 5 2 0 0
+    wire profile a arc b
+    mkplane f profile
+    revol half f 0 0 0 0 0 1 180
+    copy half other
+    trotate other 0 0 0 0 0 1 180
+    bfuse body half other
+    export_fixture synthetic_multi_split_rings body
+    revol sector f 0 0 0 0 0 1 120
+    export_fixture synthetic_multi_open_rings sector
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1841,6 +1861,7 @@ if {[catch {
     tapered_channel_lip
     oblique_round_relief
     radial_slot
+    split_and_open_rings
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

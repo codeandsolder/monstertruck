@@ -3064,8 +3064,8 @@ mod tests {
                 12_u32,
             ),
             (
-                "split_ring",
-                include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step")
+                "large_stepped_reliefs",
+                include_bytes!("../validation/fixtures/synthetic_large_stepped_reliefs.step")
                     .as_slice(),
                 4_u32,
             ),
@@ -3783,10 +3783,19 @@ mod tests {
 
     #[test]
     fn authored_conical_chamfers_are_forward_replayable() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let input = crate::test_fixtures::MULTI_SPLIT_RINGS;
+        let families = crate::test_fixtures::authored_ring_families(input, 2)?;
         let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
         let selected = select_replayable_treatments(evidence);
-        for (face, setback) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
+        for (face, setback) in families[0]
+            .iter()
+            .map(|item| (item.treatment_face_id, 0.25))
+            .chain(
+                families[2]
+                    .iter()
+                    .map(|item| (item.treatment_face_id, 0.35)),
+            )
+        {
             let item = selected
                 .iter()
                 .find(|item| item.treatment_face_id == face)

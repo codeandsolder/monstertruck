@@ -312,6 +312,22 @@ pub fn perturb_authored_cylinder_edges(
     bytes: &[u8],
     center_y: f64,
 ) -> Result<AuthoredCylinderDisagreement> {
+    perturb_cylinder_intersections(bytes, center_y, 0.0004, 0.00024)
+}
+
+/// At the maximum angular displacement the cutter radius .6 grows
+/// by approximately .00956 mm, while both endpoints are fixed. This
+/// fits the 0.01 mm recovery budget but not a 0.009 mm budget.
+pub fn authored_near_budget_cylinder_intersections() -> Result<AuthoredCylinderDisagreement> {
+    perturb_cylinder_intersections(ANNULAR_CHANNEL_END, 0., 0.016, 0.)
+}
+
+fn perturb_cylinder_intersections(
+    bytes: &[u8],
+    center_y: f64,
+    radial_amplitude: f64,
+    axial_amplitude: f64,
+) -> Result<AuthoredCylinderDisagreement> {
     use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
     use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
     let exact = std::str::from_utf8(bytes)?;
@@ -353,14 +369,14 @@ pub fn perturb_authored_cylinder_edges(
             let weight = (std::f64::consts::PI * f64::from(u32::try_from(i)?) / denominator)
                 .sin()
                 .powi(2);
-            let scale = 0.0004_f64.mul_add(weight, 1.);
+            let scale = radial_amplitude.mul_add(weight, 1.);
             *pole = entity_ref(push_point(
                 entities,
                 &mut next,
                 [
                     (x - 3.).mul_add(scale, 3.),
                     (y - center_y).mul_add(scale, center_y),
-                    0.00024_f64.mul_add(weight, z),
+                    axial_amplitude.mul_add(weight, z),
                 ],
             ));
         }
@@ -375,6 +391,73 @@ pub fn perturb_authored_cylinder_edges(
         solid_id,
         edges: [first.0, second.0],
     })
+}
+
+pub const MULTI_SPLIT_RINGS: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_multi_split_rings.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const MULTI_OPEN_RINGS: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_multi_open_rings.step");
+
+/// The independent meridian has exactly three treatment families:
+/// two unequal chamfers at its ends and a circular shoulder fillet.
+pub fn authored_ring_families(
+    bytes: &[u8],
+    pieces: usize,
+) -> Result<[Vec<crate::edge_treatments::EdgeTreatmentEvidence>; 3]> {
+    use crate::edge_treatments::{EdgeTreatmentKind, EdgeTreatmentVirtualEdge};
+    let evidence = crate::detect_edge_treatment_evidence_bytes(bytes)?;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-8;
+    let select = |station, radius, kind, setback| -> Result<Vec<_>> {
+        let selected = evidence
+            .iter()
+            .filter(|item| {
+                let EdgeTreatmentVirtualEdge::Circle {
+                    center_mm,
+                    radius_mm,
+                    normal,
+                } = item.virtual_edge
+                else {
+                    return false;
+                };
+                item.kind == kind
+                    && close(center_mm[0], 0.)
+                    && close(center_mm[1], 0.)
+                    && close(center_mm[2], station)
+                    && close(radius_mm, radius)
+                    && close(normal[2].abs(), 1.)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        ensure!(
+            selected.len() == pieces,
+            "authored ring at z={station}: {selected:?}"
+        );
+        for item in &selected {
+            ensure!(item.carrier_pair_unique, "ambiguous authored ring");
+            if kind == EdgeTreatmentKind::ConicalChamfer {
+                let actual = item
+                    .inferred_setbacks_mm
+                    .context("physical chamfer setbacks")?;
+                ensure!(
+                    actual.into_iter().all(|value| close(value, setback)),
+                    "incorrect authored setbacks {actual:?}"
+                );
+            } else {
+                ensure!(
+                    item.inferred_radius_mm
+                        .is_some_and(|value| close(value, setback)),
+                    "incorrect authored round radius"
+                );
+            }
+        }
+        Ok(selected)
+    };
+    Ok([
+        select(0., 4., EdgeTreatmentKind::ConicalChamfer, 0.25)?,
+        select(2., 4., EdgeTreatmentKind::ToroidalFillet, 0.25)?,
+        select(5., 3.2, EdgeTreatmentKind::ConicalChamfer, 0.35)?,
+    ])
 }
 
 pub const RADIAL_SLOT: &[u8] = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");

@@ -450,6 +450,18 @@
       "local_step": "fixtures/synthetic_radial_slot.step",
       "sha256": "bd49b7b280cdd3a081a294a72af3f0e97639d2130b1d86d385514ed0844b3f69",
       "source_note": "Independent 6 mm tall meridian revolved about z with blind bore, four tapered stations and finite half-width .35 mm radial slot from z1.4 to open end z6. Eight exact plane/cone hyperbolas represented as degree-elevated rational cubics."
+    },
+    "multi_split_rings": {
+      "filename": "synthetic_multi_split_rings.step",
+      "local_step": "fixtures/synthetic_multi_split_rings.step",
+      "sha256": "8a958181a9bb03fb05f5e50fd18df7e22b2fece51815cabf2b02d6d0abab8665",
+      "source_note": "Independent 18-face stepped annulus, bore radius 2, outside radii 4 and 3.2, height 5, chamfers .25 and .35 mm, shoulder toroidal fillet .25 mm, two separately authored half revolutions fused with seams retained."
+    },
+    "multi_open_rings": {
+      "filename": "synthetic_multi_open_rings.step",
+      "local_step": "fixtures/synthetic_multi_open_rings.step",
+      "sha256": "c2db6e4b9985b80e8696a761b2250795914cf170f68ccfd87a24357ab3337e64",
+      "source_note": "Independent 11-face 120-degree sector of the stepped annulus with the same three treatment families as open arcs, closed by two radial planes."
     }
   },
   "cases": [
