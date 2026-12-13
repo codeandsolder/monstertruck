@@ -85,16 +85,47 @@ impl Interval {
     /// Multiply by an exact scalar.
     #[must_use = "Use the result of the interval computation"]
     pub fn scale(self, x: f64) -> Self { self.mul_outward(Self::point(x)) }
+    /// Enlarge a finite enclosure by a nonnegative absolute uncertainty.
+    /// The uncertainty is an input/model bound, independent of arithmetic
+    /// rounding. Reject unrepresentable or invalid enclosures.
+    #[must_use = "Use only a finite expanded interval."]
+    pub fn expanded(self, margin: f64) -> Option<Self> {
+        if !self.finite() || !margin.is_finite() || margin < 0.0 {
+            return None;
+        }
+        let result = Self {
+            lo: (self.lo - margin).next_down(),
+            hi: (self.hi + margin).next_up(),
+        };
+        result.finite().then_some(result)
+    }
+    /// Negate both endpoints exactly, reversing their order.
+    #[must_use = "Use the negated interval."]
+    pub const fn negated(self) -> Self {
+        Self {
+            lo: -self.hi,
+            hi: -self.lo,
+        }
+    }
+    /// Enclose the reciprocal, rejecting zero-containing intervals.
+    #[must_use = "Use only a finite reciprocal interval."]
+    pub fn checked_reciprocal(self) -> Option<Self> {
+        if !self.finite() || self.contains(0.0) {
+            return None;
+        }
+        let result = Self {
+            lo: self.hi.recip().next_down(),
+            hi: self.lo.recip().next_up(),
+        };
+        result.finite().then_some(result)
+    }
     /// Divide with outward rounding, rejecting a divisor containing zero.
     #[must_use = "Use the result of the interval computation"]
     pub fn checked_div(self, other: Self) -> Option<Self> {
-        if !self.finite() || !other.finite() || other.lo <= 0.0 && other.hi >= 0.0 {
+        if !self.finite() {
             return None;
         }
-        let result = self.mul_outward(Self {
-            lo: (1.0 / other.hi).next_down(),
-            hi: (1.0 / other.lo).next_up(),
-        });
+        let result = self.mul_outward(other.checked_reciprocal()?);
         result.finite().then_some(result)
     }
     /// Enclose the square of every value in the interval.
@@ -137,4 +168,32 @@ impl Interval {
     /// Test membership in the closed interval.
     #[must_use = "Use the result of the interval computation"]
     pub fn contains(self, x: f64) -> bool { self.lo <= x && x <= self.hi }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interval_expansion_and_reciprocal_enclose_both_directions() {
+        let expanded = Interval::point(1.0).expanded(f64::EPSILON * 0.25).unwrap();
+        assert!(expanded.lo < 1.0 && expanded.hi > 1.0);
+        let source = Interval::range(2.0, 4.0);
+        let reciprocal = source.checked_reciprocal().unwrap();
+        assert!(reciprocal.contains(0.25) && reciprocal.contains(0.5));
+        let negative = source.negated().checked_reciprocal().unwrap();
+        assert!(negative.contains(-0.5) && negative.contains(-0.25));
+        assert_eq!(negative.lo.to_bits(), (-reciprocal.hi).to_bits());
+        assert_eq!(negative.hi.to_bits(), (-reciprocal.lo).to_bits());
+        assert!(Interval::range(-1.0, 1.0).checked_reciprocal().is_none());
+        assert!(
+            Interval::point(f64::from_bits(1))
+                .checked_reciprocal()
+                .is_none()
+        );
+        for margin in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(source.expanded(margin).is_none());
+        }
+        assert!(Interval::point(f64::MAX).expanded(f64::MAX).is_none());
+    }
 }

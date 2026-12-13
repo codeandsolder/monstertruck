@@ -8,6 +8,7 @@
 use super::super::super::sample_fit::normal_basis;
 use super::SurfaceCarrier;
 use crate::{BsplineCurve, Curve, InnerSpace, KnotVector, NurbsCurve, Point3, Vector3};
+use monstertruck_core::interval::Interval;
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_bspline_curve_on_support,
     analytic_radial_deviation::bound_nurbs_radial_deviation,
@@ -92,47 +93,12 @@ struct Quadratic {
     c: f64,
 }
 
-#[derive(Clone, Copy)]
-struct Interval {
-    lo: f64,
-    hi: f64,
-}
-
-impl Interval {
-    fn new(lo: f64, hi: f64) -> Self {
-        let padding = 16.0 * f64::EPSILON * lo.abs().max(hi.abs());
-        Self {
-            lo: lo - padding,
-            hi: hi + padding,
-        }
-    }
-    fn around(x: f64, error: f64) -> Self { Self::new(x - error, x + error) }
-    fn add(self, other: Self) -> Self { Self::new(self.lo + other.lo, self.hi + other.hi) }
-    fn neg(self) -> Self { Self::new(-self.hi, -self.lo) }
-    fn mul(self, other: Self) -> Self {
-        let values = [
-            self.lo * other.lo,
-            self.lo * other.hi,
-            self.hi * other.lo,
-            self.hi * other.hi,
-        ];
-        Self::new(
-            values.into_iter().fold(f64::INFINITY, f64::min),
-            values.into_iter().fold(f64::NEG_INFINITY, f64::max),
-        )
-    }
-    fn square(self) -> Self {
-        let lo = if self.lo <= 0.0 && self.hi >= 0.0 {
-            0.0
-        } else {
-            self.lo.abs().min(self.hi.abs()).powi(2)
-        };
-        Self::new(lo, self.lo.abs().max(self.hi.abs()).powi(2))
-    }
-    fn reciprocal(self) -> Option<Self> {
-        (self.lo > 0.0 || self.hi < 0.0).then(|| Self::new(self.hi.recip(), self.lo.recip()))
-    }
-    fn finite(self) -> bool { self.lo.is_finite() && self.hi.is_finite() && self.lo <= self.hi }
+// The coefficient bounds include the source-frame and generator model
+// uncertainty. Keep their original extra relative input margin separate
+// from the outward rounding of subsequent interval operations.
+fn coefficient_bound(value: f64, uncertainty: f64) -> Option<Interval> {
+    let bound = Interval::point(value).expanded(uncertainty)?;
+    bound.expanded(16.0 * f64::EPSILON * bound.magnitude())
 }
 
 struct Generator {
@@ -260,15 +226,15 @@ impl Frame {
         let roundoff = 256.0 * f64::EPSILON * scale * scale;
         let square_change =
             |magnitude: f64, delta: f64| delta.mul_add(delta, 2.0 * magnitude * delta);
-        let ai = Interval::around(
+        let ai = coefficient_bound(
             a,
             square_change(direction_norm, direction_motion)
                 + square_change(generator.radius_derivative.abs(), slope_motion)
                 + roundoff,
-        );
+        )?;
         let product_change =
             |left: f64, right: f64, dl: f64, dr: f64| dl.mul_add(dr, left.mul_add(dr, right * dl));
-        let bi = Interval::around(
+        let bi = coefficient_bound(
             b,
             product_change(point_norm, direction_norm, point_motion, direction_motion)
                 + product_change(
@@ -278,32 +244,33 @@ impl Frame {
                     slope_motion,
                 )
                 + roundoff,
-        );
-        let ci = Interval::around(
+        )?;
+        let ci = coefficient_bound(
             c,
             square_change(point_norm, point_motion)
                 + square_change(generator.radius.abs(), radius_motion)
                 + roundoff,
-        );
-        let disc = bi.square().add(ai.mul(ci).neg());
+        )?;
+        let disc = bi.square().sub_outward(ai.mul_outward(ci));
         if disc.lo <= roundoff || !disc.finite() {
             return None;
         }
-        let sqrt = Interval::new(disc.lo.sqrt(), disc.hi.sqrt());
-        let reciprocal = ai.reciprocal()?;
+        let sqrt = disc.sqrt()?;
+        let reciprocal = ai.checked_reciprocal()?;
         let root = |positive| {
-            bi.neg()
-                .add(if positive { sqrt } else { sqrt.neg() })
-                .mul(reciprocal)
+            bi.negated()
+                .add_outward(if positive { sqrt } else { sqrt.negated() })
+                .mul_outward(reciprocal)
         };
         let selected = root(positive);
         let other = root(!positive);
-        let first_radius = Interval::around(self.first.radius, roundoff)
-            .add(selected.mul(Interval::around(self.first.slope, roundoff)));
-        let second_radius =
-            Interval::around(generator.radius, radius_motion + roundoff).add(selected.mul(
-                Interval::around(generator.radius_derivative, slope_motion + roundoff),
-            ));
+        let first_radius = coefficient_bound(self.first.radius, roundoff)?
+            .add_outward(selected.mul_outward(coefficient_bound(self.first.slope, roundoff)?));
+        let second_radius = coefficient_bound(generator.radius, radius_motion + roundoff)?
+            .add_outward(selected.mul_outward(coefficient_bound(
+                generator.radius_derivative,
+                slope_motion + roundoff,
+            )?));
         (selected.finite()
             && other.finite()
             && first_radius.lo > tolerance
@@ -623,6 +590,32 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn regular_root_enclosures_cover_both_sides_of_a_tangent_contact()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let frame = Frame::new(
+            Linear::new(carrier(origin, Vector3::unit_z(), 1.0, 0.0)).ok_or("first cylinder")?,
+            Linear::new(carrier(origin, Vector3::unit_x(), 1.0, 0.0)).ok_or("second cylinder")?,
+        );
+        // x²+y²=1 and y²+z²=1 imply z=±|sin(azimuth)| in the
+        // first carrier's transverse frame. They meet at azimuth zero.
+        for (start, end) in [(0.05_f64, 0.0501_f64), (-0.0501_f64, -0.05_f64)] {
+            let [positive, negative] = frame
+                .roots(start, end, true, 1.0e-8)
+                .ok_or("separated branches")?;
+            for sample in 0..=32 {
+                let angle = (end - start).mul_add(f64::from(sample) / 32.0, start);
+                let height = angle.sin().abs();
+                assert!(positive.contains(height));
+                assert!(negative.contains(-height));
+            }
+            assert!(positive.lo > negative.hi);
+        }
+        assert!(!frame.regular(-0.02, 0.02, true, 1.0e-8, 8));
         Ok(())
     }
 
