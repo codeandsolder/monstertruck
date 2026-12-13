@@ -468,6 +468,12 @@
       "local_step": "fixtures/synthetic_torus_slot.step",
       "sha256": "bca212c35edda5e6e4a5cfefb7391a72aa5380ed553e3ea43d47867b14269129",
       "source_note": "Independent turned annulus, bore radius 2, outside radius 4, height 4, lower round .25 and upper round .35, cut by radial slot y \u00b1.4. Four bounded noncircular plane/torus intersections."
+    },
+    "screw_tool": {
+      "filename": "synthetic_screw_tool.step",
+      "local_step": "fixtures/synthetic_screw_tool.step",
+      "sha256": "e88bc2107a19c05f16ee22e9e75af1c6dc76e519f6b29c544425f790d9d22eee",
+      "source_note": "Independent closed six-sided trapezoidal cutter with two planar end caps. Exact tensor-product rational quadratic screw path, -2.25 turns, -2.25 mm travel, 18 spans, radius 2.8\u20133.65 mm. Constructed directly from mathematical control points in OCCT DRAW."
     }
   },
   "cases": [

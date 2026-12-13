@@ -1838,6 +1838,51 @@ proc torus_slot {} {
 }
 
 
+# A six-sided screw cutter independently built from the rational
+# quadratic motion equations. It is not a native sweep replay.
+proc rational_screw_tool {} {
+    set section {{3.5 5.2} {2.8 5.4} {2.8 5.6} {3.5 5.8} {3.65 5.8} {3.65 5.2}}
+    set spans 18
+    set angle [expr {-2.25*2*acos(-1)}]
+    set travel -2.25
+    set weight [expr {cos($angle/(2*$spans))}]
+    set vknots {}
+    for {set i 0} {$i<=$spans} {incr i} {
+        lappend vknots $i [expr {$i==0 || $i==$spans ? 3 : 2}]
+    }
+    set faces {}
+    for {set side 0} {$side<[llength $section]} {incr side} {
+        set poles {}
+        for {set i 0} {$i<=2*$spans} {incr i} {
+            set t [expr {double($i)/(2*$spans)}]
+            set theta [expr {$angle*$t}]
+            set w [expr {$i%2 ? $weight : 1.}]
+            foreach endpoint [list [lindex $section $side] [lindex $section [expr {($side+1)%[llength $section]}]]] {
+                lassign $endpoint radius station
+                lappend poles [expr {$radius*cos($theta)/$w}] [expr {$radius*sin($theta)/$w}] [expr {$station+$travel*$t}] $w
+            }
+        }
+        bsplinesurf s$side 1 2 0 2 1 2 2 [expr {$spans+1}] {*}$vknots {*}$poles
+        mkface f$side s$side
+        lappend faces f$side
+    }
+    foreach {label t} {start 0 end 1} {
+        set coords {}
+        foreach pair [concat $section [list [lindex $section 0]]] {
+            lassign $pair r z
+            lappend coords [expr {$r*cos($angle*$t)}] [expr {$r*sin($angle*$t)}] [expr {$z+$travel*$t}]
+        }
+        polyline w$label {*}$coords
+        mkplane f$label w$label
+        lappend faces f$label
+    }
+    sewing sewn 1.e-7 {*}$faces
+    ssolid sewn tool
+    solidorientation tool
+    export_fixture synthetic_screw_tool tool
+    encode_3d_carriers synthetic_screw_tool.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1884,6 +1929,7 @@ if {[catch {
     radial_slot
     split_and_open_rings
     torus_slot
+    rational_screw_tool
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1
