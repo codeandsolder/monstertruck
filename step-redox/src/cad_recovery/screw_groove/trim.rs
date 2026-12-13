@@ -291,54 +291,15 @@ impl<'a> Chart<'a> {
     }
 
     fn parameter(&self, expected: &Expected, point: Point3) -> Result<f64> {
-        let motion = self.motion();
-        let delta = point - motion.origin();
-        let radial = delta - motion.axis() * delta.dot(motion.axis());
-        let radius = radial.magnitude();
-        ensure!(radius > 0.0, "trim vertex lies on screw axis");
-        let phase = self.groove.radial_direction;
-        let sign = motion.angle_rad().signum();
-        let count = f64::from(u32::try_from(motion.spans())?);
-        let step = motion.angle_rad().abs() / count;
-        let angle_margin = (self.tolerance / radius).min(0.1);
-        let mut candidates = Vec::new();
-        for index in 0..motion.spans() {
-            let i = f64::from(u32::try_from(index)?);
-            let start = i * step * sign;
-            let (sine, cosine) = start.sin_cos();
-            let x = phase * cosine + motion.axis().cross(phase) * sine;
-            let angle = motion.axis().dot(x.cross(radial)).atan2(x.dot(radial)) * sign;
-            if angle < -angle_margin || angle > step + angle_margin {
-                continue;
-            }
-            let progress = step
-                .mul_add(i, angle.clamp(0.0, step))
-                .min(motion.angle_rad().abs());
-            let t = motion
-                .parameter_at_azimuth(progress)
-                .context("cannot register trim azimuth")?
-                .clamp(expected.range[0], expected.range[1]);
-            let fit = expected.curve.evaluate(t).distance(point);
-            if fit <= self.tolerance {
-                candidates.push((t, fit));
-            }
-        }
-        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        candidates.dedup_by(|a, b| (a.0 - b.0).abs() <= 64.0 * f64::EPSILON);
-        // Small approximation error near a rational knot can yield nearby
-        // proposals from both adjacent spans. Choose the closest geometric
-        // proposal, but refuse another remote turn with comparable evidence.
-        let best = candidates
-            .iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .context("trim vertex not on predicted boundary curve")?;
-        ensure!(
-            candidates
-                .iter()
-                .all(|p| (p.0 - best.0).abs() * motion.angle_rad().abs() <= 2.0 * angle_margin),
-            "trim vertex is ambiguous between screw turns"
-        );
-        Ok(best.0)
+        monstertruck_geometry::rational_screw::register_screw_curve_parameter(
+            self.motion(),
+            self.groove.radial_direction,
+            &expected.curve,
+            expected.range,
+            point,
+            self.tolerance,
+        )
+        .context("trim vertex has no unique predicted boundary parameter")
     }
 }
 

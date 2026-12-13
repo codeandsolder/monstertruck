@@ -542,13 +542,26 @@ where
     // must equal the corresponding rotated profile segment after both exact
     // homogeneous representations are put on the same spline basis.
     let (u0, raw_v0) = surface.search_parameter(front, SearchParameterHint2D::None, 30)?;
-    let (u1, raw_v1) =
-        surface.search_parameter(back, SearchParameterHint2D::Parameter(u0, raw_v0), 30)?;
-    let (profile_start, profile_end) = surface.entity_curve().range_tuple();
-    let front_singular = (surface.is_front_fixed() && u0.near(&profile_start))
-        || (surface.is_back_fixed() && u0.near(&profile_end));
-    let back_singular = (surface.is_front_fixed() && u1.near(&profile_start))
-        || (surface.is_back_fixed() && u1.near(&profile_end));
+    // Linear revolution profiles may extend beyond their nominal parameter
+    // interval (e.g. a STEP cone's apex). Test the actual evaluated radial
+    // displacement, not just whether the inverse hit a bounded endpoint.
+    let singular = |u| {
+        surface
+            .axis()
+            .cross(surface.entity_curve().evaluate(u) - surface.origin())
+            .magnitude()
+            <= KERNEL_EPSILON
+    };
+    let front_singular = singular(u0);
+    // A pole is not a valid Newton seed for the radial-norm inverse of a
+    // non-axis point. Select its branch from the regular profile instead.
+    let back_hint = if front_singular {
+        SearchParameterHint2D::None
+    } else {
+        SearchParameterHint2D::Parameter(u0, raw_v0)
+    };
+    let (u1, raw_v1) = surface.search_parameter(back, back_hint, 30)?;
+    let back_singular = singular(u1);
 
     // The angular coordinate at a point on the revolution axis is undefined.
     // Do not compare an arbitrary spelling returned by search against a real

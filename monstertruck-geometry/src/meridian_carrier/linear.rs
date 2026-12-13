@@ -127,3 +127,52 @@ impl LinearMeridian {
         bound.is_finite().then_some(bound)
     }
 }
+
+impl LinearMeridian {
+    // The azimuth hull bound is conservative even on small subtriangles:
+    // restricting the facet to a smaller region can change its supporting
+    // direction. Subdivide only inconclusive regions, without moving any
+    // geometry or creating mesh samples.
+    fn triangle_to_budget(self, points: [Point3; 3], budget: f64, depth: usize) -> Option<f64> {
+        let bound = self.absolute_polygon_bound(&points)?;
+        if bound <= budget || depth == 0 {
+            return Some(bound);
+        }
+        let center = points[0] + ((points[1] - points[0]) + (points[2] - points[0])) / 3.0;
+        let scale = self.slope.hypot(1.0);
+        // A witnessed radial residual already exceeding the budget is a
+        // lower bound on distance to the chosen cone/cylinder; tightening
+        // the upper bound further cannot establish compliance.
+        if points.into_iter().chain([center]).any(|point| {
+            let (z, radial) = self.sample(point);
+            (radial.magnitude() - self.expected(z)).abs() / scale > budget
+        }) {
+            return Some(bound);
+        }
+        let edge = (0..3).max_by(|&a, &b| {
+            (points[(a + 1) % 3] - points[a])
+                .magnitude2()
+                .total_cmp(&(points[(b + 1) % 3] - points[b]).magnitude2())
+        })?;
+        let [a, b, c] = [points[edge], points[(edge + 1) % 3], points[(edge + 2) % 3]];
+        let middle = a + (b - a) * 0.5;
+        let left = self.triangle_to_budget([a, middle, c], budget, depth - 1)?;
+        let right = self.triangle_to_budget([middle, b, c], budget, depth - 1)?;
+        Some(bound.min(left.max(right)))
+    }
+
+    /// Tighten a continuous bound over the filled polygon's triangle fan.
+    #[must_use = "compare the continuous facet bound to the requested tolerance"]
+    pub fn polygon_bound_to_budget(self, points: &[Point3], budget: f64) -> Option<f64> {
+        let hull = self.absolute_polygon_bound(points)?;
+        if hull <= budget {
+            return Some(hull);
+        }
+        let mut upper = 0.0_f64;
+        for pair in points[1..].windows(2) {
+            let bound = self.triangle_to_budget([points[0], pair[0], pair[1]], budget, 8)?;
+            upper = upper.max(bound);
+        }
+        Some(hull.min(upper))
+    }
+}

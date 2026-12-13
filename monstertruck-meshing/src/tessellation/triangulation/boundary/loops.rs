@@ -5,18 +5,23 @@
 //! Split out of the module file so the source stays readable; the module path
 //! is unchanged.
 
-use super::index::BoundaryIndex;
 use super::{
-    Cdt, FixedVertexHandle, HashMap, InnerSpace, IsoparametricCurveOptions, Itertools, MetricSpace,
-    Origin, Point2, Point3, PolyBoundaryPiece, PreMeshableSurface, SPoint2, SurfacePoint,
-    Tolerance, Triangulation, UvKey, align_full_period_open_pair, align_periodic_open_pair,
+    Cdt, FixedVertexHandle, HashMap, IsoparametricCurveOptions, Itertools, MetricSpace, Point2,
+    Point3, PolyBoundaryPiece, PreMeshableSurface, SPoint2, SurfacePoint, Tolerance, Triangulation,
+    UvKey, align_full_period_open_pair, align_periodic_open_pair,
     close_open_periodic_curve_to_singular, compact_periodic_closed_loop, connect_edges, mesh,
     native_boundary_slack, normalize_range, open_periodic_closed_loop, periodic_axis_full_span,
-    periodic_open_axis_full_span, polyline_on_surface, surface_point_with_cache,
+    periodic_open_axis_full_span, polyline_on_surface, sampled_periodic_collapse,
+    surface_point_with_cache,
+};
+use super::{
+    ConstraintVertices,
+    index::BoundaryIndex,
+    winding::{close_singular_winding, close_winding_pair, lift_periodic_winding},
 };
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::{iter, mem};
+use std::mem;
 
 const ISOPARAM_BOUNDARY_SEARCH_ITERATIONS: usize = 32;
 
@@ -30,6 +35,7 @@ pub(in crate::tessellation::triangulation) struct PolyBoundary {
     uv_max: Point2,
     index: Option<BoundaryIndex>,
     grid_slack: Option<Point2>,
+    chart_aliases: HashMap<UvKey, UvKey>,
 }
 
 impl Default for PolyBoundary {
@@ -65,6 +71,40 @@ fn normalize_closed_loop_winding(closed: &mut [Vec<SurfacePoint>]) {
     }
 }
 
+/// Lift independently projected inner wires into the outer loop's chart.
+fn align_periodic_inner_loops(closed: &mut [Vec<SurfacePoint>], surface: &impl PreMeshableSurface) {
+    let periods = [surface.period_u(), surface.period_v()];
+    if closed.len() < 2 || periods.iter().all(Option::is_none) {
+        return;
+    }
+    let Some(outer_index) = closed.iter().position(|curve| loop_orientation(curve)) else {
+        return;
+    };
+    let (before, rest) = closed.split_at_mut(outer_index);
+    let Some((outer, after)) = rest.split_first_mut() else {
+        return;
+    };
+    let Some(index) = BoundaryIndex::new(std::slice::from_ref(outer)) else {
+        return;
+    };
+    for inner in before.iter_mut().chain(after) {
+        if inner.iter().all(|point| index.contains(point.uv)) {
+            continue;
+        }
+        let mut candidate = inner.clone();
+        for (axis, period) in periods.into_iter().enumerate() {
+            if let Some(period) = period {
+                align_periodic_open_pair(outer, &mut candidate, axis, period);
+            }
+        }
+        // Never translate a trim merely because its bounding box fits.
+        // Confirm that the lifted samples are actually within the exterior.
+        if candidate.iter().all(|point| index.contains(point.uv)) {
+            *inner = candidate;
+        }
+    }
+}
+
 fn open_pair_connector_score(
     p0: SurfacePoint,
     p1: SurfacePoint,
@@ -87,26 +127,6 @@ fn reversed_connector_is_shorter(direct: f64, reversed: f64) -> bool {
     direct.is_finite()
         && reversed.is_finite()
         && relative.mul_add(direct.max(reversed), reversed) < direct
-}
-
-pub(in crate::tessellation::triangulation) fn boundary_segment_parameter(
-    point: Point2,
-    front: Point2,
-    back: Point2,
-) -> Option<f64> {
-    let segment = back - front;
-    let denom = segment.dot(segment);
-    if denom.so_small() {
-        None
-    } else {
-        let offset = point - front;
-        let parameter = offset.dot(segment) / denom;
-        let projected = front + segment * parameter;
-        (parameter > 0.0
-            && parameter < 1.0
-            && projected.distance(point) <= DEFAULT_NUMERICAL_TOLERANCES.parameter_projection)
-            .then_some(parameter)
-    }
 }
 
 fn push_isoparam_uv(curve: &mut Vec<Point2>, uv: Point2) {
@@ -145,12 +165,44 @@ fn add_direct_cdt_constraint(
     }
 }
 
+// A cyclic rotation and period lift can produce two roundoff-distinct
+// UVs for the same authored corner. Such a chart sliver is not a native
+// edge, and its omission would expose an interior vertex as a boundary.
+// Compare in native coordinate units and require world-space coincidence;
+// never use a global UV epsilon to erase a genuinely short edge.
+fn remove_chart_corner_duplicates(curve: &mut Vec<SurfacePoint>) {
+    let (min, max) = boundary_uv_bounds(std::slice::from_ref(curve));
+    let slack = Point2::new(
+        native_boundary_slack((min.x, max.x), 0.0).unwrap_or(0.0),
+        native_boundary_slack((min.y, max.y), 0.0).unwrap_or(0.0),
+    );
+    let same_corner = |a: &SurfacePoint, b: &SurfacePoint| {
+        (a.x - b.x).abs() <= slack.x
+            && (a.y - b.y).abs() <= slack.y
+            && a.point.distance(b.point) <= monstertruck_geometry::prelude::KERNEL_EPSILON
+    };
+    curve.dedup_by(|a, b| same_corner(a, b));
+    if curve.len() > 1
+        && curve
+            .first()
+            .zip(curve.last())
+            .is_some_and(|(a, b)| same_corner(a, b))
+    {
+        curve.pop();
+    }
+}
+
 fn classify_boundary_pieces(
     pieces: Vec<PolyBoundaryPiece>,
     surface: &impl PreMeshableSurface,
 ) -> (Vec<Vec<SurfacePoint>>, Vec<Vec<SurfacePoint>>) {
     let (mut closed, mut open) = (Vec::new(), Vec::new());
     for PolyBoundaryPiece(mut curve) in pieces {
+        if let Some(mut lifted) = lift_periodic_winding(&curve, surface) {
+            remove_chart_corner_duplicates(&mut lifted);
+            open.push(lifted);
+            continue;
+        }
         compact_periodic_closed_loop(&mut curve, surface);
         if let Some((axis, period)) = periodic_axis_full_span(&curve, surface) {
             open.push(open_periodic_closed_loop(curve, surface, axis, period));
@@ -158,6 +210,7 @@ fn classify_boundary_pieces(
             < DEFAULT_NUMERICAL_TOLERANCES.mesh_uv_closure
         {
             curve.pop();
+            remove_chart_corner_duplicates(&mut curve);
             closed.push(curve);
         } else {
             open.push(curve);
@@ -166,6 +219,47 @@ fn classify_boundary_pieces(
     open.retain(|curve| curve.len() >= 2);
     closed.retain(|curve| curve.len() >= 2);
     (closed, open)
+}
+
+/// Check actual compact authored loops in a common periodic chart before
+/// generating artificial seam or singularity connectors. In addition to
+/// crossings, a coarse chord must not eject or swallow an entire inner loop.
+pub(in crate::tessellation::triangulation) fn needs_boundary_refinement(
+    pieces: Vec<PolyBoundaryPiece>,
+    surface: &impl PreMeshableSurface,
+) -> bool {
+    let (mut closed, open) = classify_boundary_pieces(pieces, surface);
+    let explicit_outer = closed.iter().any(|curve| loop_orientation(curve))
+        || surface.parameter_bounds_are_intrinsic() != (true, true);
+    normalize_closed_loop_winding(&mut closed);
+    align_periodic_inner_loops(&mut closed, surface);
+    let indexes = closed
+        .iter()
+        .map(|wire| BoundaryIndex::new(std::slice::from_ref(wire)))
+        .collect::<Option<Vec<_>>>();
+    let Some(indexes) = indexes else { return false };
+    if indexes
+        .iter()
+        .enumerate()
+        .any(|(i, index)| closed[i..].iter().any(|other| index.crosses(other)))
+    {
+        return true;
+    }
+    // With open periodic rings or an implicit intrinsic exterior, the
+    // artificial domain has not been built yet, so only crossings are evidence.
+    if !open.is_empty() || !explicit_outer || closed.len() < 2 {
+        return false;
+    }
+    let Some(outer) = closed.iter().position(|wire| loop_orientation(wire)) else {
+        return false;
+    };
+    (0..closed.len()).filter(|&i| i != outer).any(|i| {
+        let wire = &closed[i];
+        !wire.iter().all(|point| indexes[outer].contains(point.uv))
+            || (0..closed.len())
+                .filter(|&j| j != i && j != outer)
+                .any(|j| indexes[j].encloses(wire[0].uv))
+    })
 }
 
 fn close_curve_via_corners(
@@ -302,7 +396,11 @@ fn add_surface_domain_boundary_if_needed(
     tolerance: f64,
     point_cache: &mut HashMap<UvKey, Point3>,
 ) {
-    if closed.iter().any(|curve| loop_orientation(curve)) {
+    // A synthetic search range (e.g. the unit square of an infinite plane)
+    // is not a material boundary. A collapsed trim must not turn into it.
+    if surface.parameter_bounds_are_intrinsic() != (true, true)
+        || closed.iter().any(|curve| loop_orientation(curve))
+    {
         return;
     }
     let (Some((u0, u1)), Some((v0, v1))) = surface.try_range_tuple() else {
@@ -335,6 +433,92 @@ fn boundary_uv_bounds(closed: &[Vec<SurfacePoint>]) -> (Point2, Point2) {
     (uv_min, uv_max)
 }
 
+// Consecutive representatives of a certified singular orbit describe
+// one physical vertex. This is a chart identity, not proximity welding:
+// distinct samples on an ordinary small curved edge remain distinct.
+fn singular_segment_aliases(
+    loops: &[Vec<SurfacePoint>],
+    surface: &impl PreMeshableSurface,
+) -> Vec<(Point2, Point2)> {
+    let (u_range, v_range) = surface.try_range_tuple();
+    let mut aliases = Vec::new();
+    for (axis, period, transverse_range) in [
+        (0, surface.period_u(), v_range),
+        (1, surface.period_v(), u_range),
+    ] {
+        let (Some(period), Some(range)) = (period, transverse_range) else {
+            continue;
+        };
+        let Some(slack) = native_boundary_slack(
+            range,
+            DEFAULT_NUMERICAL_TOLERANCES.mesh_projection_parameter_relative,
+        ) else {
+            continue;
+        };
+        for wire in loops {
+            for (a, b) in wire.iter().circular_tuple_windows() {
+                if a.point.distance(b.point) <= super::super::KERNEL_EPSILON
+                    && (a[1 - axis] - b[1 - axis]).abs() <= slack
+                    && (a[axis] - b[axis]).abs() > 0.0
+                    && sampled_periodic_collapse(surface, axis, a.uv, period)
+                    && sampled_periodic_collapse(surface, axis, b.uv, period)
+                {
+                    // Projection can leave more than a handful of ULPs
+                    // of transverse drift at an exact pole. Confirm the
+                    // intervening chart segment also collapses spatially.
+                    let middle = Point2::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
+                    if surface.evaluate(middle.x, middle.y).distance(a.point)
+                        <= super::super::KERNEL_EPSILON
+                        && sampled_periodic_collapse(surface, axis, middle, period)
+                    {
+                        aliases.push((a.uv, b.uv));
+                    }
+                }
+            }
+        }
+    }
+    aliases
+}
+
+fn chart_alias_root(aliases: &mut HashMap<UvKey, UvKey>, key: UvKey) -> UvKey {
+    let mut root = key;
+    while let Some(&next) = aliases.get(&root) {
+        if next == root {
+            break;
+        }
+        root = next;
+    }
+    let mut current = key;
+    while let Some(&next) = aliases.get(&current) {
+        if next == root {
+            break;
+        }
+        aliases.insert(current, root);
+        current = next;
+    }
+    root
+}
+
+fn chart_alias_map(identifications: Vec<(Point2, Point2)>) -> HashMap<UvKey, UvKey> {
+    let key = |p: Point2| super::uv_key(Point2::new(spade_round(p.x), spade_round(p.y)));
+    let mut aliases = HashMap::default();
+    for &(a, b) in &identifications {
+        let (first, second) = (key(a), key(b));
+        let root_a = chart_alias_root(&mut aliases, first);
+        let root_b = chart_alias_root(&mut aliases, second);
+        let root = root_a.min(root_b);
+        aliases.insert(root_a, root);
+        aliases.insert(root_b, root);
+        aliases.entry(first).or_insert(root);
+        aliases.entry(second).or_insert(root);
+    }
+    for (a, b) in identifications {
+        chart_alias_root(&mut aliases, key(a));
+        chart_alias_root(&mut aliases, key(b));
+    }
+    aliases
+}
+
 impl PolyBoundary {
     pub(in crate::tessellation::triangulation) fn new(
         pieces: Vec<PolyBoundaryPiece>,
@@ -343,21 +527,39 @@ impl PolyBoundary {
     ) -> Self {
         let (mut closed, mut open) = classify_boundary_pieces(pieces, surface);
         let mut point_cache = HashMap::<UvKey, Point3>::default();
+        let mut identifications = Vec::new();
         match open.len() {
             1 => {
-                if let Some(curve) =
-                    close_single_open_boundary(open.remove(0), surface, tolerance, &mut point_cache)
+                let wire = open.remove(0);
+                if let Some(winding) =
+                    close_singular_winding(&wire, surface, tolerance, &mut point_cache)
+                {
+                    identifications = winding.identifications;
+                    closed.push(winding.wire);
+                } else if let Some(curve) =
+                    close_single_open_boundary(wire, surface, tolerance, &mut point_cache)
                 {
                     closed.push(curve);
                 }
             }
-            2 => closed.push(close_open_boundary_pair(
-                open.remove(0),
-                open.remove(0),
-                surface,
-                tolerance,
-                &mut point_cache,
-            )),
+            2 => {
+                let first = open.remove(0);
+                let second = open.remove(0);
+                if let Some(winding) =
+                    close_winding_pair(&first, &second, surface, tolerance, &mut point_cache)
+                {
+                    identifications = winding.identifications;
+                    closed.push(winding.wire);
+                } else {
+                    closed.push(close_open_boundary_pair(
+                        first,
+                        second,
+                        surface,
+                        tolerance,
+                        &mut point_cache,
+                    ));
+                }
+            }
             _ => {}
         }
         if closed.len() == 1 && !loop_orientation(&closed[0]) {
@@ -365,7 +567,11 @@ impl PolyBoundary {
         }
         add_surface_domain_boundary_if_needed(&mut closed, surface, tolerance, &mut point_cache);
         normalize_closed_loop_winding(&mut closed);
-        Self::from_closed_loops(closed)
+        align_periodic_inner_loops(&mut closed, surface);
+        identifications.extend(singular_segment_aliases(&closed, surface));
+        let mut boundary = Self::from_closed_loops(closed);
+        boundary.chart_aliases = chart_alias_map(identifications);
+        boundary
     }
 
     pub(in crate::tessellation::triangulation) fn from_closed_loops(
@@ -384,11 +590,19 @@ impl PolyBoundary {
             uv_max,
             index,
             grid_slack,
+            chart_aliases: HashMap::default(),
         }
     }
 
     pub(in crate::tessellation::triangulation) fn loops(&self) -> &[Vec<SurfacePoint>] {
         &self.loops
+    }
+
+    pub(in crate::tessellation::triangulation) fn chart_identity(
+        &self,
+        uv: Point2,
+    ) -> Option<UvKey> {
+        self.chart_aliases.get(&super::uv_key(uv)).copied()
     }
 
     pub(in crate::tessellation::triangulation) const fn uv_min(&self) -> Point2 { self.uv_min }
@@ -572,13 +786,7 @@ impl PolyBoundary {
                 })
             })
             .collect();
-        let split_vertices = triangulation
-            .vertices()
-            .map(|vertex| {
-                let point = vertex.position();
-                (vertex.fix(), Point2::new(point.x, point.y))
-            })
-            .collect::<Vec<_>>();
+        let split_vertices = ConstraintVertices::new(triangulation);
         let mut counter = 0;
         let mut added_constraints = 0usize;
         let mut skipped_constraints = 0usize;
@@ -590,22 +798,7 @@ impl PolyBoundary {
                 let back_point = triangulation.vertex(back).position();
                 let front_point = Point2::new(front_point.x, front_point.y);
                 let back_point = Point2::new(back_point.x, back_point.y);
-                let mut chain = split_vertices
-                    .iter()
-                    .filter_map(|(handle, point)| {
-                        if *handle == front || *handle == back {
-                            None
-                        } else {
-                            boundary_segment_parameter(*point, front_point, back_point)
-                                .map(|parameter| (parameter, *handle))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                chain.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0));
-                let handles = iter::once(front)
-                    .chain(chain.into_iter().map(|(_, handle)| handle))
-                    .chain(iter::once(back))
-                    .collect::<Vec<_>>();
+                let handles = split_vertices.chain((front, front_point), (back, back_point));
                 let mut did_handle = false;
                 handles.windows(2).for_each(|window| {
                     if window[0] != window[1] {

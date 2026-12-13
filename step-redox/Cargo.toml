@@ -29,6 +29,9 @@ monstertruck-topology = { workspace = true, optional = true }
 num-traits = "0.2.19"
 monstertruck-core = { workspace = true }
 
+[dev-dependencies]
+monstertruck-meshing = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 unfulfilled_lint_expectations = "warn"
