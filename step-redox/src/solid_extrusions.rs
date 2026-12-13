@@ -2711,36 +2711,40 @@ mod tests {
     }
 
     #[test]
-    fn real_hooked_tube_proposes_top_cap_with_attached_partial_bottom() -> anyhow::Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_open_cap_hook_union.step");
+    fn authored_hooked_tube_proposes_top_cap_with_attached_partial_bottom() -> anyhow::Result<()> {
+        let bytes = crate::test_fixtures::HOOKED_TUBE;
+        let (solid_id, mut caps, top) = crate::test_fixtures::authored_hooked_tube_faces()?;
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let section = &exchange.data[0];
         let index = build_index(&section.entities);
         let candidates = detect_extrusion_core_candidates_with_index(&section.entities, &index);
         assert!(
-            candidates.iter().any(|c| c.solid_id == 30
-                && c.cap_face_ids.contains(&168)
+            candidates.iter().any(|c| c.solid_id == solid_id
+                && c.cap_face_ids.contains(&top)
                 && c.profile_curves.len() == 4
                 && c.inner_profile_loops.len() == 1
                 && (c.height_mm - 2.5).abs() < GEOM_TOL_MM),
             "a complete annular cap and all eight ruled side generators imply one 2.5 mm extrusion"
         );
         assert!(
-            candidates.iter().any(|c| c.solid_id == 30
-                && c.cap_face_ids.contains(&116)
-                && c.cap_face_ids.contains(&199)),
+            candidates.iter().any(|c| c.solid_id == solid_id
+                && caps[1].iter().all(|face| c.cap_face_ids.contains(face))),
             "the attached hook also has two matching nonconvex end caps"
         );
         let units = SourceLengthUnits::new(&section.entities, &index);
-        let solid =
-            crate::reduced_brep::physical_step_solids(&section.entities, &index, &units, &[30])
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("hooked tube source solid"))?;
+        let solid = crate::reduced_brep::physical_step_solids(
+            &section.entities,
+            &index,
+            &units,
+            &[solid_id],
+        )
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("hooked tube source solid"))?;
         let admissible = discard_boundary_penetrating_extrusion_cores(
             &solid,
             candidates
                 .into_iter()
-                .filter(|core| core.solid_id == 30)
+                .filter(|core| core.solid_id == solid_id)
                 .collect(),
         );
         let mut accepted = admissible
@@ -2752,7 +2756,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         accepted.sort_unstable();
-        assert_eq!(accepted, vec![[65, 168], [116, 199]]);
+        caps.sort_unstable();
+        assert_eq!(accepted, caps);
         Ok(())
     }
 

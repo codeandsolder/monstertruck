@@ -1,4 +1,4 @@
-import initViewport,{create_viewport,InspectionControls} from "./pkg/viewport/yarugc_inspection_web.js";
+import initViewport,{InspectionHost} from "./pkg/viewport/yarugc_inspection_web.js";
 
 // Retain the same renderer, framebuffer partition and interaction conventions
 // for STEP recovery and indexed-mesh LOD inspection.
@@ -16,167 +16,45 @@ function renderPaneHeads(root,panels){
   }));
 }
 
+// Application chrome only: the Rust host owns the canvas, scheduling,
+// capture, input routing, settings modal, and GPU incarnation.
 export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,settingsButton,clear,onPick,onError,onReady,onUnavailable,onRestored,onProjection,zoomIn,zoomOut}){
   renderPaneHeads(paneHeads,panels);
-  let renderer=null,controls=null,scheduled=false,drawFailed=false,lastExtent=null,failure=null;
+  let host=null,lastExtent=null,failure=null;
+  let active=matchMedia("(max-width:720px)").matches?0:-1;
   const settingsKey="monstertruck.viewport.settings.v1";
   let savedSettings;
   try{savedSettings=localStorage.getItem(settingsKey)??undefined;}catch{}
-  const contacts=new Set();
-  function releasePointers(){
-    const captured=[...contacts];
-    contacts.clear();
-    for(const id of captured){
-      if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
-    }
-  }
-  function syncModal(){
-    const open=renderer?.settings_open()??false;
-    if(viewport.classList.contains("graphics-settings-open")!==open)releasePointers();
-    viewport.classList.toggle("graphics-settings-open",open);
-    settingsButton.setAttribute("aria-pressed",String(open));
-    return open;
-  }
-  function toggleSettings(open){
-    if(!renderer)return;
-    releasePointers();
-    canvas.classList.remove("dragging");
-    renderer.set_settings_open(controls,open);
-    syncModal();
-    if(open)canvas.focus({preventScroll:true});else settingsButton.focus({preventScroll:true});
-    invalidate();
-  }
-  function unavailable(error){
-    if(failure!==null)return;
-    failure=String(error);
-    // Keep the CPU navigation and projection controller; release the terminal
-    // renderer and all held pointer state before notifying the host.
-    const lost=renderer;
-    renderer=null;
-    drawFailed=false;
-    controls?.focus(false);
-    releasePointers();
-    canvas.classList.remove("dragging");
-    settingsButton.disabled=true;
-    syncModal();
-    lost?.free();
-    onUnavailable(failure);
-    invalidate();
-  }
-  let active=matchMedia("(max-width:720px)").matches?0:-1;
-  function frameSize(){
-    const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
-    return {w:rect.width>0?Math.max(1,Math.round(rect.width*dpr)):0,h:rect.height>0?Math.max(1,Math.round(rect.height*dpr)):0,dpr};
-  }
-  const extent=()=>{
-    const {w,h}=frameSize();
-    return controls?.projected_extent(w,h)??lastExtent;
-  };
-  function changeZoom(factor){
-    controls?.zoom(factor);
-    invalidate();
-  }
-  function invalidate(){
-    if(scheduled||(!renderer&&!onProjection))return;
-    scheduled=true;
-    requestAnimationFrame(()=>{
-      scheduled=false;
-      const {w,h,dpr}=frameSize();
-      if(canvas.width!==w)canvas.width=w;
-      if(canvas.height!==h)canvas.height=h;
-      try{
-        if(renderer){
-          const settling=renderer.render(controls,w,h,dpr);
-          const update=renderer.take_settings_update();
-          if(update!==undefined&&update!==null){
-            try{localStorage.setItem(settingsKey,update);}catch{}
-          }
-          const wasOpen=viewport.classList.contains("graphics-settings-open");
-          const open=syncModal();
-          if(wasOpen&&!open)settingsButton.focus({preventScroll:true});
-          if(settling||wasOpen!==open)invalidate();
-        }
-        if(drawFailed){drawFailed=false;onRestored();}
-      }catch(error){drawFailed=true;onError(error);}
-      if(onProjection){
-        const next=controls?.projected_extent(w,h)??null;
-        if(next!==null&&next!==lastExtent){lastExtent=next;onProjection(next);}
-      }
-    });
-  }
+  const renderer=()=>host?.gpu_ready()?host:null;
+  const extent=()=>host?.projected_extent()??lastExtent;
+  function invalidate(){host?.invalidate();}
   function setOrientation(rows){
-    if(!controls)return false;
-    if(renderer)renderer.set_orientation(controls,rows);
-    else controls.set_orientation(rows);
-    invalidate();
+    if(!host)return false;
+    host.set_orientation(rows);
     return true;
   }
   function setView(index){
-    controls?.set_view(index);
+    host?.set_view(index);
     active=index;
     for(const element of [paneHeads,paneOverlay,stats]){
       element.classList.toggle("single",active>=0);
       for(const node of element.children)node.hidden=active>=0&&Number(node.dataset.panel)!==active;
     }
     for(const button of viewTabs.children)button.classList.toggle("active",Number(button.dataset.view)===active);
-    invalidate();
   }
-  function dispatchPointer(event){
-    if(!controls)return;
-    const current=renderer;
-    try{
-      const pick=current?current.pointer(controls,event):controls.pointer(event);
-      canvas.classList.toggle("dragging",!current?.settings_open()&&controls.dragging());
-      invalidate();
-      if(pick)void pick.then(
-        hit=>{if(renderer===current&&hit!==undefined)onPick(...hit);},
-        error=>{if(renderer===current)onError(error);}
-      );
-    }catch(error){onError(error);}
+  function modal(open){
+    viewport.classList.toggle("graphics-settings-open",open);
+    settingsButton.setAttribute("aria-pressed",String(open));
+    if(!open)settingsButton.focus({preventScroll:true});
   }
-  canvas.addEventListener("pointerdown",event=>{
-    if(!controls)return;
-    canvas.focus({preventScroll:true});
-    canvas.setPointerCapture(event.pointerId);
-    contacts.add(event.pointerId);
-    dispatchPointer(event);
-  });
-  for(const type of ["pointermove","pointerenter","pointerleave"]){
-    canvas.addEventListener(type,dispatchPointer);
+  function unavailable(error){
+    if(failure!==null)return;
+    failure=String(error);
+    settingsButton.disabled=true;
+    onUnavailable(failure);
   }
-  for(const type of ["pointerup","pointercancel"]){
-    canvas.addEventListener(type,event=>{
-      contacts.delete(event.pointerId);
-      dispatchPointer(event);
-    });
-  }
-  canvas.addEventListener("lostpointercapture",event=>{
-    if(contacts.delete(event.pointerId))dispatchPointer(event);
-  });
-  canvas.addEventListener("contextmenu",event=>event.preventDefault());
-  canvas.addEventListener("wheel",event=>{
-    if(!controls)return;
-    event.preventDefault();
-    if(renderer)renderer.wheel(controls,event);
-    else controls.wheel(event);
-    invalidate();
-  },{passive:false});
-  if(zoomIn)zoomIn.onclick=()=>changeZoom(1.5);
-  if(zoomOut)zoomOut.onclick=()=>changeZoom(1/1.5);
-  new ResizeObserver(invalidate).observe(viewport);
-  new ResizeObserver(invalidate).observe(canvas);
-  settingsButton.onclick=()=>toggleSettings(!renderer?.settings_open());
-  function keyboard(e){
-    if(!renderer)return;
-    const modal=renderer.settings_open();
-    if(!modal&&document.activeElement!==canvas)return;
-    const action=renderer.keyboard(controls,e);
-    if(modal||action){
-      if(!e.isComposing)e.preventDefault();
-      e.stopPropagation();
-    }
-    if(modal){if(!syncModal())settingsButton.focus({preventScroll:true});invalidate();return;}
-    switch(action){
+  function action(id){
+    switch(id){
       case "fit":fit.click();break;
       case "wire":wire.click();break;
       case "compare":setView(-1);break;
@@ -186,48 +64,48 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
       case "clear":clear.click();break;
     }
   }
-  window.addEventListener("keydown",keyboard,true);
-  window.addEventListener("keyup",keyboard,true);
-  window.addEventListener("blur",()=>{
-    if(renderer)renderer.focus(controls,false);
-    else controls?.focus(false);
-    releasePointers();
-    canvas.classList.remove("dragging");
-    invalidate();
-  });
-  window.addEventListener("focus",()=>{
-    if(renderer)renderer.focus(controls,true);
-    else controls?.focus(true);
-    invalidate();
-  });
-
+  function event(kind,value,resolve){
+    switch(kind){
+      case "ready":
+        settingsButton.disabled=false;
+        try{onReady(host);}finally{resolve();}
+        break;
+      case "unavailable":
+        try{unavailable(value);}finally{resolve();}
+        break;
+      case "error":onError(value);break;
+      case "restored":onRestored();break;
+      case "pick":onPick(...value);break;
+      case "projection":
+        if(value!==null&&value!==lastExtent){lastExtent=value;onProjection?.(value);}
+        break;
+      case "settings":
+        try{localStorage.setItem(settingsKey,value);}catch{}
+        break;
+      case "modal":modal(value);break;
+      case "dragging":canvas.classList.toggle("dragging",value);break;
+      case "action":action(value);break;
+    }
+  }
+  if(zoomIn)zoomIn.onclick=()=>host?.zoom(1.5);
+  if(zoomOut)zoomOut.onclick=()=>host?.zoom(1/1.5);
+  settingsButton.onclick=()=>{const gpu=renderer();if(gpu)gpu.set_settings_open(!gpu.settings_open());};
   viewTabs.onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
   wire.onclick=()=>{
-    if(!controls)return;
-    controls.set_wireframe(!controls.wireframe());
-    wire.setAttribute("aria-pressed",String(controls.wireframe()));
-    invalidate();
+    if(!host)return;
+    host.set_wireframe(!host.wireframe());
+    wire.setAttribute("aria-pressed",String(host.wireframe()));
   };
-  fit.onclick=()=>{controls?.fit();invalidate();};
+  fit.onclick=()=>host?.fit();
   setView(active);
   const ready=(async()=>{
     try{
       await initViewport();
-      controls=new InspectionControls(canvas,panels.length);
-      controls.set_view(active);
-      invalidate();
-      renderer=await create_viewport(canvas,panels.length,savedSettings);
-      const current=renderer;
-      // Device loss may arrive without any frame scheduled.
-      void current.wait_for_gpu_failure().then(
-        message=>{if(renderer===current)unavailable(message);},
-        error=>{if(renderer===current)unavailable(error);}
-      );
-      settingsButton.disabled=false;
-      onReady(renderer);
-      invalidate();
-    }
-    catch(error){unavailable(error);}
+      await new Promise(resolve=>{
+        host=new InspectionHost(canvas,panels.length,savedSettings,(kind,value)=>event(kind,value,resolve));
+        host.set_view(active);
+      });
+    }catch(error){unavailable(error);}
   })();
-  return {ready,invalidate,setView,setOrientation,get controlsReady(){return controls!==null;},get projectedExtent(){return extent();},get renderer(){return renderer;},get failure(){return failure;}};
+  return {ready,invalidate,setView,setOrientation,get controlsReady(){return host!==null;},get projectedExtent(){return extent();},get camera(){if(!host)return null;const [yaw,pitch,zoom,pan_x,pan_y]=host.camera_state();return {yaw,pitch,zoom,pan:[pan_x,pan_y],view:active,wireframe:host.wireframe()};},get renderer(){return renderer();},get failure(){return failure;}};
 }

@@ -607,101 +607,56 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn sectional_rounded_real_sources_are_automatically_source_equivalent() -> Result<()> {
-        use crate::cad_ir::Curve2d;
-        let cases: &[(&str, &[u8], u64)] = &[
+    fn synthetic_sectional_solids_preserve_stations_and_curved_profiles() -> Result<()> {
+        let cases: &[(&str, &[u8], usize, bool)] = &[
             (
-                "20e5",
-                include_bytes!("../../validation/fixtures/native_sectional_rounded_20e5585e.step"),
-                138,
+                "five offset stations",
+                include_bytes!("../../validation/fixtures/synthetic_sectional_five.step"),
+                5,
+                false,
             ),
             (
-                "9a9d",
-                include_bytes!("../../validation/fixtures/native_sectional_rounded_9a9d454d.step"),
-                152,
+                "L-shaped blind recess",
+                include_bytes!("../../validation/fixtures/synthetic_sectional_recess.step"),
+                2,
+                false,
+            ),
+            (
+                "two rounded stations",
+                include_bytes!("../../validation/fixtures/synthetic_sectional_capsules.step"),
+                2,
+                true,
+            ),
+            (
+                "rounded stations and blind hole",
+                include_bytes!("../../validation/fixtures/synthetic_sectional_capsules_blind.step"),
+                3,
+                true,
             ),
         ];
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, bytes, id) in cases {
+        for &(label, bytes, expected_slabs, curved) in cases {
             let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
             let entities = &source.data[0].entities;
+            let ids = crate::brep::manifold_solid_ids(entities);
+            let &[id] = ids.as_slice() else {
+                anyhow::bail!("{label}: expected exactly one solid");
+            };
             let index = crate::step_graph::build_index(entities);
-            let fragment = recover(
+            let sectioned = recover(
                 &SourceRecovery::from_physical(id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,
                 None,
             )?
-            .ok_or_else(|| anyhow::anyhow!("{label}: no sectional reconstruction"))?;
-            assert!(fragment.model.nodes.iter().any(|node|matches!(node,CadNode::Extrude {profile,..} if profile.loops.iter().flat_map(|l|&l.curves).any(|c|matches!(c,Curve2d::CircleArc {..})))));
-            let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
-            assert_eq!(report.body_count, 1);
-            assert_eq!(
-                report.constructively_recovered_solid_count, 1,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
-            let [selected] = report.extrusion_core_unions.as_slice() else {
-                anyhow::bail!("{label}: expected one recovered union");
-            };
-            let fragment = &selected.fragment;
-            let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
-            assert!(kernel.summarize(&evaluated).is_single_solid());
-            assert!(rebuilt_kernel_boundary_matches_source(
-                &kernel, &evaluated, id, entities
-            )?);
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn sectional_real_sources_are_automatically_source_equivalent() -> Result<()> {
-        let cases: &[(&str, &[u8], u64, usize)] = &[
-            (
-                "multiple planar transitions b906",
-                include_bytes!(
-                    "../../validation/fixtures/native_sectional_transitions_b906e9ab.step"
-                ),
-                146,
-                5,
-            ),
-            (
-                "recess 6cba",
-                include_bytes!("../../validation/fixtures/native_sectional_recess_6cbaef14.step"),
-                55,
-                2,
-            ),
-            (
-                "recess 27af",
-                include_bytes!("../../validation/fixtures/native_sectional_recess_27afac28.step"),
-                49,
-                2,
-            ),
-            (
-                "stepped body 6558",
-                include_bytes!("../../validation/fixtures/native_sectional_stepped_655821f7.step"),
-                99,
-                5,
-            ),
-        ];
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, bytes, expected_id, expected_slabs) in cases {
-            let source = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
-            let entities = &source.data[0].entities;
-            let index = crate::step_graph::build_index(entities);
-            // The generic sectional path must independently produce the correct
-            // body even when an earlier, simpler cap reconstruction now wins.
-            let sectioned = recover(
-                &SourceRecovery::from_physical(expected_id, entities, &index, &kernel)
-                    .context("unsupported source boundary")?,
-                None,
-            )?
-            .ok_or_else(|| anyhow::anyhow!("{label}: no independently proven sectional union"))?;
+            .with_context(|| format!("{label}: no independently proven sectional model"))?;
             assert!(
-                matches!(sectioned.source,CadFragmentSource::SectionalExtrusionUnion {solid_id,slabs,..} | CadFragmentSource::SectionalExtrusionTransitions {solid_id,slabs,..} if solid_id==expected_id && slabs==expected_slabs),
+                matches!(sectioned.source,CadFragmentSource::SectionalExtrusionUnion {solid_id,slabs,..} | CadFragmentSource::SectionalExtrusionTransitions {solid_id,slabs,..} if solid_id==id && slabs==expected_slabs),
                 "{label}: {:?}",
                 sectioned.source
             );
+            if curved {
+                assert!(sectioned.model.nodes.iter().any(|node|matches!(node,CadNode::Extrude {profile,..} if profile.loops.iter().flat_map(|l|&l.curves).any(|c|matches!(c,crate::cad_ir::Curve2d::CircleArc {..})))));
+            }
             let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1, "{label}");
             assert_eq!(
@@ -713,31 +668,23 @@ mod tests {
             let [selected] = selected.as_slice() else {
                 anyhow::bail!("{label}: expected one selected complete model");
             };
-            let fragment = &selected.fragment;
-            // Sectional recovery must remain independently valid, but a
-            // cheaper independently proven treatment/core representation
-            // is a legitimate winner. Check the actual selected geometry.
             assert_eq!(
                 report.source_boundary_verified_solids,
                 [selected.source_solid],
                 "{label}"
             );
+            let fragment = &selected.fragment;
             assert!(
                 fragment.model.complexity_score(fragment.root)?
                     <= sectioned.model.complexity_score(sectioned.root)?,
                 "{label}: selected {:?} is more complex than independently proven sectional model",
                 fragment.source
             );
-            eprintln!(
-                "{label}: selected {:?}, complexity {}",
-                fragment.source,
-                fragment.model.complexity_score(fragment.root)?
-            );
             fragment.model.validate()?;
             let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
             assert!(kernel.summarize(&evaluated).is_single_solid(), "{label}");
             assert!(
-                rebuilt_kernel_boundary_matches_source(&kernel, &evaluated, expected_id, entities)?,
+                rebuilt_kernel_boundary_matches_source(&kernel, &evaluated, id, entities)?,
                 "{label}"
             );
         }

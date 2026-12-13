@@ -4515,11 +4515,7 @@ END-ISO-10303-21;
     fn native_shallow_relief_cohort_peels_complete_tools() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let fixtures: &[(&[u8], usize, usize)] = &[
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_0b5fc9e7.step"),
-                230,
-                6,
-            ),
+            (crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 71, 6),
             (
                 include_bytes!("../validation/fixtures/native_relief_housing_0036d9d5.step"),
                 263,
@@ -4611,80 +4607,61 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_shallow_relief_replays_complete_source_cohort() -> Result<()> {
+    fn synthetic_batched_spline_relief_replays_all_instances() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let fixtures: &[(&[u8], usize)] = &[
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_0b5fc9e7.step"),
-                230,
+        let bytes = crate::test_fixtures::BATCHED_SPLINE_RELIEFS;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [source] = load.solids.as_slice() else {
+            bail!("expected one relief source")
+        };
+        let entities = &document.as_ref().data[source.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
+        let fragment = recover_kernel_boundary_feature_fragment(
+            &native_peels::ReplayTarget {
+                source: source.source,
+                proof: proof.as_ref(),
+                mode: ReplayMode::General,
+            },
+            &load,
+            &document,
+            &kernel,
+            &index,
+        )?
+        .context("native relief did not reconstruct a whole body")?;
+        assert!(
+            matches!(
+                fragment.boundary_verification,
+                BoundaryVerification::Original
             ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_16147ee2.step"),
-                230,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_b974305f.step"),
-                230,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_587c2a36.step"),
-                234,
-            ),
-        ];
-        for &(bytes, faces) in fixtures {
-            let document = kernel.resolve_source_exchange(
-                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
-            )?;
-            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-            let [source] = load.solids.as_slice() else {
-                bail!("expected one relief source")
-            };
-            let entities = &document.as_ref().data[source.source.data_section].entities;
-            let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
-            let fragment = recover_kernel_boundary_feature_fragment(
-                &native_peels::ReplayTarget {
-                    source: source.source,
-                    proof: proof.as_ref(),
-                    mode: ReplayMode::General,
-                },
-                &load,
-                &document,
-                &kernel,
-                &index,
-            )?
-            .context("native relief did not reconstruct a whole body")?;
-            assert!(
-                matches!(
-                    fragment.boundary_verification,
-                    BoundaryVerification::Original
-                ),
-                "native source proof refused for {:?}",
-                source.source
-            );
-            let fragment = fragment.fragment;
-            assert!(matches!(
-                fragment.source,
-                CadFragmentSource::BoundaryFeatureComposite {
-                    passes: 1,
-                    feature_families: 9,
-                    feature_instances: 13,
-                    ..
-                }
-            ));
-            let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
-            let summary = kernel.summarize(&evaluated);
-            assert!(summary.is_single_solid(), "{summary:?}");
-            assert_eq!(summary.faces, faces);
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
-                kernel.to_step(&evaluated)?.as_bytes(),
-            )?
-            .exchange;
-            let reimported = kernel.resolve_source_exchange(exchange)?;
-            let reloaded = kernel.inspect_source_document(&reimported, SourceScope::Document)?;
-            assert_eq!(reloaded.solids.len(), 1);
-            assert!(reloaded.solids[0].failure.is_none());
-        }
+            "native source proof refused for {:?}",
+            source.source
+        );
+        let fragment = fragment.fragment;
+        assert!(matches!(
+            fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                passes: 1,
+                feature_families: 9,
+                feature_instances: 13,
+                ..
+            }
+        ));
+        let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
+        let summary = kernel.summarize(&evaluated);
+        assert!(summary.is_single_solid(), "{summary:?}");
+        assert_eq!(summary.faces, 71);
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
+            kernel.to_step(&evaluated)?.as_bytes(),
+        )?
+        .exchange;
+        let reimported = kernel.resolve_source_exchange(exchange)?;
+        let reloaded = kernel.inspect_source_document(&reimported, SourceScope::Document)?;
+        assert_eq!(reloaded.solids.len(), 1);
+        assert!(reloaded.solids[0].failure.is_none());
         Ok(())
     }
 
@@ -4718,10 +4695,8 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_shallow_relief_is_admitted_by_complete_ir() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_box_0b5fc9e7.step"
-        ))
+    fn synthetic_batched_spline_relief_is_admitted_by_complete_ir() -> Result<()> {
+        assert_source_verified_relief(crate::test_fixtures::BATCHED_SPLINE_RELIEFS)
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -4796,139 +4771,158 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    // Real high-face-count relief housing, formerly timing out in repeated
-    // core recognition. Require complete independent original-boundary proof,
-    // not any particular reconstruction family or operation count.
+    // Every specimen needs the same independent recovery and replay proof.
+    // Keep individual cases as separate tests so failures retain their fixture
+    // names and the test runner can schedule them independently.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_large_relief_housing_recovery_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_housing_271239a1.step"
-        ))
+    macro_rules! source_verified_relief_cases {
+        ($($name:ident => $fixture:literal),+ $(,)?) => {
+            $(
+                #[test]
+                fn $name() -> Result<()> {
+                    assert_source_verified_relief(include_bytes!(concat!("../validation/fixtures/", $fixture)))
+                }
+            )+
+        };
     }
 
-    // The host itself requires intersecting planar Booleans. Their rebuilt
-    // transverse edges must retain certified finite bounds for the next
-    // shallow contact batch.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_on_boolean_host_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_boolean_host_22bfe2fc.step"
-        ))
-    }
-
-    // A native revolution cutter must retain affine planar caps so that
-    // the contact interface can be rebuilt before the lettering is replayed.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_with_circular_recesses_is_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_curved_1c75cccd.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_curved_7a4544b3.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_curved_224fa2f0.step").as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
-    }
-
-    // A translated full disk can acquire a few ulps of axis displacement
-    // on its second semicircle. Require complete original-source proof
-    // for circular recesses with differing radius and depth.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_with_translated_revolution_caps_is_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_curved_a7efbe91.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_curved_e319f3f9.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_curved_0036d9d5.step").as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
+    source_verified_relief_cases! {
+        native_large_relief_housing_recovery_is_source_verified => "native_relief_housing_271239a1.step",
+        synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
+        synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
+        native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
+        synthetic_relief_is_source_verified => "synthetic_relief.step",
+        native_relief_partitioned_63d50d37_is_source_verified => "native_relief_partitioned_63d50d37.step",
+        native_relief_partitioned_67cf7259_is_source_verified => "native_relief_partitioned_67cf7259.step",
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_relief_limiting_hollow_analytic_loft_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_cda28227.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_mixed_sectional_host_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_65712a81.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_tapered_hosts_are_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_tapered_4eef029b.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_a9bc1938.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_6a408847.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_e43d7cca.step").as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_turning_spline_relief_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_turning_09b26184.step"
-        ))
-    }
-
-    // The host requires parallel extrusion transition algebra. Replayed
-    // spline contact intersections must converge beyond the weld radius;
-    // competing analytic-only cores cannot cover its polynomial strips.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_polynomial_crossings_and_core_exclusion_are_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_polynomial_622f6bfb.step"
-        ))
-    }
-
-    // Adjacent canonical cells occur simultaneously in plane direction,
-    // plane offset, and the spline/endpoint coordinates of this original.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_mixed_boundary_cells_are_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_cells_30821d92.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_partitioned_spline_caps_are_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_partitioned_63d50d37.step")
-                .as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_partitioned_67cf7259.step")
-                .as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_local_contact_rebuilds_stepped_relief_sources() -> Result<()> {
+    fn synthetic_reliefs_recover_boolean_and_curved_hosts() -> Result<()> {
+        use crate::cad_ir::{BooleanOp, Curve2d};
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_stepped_66eb641f.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_stepped_c7c4ea15.step").as_slice(),
+        for (label, bytes, curved_host, turning) in [
+            (
+                "intersecting planar host",
+                include_bytes!("../validation/fixtures/synthetic_boolean_host_reliefs.step")
+                    .as_slice(),
+                false,
+                false,
+            ),
+            (
+                "mixed planar and cylindrical stations",
+                include_bytes!("../validation/fixtures/synthetic_mixed_section_relief.step")
+                    .as_slice(),
+                true,
+                false,
+            ),
+            (
+                "nested rounded stations",
+                include_bytes!("../validation/fixtures/synthetic_layered_capsule_relief.step")
+                    .as_slice(),
+                true,
+                false,
+            ),
+            (
+                "turning polynomial relief",
+                include_bytes!("../validation/fixtures/synthetic_turning_spline_relief.step")
+                    .as_slice(),
+                false,
+                true,
+            ),
+        ] {
+            let (report, entities, solid_id) = certified_single_source(bytes, &kernel, label)?;
+            let fragment = selected_unique_source_fragment(&report)?;
+            assert!(
+                matches!(
+                    fragment.source,
+                    CadFragmentSource::BoundaryFeatureComposite { .. }
+                ),
+                "{label}"
+            );
+            let nodes = &fragment.model.nodes;
+            assert!(
+                nodes.iter().any(|node| matches!(
+                    node,
+                    CadNode::Boolean {
+                        op: BooleanOp::Difference,
+                        ..
+                    }
+                )),
+                "{label}"
+            );
+            if label == "intersecting planar host" {
+                assert!(
+                    nodes.iter().any(|node| matches!(
+                        node,
+                        CadNode::Boolean {
+                            op: BooleanOp::Union,
+                            ..
+                        }
+                    )),
+                    "{label}"
+                );
+            }
+            let curves = nodes
+                .iter()
+                .filter_map(|node| {
+                    if let CadNode::Extrude { profile, .. } = node {
+                        Some(profile)
+                    } else {
+                        None
+                    }
+                })
+                .flat_map(|profile| &profile.loops)
+                .flat_map(|ring| &ring.curves)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                curves
+                    .iter()
+                    .any(|curve| matches!(curve, Curve2d::CircleArc { .. })),
+                curved_host,
+                "{label}"
+            );
+            if turning {
+                assert!(curves.iter().any(|curve| matches!(curve, Curve2d::BSpline { degree: 3, control_points_mm, weights: None, .. } if control_points_mm.len() == 7)), "{label}: complete two-span polynomial profile");
+            } else {
+                assert!(curves.iter().any(|curve| matches!(curve, Curve2d::Bezier { control_points_mm } if control_points_mm.len() == 4)), "{label}");
+            }
+            verify_fragment_replay(&kernel, fragment, solid_id, &entities, label)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn tapered_reliefs_preserve_editable_loft_hosts_and_tools() -> Result<()> {
+        use crate::cad_ir::BooleanOp;
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for (bytes, families, instances, loft_count, positive) in [
+            (
+                include_bytes!("../validation/fixtures/synthetic_tapered_spline_reliefs.step")
+                    .as_slice(),
+                2,
+                2,
+                1,
+                true,
+            ),
+            (
+                include_bytes!("../validation/fixtures/synthetic_hollow_tapered_reliefs.step")
+                    .as_slice(),
+                3,
+                3,
+                2,
+                true,
+            ),
+            (
+                include_bytes!("../validation/fixtures/synthetic_batched_tapered_reliefs.step")
+                    .as_slice(),
+                9,
+                13,
+                1,
+                false,
+            ),
         ] {
             let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1);
@@ -4939,48 +4933,126 @@ END-ISO-10303-21;
                 [report.body_scan.solids[0].source]
             );
             let [body] = report.boundary_feature_composites.as_slice() else {
-                bail!("stepped relief must recover an executable boundary feature composite");
+                bail!("tapered host must recover a boundary feature composite");
             };
-            let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
-            let summary = kernel.summarize(&rebuilt);
-            assert!(summary.is_single_solid(), "{summary:?}");
-            assert_eq!(summary.faces, 238);
+            assert!(matches!(body.fragment.source,
+                CadFragmentSource::BoundaryFeatureComposite { passes: 1, feature_families, feature_instances, .. }
+                    if feature_families == families && feature_instances == instances
+            ));
+            let nodes = &body.fragment.model.nodes;
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|node| matches!(node, CadNode::Loft { .. }))
+                    .count(),
+                loft_count
+            );
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 4))
+            );
+            assert!(nodes.iter().any(|node| matches!(
+                node,
+                CadNode::Boolean {
+                    op: BooleanOp::Difference,
+                    ..
+                }
+            )));
+            assert_eq!(
+                nodes.iter().any(|node| matches!(
+                    node,
+                    CadNode::Boolean {
+                        op: BooleanOp::Union,
+                        ..
+                    }
+                )),
+                positive
+            );
+            assert!(kernel_replay_is_single_solid(&kernel, &body.fragment)?);
         }
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_planar_contact_rebuilds_exact_relief_recesses() -> Result<()> {
+    fn limiting_hollow_loft_preserves_collapsed_corner_and_circular_bore() -> Result<()> {
+        use crate::cad_ir::Curve2d;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for (bytes, faces) in [
+        let bytes = include_bytes!("../validation/fixtures/synthetic_limiting_hollow_loft.step");
+        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(report.unrecovered_solid_count, 0);
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source]
+        );
+        let fragments = report.selected_fragments().collect::<Vec<_>>();
+        let [body] = fragments.as_slice() else {
+            bail!("expected a single recovered hollow loft");
+        };
+        let lofts = body
+            .fragment
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if let CadNode::Loft { sections } = node {
+                    Some(sections)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let [sections] = lofts.as_slice() else {
+            bail!("limiting hollow solid must contain one editable loft");
+        };
+        assert_eq!(sections.len(), 2);
+        for section in *sections {
+            assert_eq!(section.profile.loops.len(), 2);
+            assert!(section.profile.loops.iter().any(|ring| matches!(ring.curves.as_slice(), [Curve2d::CircleArc { radius_mm, .. }] if (radius_mm - 0.3).abs() <= 1e-8)));
+        }
+        assert!(sections.iter().flat_map(|section| &section.profile.loops).flat_map(|ring| &ring.curves).any(|curve| matches!(curve, Curve2d::Line { start_mm, end_mm } if crate::math2::distance(*start_mm, *end_mm) <= 1e-9)));
+        assert!(kernel_replay_is_single_solid(&kernel, &body.fragment)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn synthetic_spline_reliefs_preserve_local_contact_and_repeated_tools() -> Result<()> {
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for (bytes, faces, families, instances) in [
             (
-                include_bytes!("../validation/fixtures/native_relief_recess_202872e8.step")
+                include_bytes!("../validation/fixtures/synthetic_stepped_spline_relief.step")
                     .as_slice(),
-                246,
+                28,
+                4,
+                4,
             ),
             (
-                include_bytes!("../validation/fixtures/native_relief_recess_17a62594.step")
+                include_bytes!("../validation/fixtures/synthetic_blind_spline_recesses.step")
                     .as_slice(),
-                250,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_recess_dc36f700.step")
-                    .as_slice(),
-                254,
+                21,
+                2,
+                3,
             ),
         ] {
             let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1);
             assert_eq!(report.constructively_recovered_solid_count, 1);
+            assert_eq!(report.unrecovered_solid_count, 0);
             assert_eq!(
                 report.source_boundary_verified_solids,
-                [report.body_scan.solids[0].source],
-                "recess original source proof failed ({faces} faces)"
+                [report.body_scan.solids[0].source]
             );
             let [body] = report.boundary_feature_composites.as_slice() else {
-                bail!("recess source must recover an executable feature composite");
+                bail!("spline relief must recover an executable boundary feature composite");
             };
+            assert!(matches!(body.fragment.source,
+                CadFragmentSource::BoundaryFeatureComposite { passes: 1, feature_families, feature_instances, .. }
+                    if feature_families == families && feature_instances == instances
+            ));
             let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
             let summary = kernel.summarize(&rebuilt);
             assert!(summary.is_single_solid(), "{summary:?}");
@@ -4991,10 +5063,11 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_blind_spline_recesses_reconstruct_whole_body() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_relief_blind_254dc55c.step");
+    fn synthetic_blind_spline_recesses_reconcile_only_corrupted_flags() -> Result<()> {
+        let (source, corrupted_faces) = crate::test_fixtures::contradictory_strip_senses(4)?;
+        let bytes = crate::write_exchange(&source)?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        let report = recover_complete_ir_with_kernel_bytes(bytes.as_bytes(), &kernel)?;
         let [body] = report.boundary_feature_composites.as_slice() else {
             bail!("blind spline recesses must recover one editable feature composite");
         };
@@ -5012,7 +5085,7 @@ END-ISO-10303-21;
                 .iter()
                 .map(|r| r.face_id)
                 .collect::<Vec<_>>(),
-            [530, 729, 845, 1686]
+            corrupted_faces
         );
         assert!(
             reconciliation
@@ -5079,15 +5152,19 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn healed_host_can_use_independently_proven_sectional_recovery() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_sectional_stepped_655821f7.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_sectional_five.step");
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let host = recognize_single_healed_host(&exchange, &kernel, None, ReplayMode::General)?
             .context("no constructive healed sectional host")?;
         let entities = &exchange.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let &[id] = ids.as_slice() else {
+            bail!("expected a single stepped source solid");
+        };
         let index = crate::step_graph::build_index(entities);
         let source =
-            crate::cad_recovery::SourceRecovery::from_physical(99, entities, &index, &kernel)
+            crate::cad_recovery::SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .context("source boundary proof")?;
         let sectional = crate::cad_recovery::sectional::recover(&source, None)?
             .context("independently proven sectional candidate")?;
@@ -5104,7 +5181,7 @@ END-ISO-10303-21;
         assert!(crate::cad_recovery::rebuilt_kernel_boundary_matches_source(
             &kernel,
             &evaluated,
-            99,
+            id,
             &exchange.data[0].entities
         )?);
         Ok(())
@@ -5589,13 +5666,12 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_curved_u_sweep_recovers_native_rational_extrusion_without_step_snapshot() -> Result<()>
-    {
-        // A real STEP solid whose caps use a three-pole rational quadratic
+    fn synthetic_refined_rational_prism_recovers_without_step_snapshot() -> Result<()> {
+        // An independently generated solid whose caps use a three-pole rational quadratic
         // arc but whose exactly swept side describes the *same* arc with five
-        // poles and a different knot basis. Both cap faces are encoded as
-        // B-spline surfaces, not as PLANE records.
-        let input = include_bytes!("../validation/fixtures/native_rational_u_sweep.step");
+        // poles and a different knot basis. Planar B-spline support is tested
+        // separately by the surface recovery tests.
+        let input = include_bytes!("../validation/fixtures/synthetic_rational_prism.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
         );
@@ -5608,7 +5684,7 @@ END-ISO-10303-21;
         );
         assert_eq!(result.unrecovered_solid_count, 0);
         let [recovered] = result.solid_extrusions.as_slice() else {
-            bail!("native U-sweep must recover exactly one executable extrusion");
+            bail!("synthetic rational prism must recover exactly one executable extrusion");
         };
         let fragment = &recovered.fragment;
         assert!(matches!(
@@ -5619,22 +5695,18 @@ END-ISO-10303-21;
         let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
         assert!(
             kernel.summarize(&rebuilt).is_single_solid(),
-            "native U-sweep CAD did not rebuild a single geometric solid"
+            "synthetic rational prism CAD did not rebuild a single geometric solid"
         );
         Ok(())
     }
 
-    /// Four distinct real JLCPCB closed solids comprised of two round
-    /// elbows, three cylindrical legs and planar circular end caps.
-    /// No source-specific dimensions, face count or bend count is encoded
-    /// in the detector; these fixtures cover exporter face partitioning.
-    /// A real JLCPCB 14-face rectangular bar with independent four-sided
-    /// chamfers at both ends: four coplanar, line-edged rectangle stations
-    /// spanning a long constant section and two short tapered sections.
+    /// Four rectangular stations: independent end bevels and a constant
+    /// middle section. Recover the actual editable loft, with complete
+    /// source-boundary certification and without importing a source snapshot.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_staged_rectangle_recovers_complete_native_ruled_loft() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_staged_rectangular_loft.step");
+    fn synthetic_staged_loft_is_source_boundary_proven() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/synthetic_beveled_bar.step");
         let parser = recover_complete_ir_bytes(input)?;
         assert_eq!(parser.constructively_recovered_solid_count, 1);
         let kernel = NoSourceSnapshotKernel(
@@ -5642,12 +5714,12 @@ END-ISO-10303-21;
         );
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.body_count, 1);
+        assert_eq!(report.constructively_recovered_solid_count, 1);
         assert_eq!(
-            report.constructively_recovered_solid_count, 1,
+            report.unrecovered_solid_count, 0,
             "{:?}",
             report.kernel_recovery_failures
         );
-        assert_eq!(report.unrecovered_solid_count, 0);
         let [loft] = report.solid_lofts.as_slice() else {
             bail!("expected one complete parametric loft");
         };
@@ -5659,71 +5731,41 @@ END-ISO-10303-21;
         fragment.model.validate()?;
         let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
-        Ok(())
-    }
-
-    /// The real JLC connector's four independent rectangular stations are
-    /// recognized without source-specific dimensions. A valid native loft
-    /// alone is not an automatic source admission: the exported *oriented*
-    /// analytic boundary must independently match the original solid.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_staged_connector_loft_is_source_boundary_proven() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_staged_rectangular_loft.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let kernel = kernel.0;
         let source = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let [section] = source.data.as_slice() else {
-            bail!("JLC connector source needs exactly one DATA section");
-        };
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
-        let [loft] = report.solid_lofts.as_slice() else {
-            bail!("JLC connector did not admit precisely one editable loft");
-        };
-        let CadFragmentSource::SolidLoft { solid_id, .. } = loft.fragment.source else {
-            bail!("JLC connector selected an unexpected CAD source");
-        };
-        loft.fragment.model.validate()?;
-        let rebuilt = kernel.evaluate(&loft.fragment.model, loft.fragment.root)?;
-        assert!(kernel.summarize(&rebuilt).is_single_solid());
-        assert!(
-            rebuilt_kernel_boundary_matches_source(&kernel, &rebuilt, solid_id, &section.entities)?,
-            "automatically recovered JLC staged loft must match its complete oriented source boundary"
-        );
         assert!(
             prove_direct_fixture(report.body_scan.solids[0].source, &source, &kernel)?.is_some(),
-            "the generic source-admission path must independently certify this JLC loft"
+            "generic source admission must independently certify the four-section loft"
+        );
+        assert!(
+            rebuilt_kernel_boundary_matches_source(
+                &kernel,
+                &rebuilt,
+                loft.source_solid.id,
+                &source.data[0].entities
+            )?,
+            "recovered loft must match its complete oriented source boundary"
         );
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_open_round_bend_paths_recover_as_executable_cad_sweeps() -> Result<()> {
+    fn synthetic_round_sweeps_recover_across_source_chart_partitions() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
         );
-        for (name, input) in [
+        for (name, input, face_count) in [
             (
-                "a",
-                include_bytes!("../validation/fixtures/open_round_two_bend_a.step").as_slice(),
+                "full-circle",
+                include_bytes!("../validation/fixtures/synthetic_round_sweep.step").as_slice(),
+                7,
             ),
             (
-                "b",
-                include_bytes!("../validation/fixtures/open_round_two_bend_b.step").as_slice(),
-            ),
-            (
-                "c",
-                include_bytes!("../validation/fixtures/open_round_two_bend_c.step").as_slice(),
-            ),
-            (
-                "d",
-                include_bytes!("../validation/fixtures/open_round_two_bend_d.step").as_slice(),
+                "split and oblique",
+                include_bytes!("../validation/fixtures/synthetic_split_round_sweep.step")
+                    .as_slice(),
+                12,
             ),
         ] {
             let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
@@ -5737,13 +5779,16 @@ END-ISO-10303-21;
             let [recovered] = report.solid_sweeps.as_slice() else {
                 bail!("{name}: expected precisely one complete sweep");
             };
-            assert!(
-                matches!(
-                    recovered.fragment.source,
-                    CadFragmentSource::SolidSweep { closed: false, .. }
-                ),
-                "{name}"
-            );
+            let CadFragmentSource::SolidSweep {
+                closed: false,
+                ref face_ids,
+                ..
+            } = recovered.fragment.source
+            else {
+                bail!("{name}: expected an open sweep");
+            };
+            assert_eq!(face_ids.len(), face_count, "{name}");
+
             let fragment = &recovered.fragment;
             let [crate::cad_ir::CadNode::Sweep { path, .. }] = fragment.model.nodes.as_slice()
             else {
@@ -5751,9 +5796,30 @@ END-ISO-10303-21;
             };
             assert!(!path.closed, "{name}");
             assert_eq!(path.segments.len(), 5, "{name}");
+            assert!(
+                path.segments
+                    .iter()
+                    .enumerate()
+                    .all(|(i, segment)| match segment {
+                        crate::cad_ir::SweepSegment3d::Translation { .. } => i % 2 == 0,
+                        crate::cad_ir::SweepSegment3d::Rotation { .. } => i % 2 == 1,
+                        crate::cad_ir::SweepSegment3d::Screw { .. } => false,
+                    }),
+                "{name}: expected three straight legs and two elbows"
+            );
             fragment.model.validate()?;
             let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
             assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
+            let source = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+            assert!(
+                rebuilt_kernel_boundary_matches_source(
+                    &kernel.0,
+                    &rebuilt,
+                    recovered.source_solid.id,
+                    &source.data[0].entities
+                )?,
+                "{name}: source boundary differs"
+            );
         }
         Ok(())
     }
@@ -5852,68 +5918,23 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    /// Historical corpus case 99527c was unrecovered before the general
-    /// source-derived union improvements. Its independently published STEP
-    /// manifold is the acceptance oracle, not any implementation's node order.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_four_core_union_99527c_is_automatically_source_recovered() -> Result<()> {
-        use crate::cad_kernel::CadKernel;
-
-        let input = include_bytes!("../validation/fixtures/native_four_core_union_99527c.step");
+    fn authored_open_cap_and_hook_union_reconstructs_complete_editable_body() -> Result<()> {
+        let input = crate::test_fixtures::HOOKED_TUBE;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
+        let (report, entities, solid_id) = certified_single_source(input, &kernel, "hooked tube")?;
+        let (_, mut caps, _) = crate::test_fixtures::authored_hooked_tube_faces()?;
+        caps.sort_unstable();
+        let union = selected_unique_source_fragment(&report)?;
         assert_eq!(
-            report.constructively_recovered_solid_count, 1,
-            "source solid #56 must automatically recover: {:?}",
-            report.kernel_recovery_failures
-        );
-        assert_eq!(report.unrecovered_solid_count, 0);
-        assert_eq!(report.body_scan.solids[0].source.id, 56);
-
-        let selected = selected_unique_source_fragment(&report)?;
-        selected.model.validate()?;
-        let rebuilt = kernel.evaluate(&selected.model, selected.root)?;
-        assert!(kernel.summarize(&rebuilt).is_single_solid());
-        let source = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let [source_section] = source.data.as_slice() else {
-            bail!("four-core source did not have one DATA section");
-        };
-        assert!(
-            rebuilt_kernel_boundary_matches_source(
-                &kernel,
-                &rebuilt,
-                56,
-                &source_section.entities,
-            )?,
-            "automatically selected editable model is not source-boundary equivalent"
-        );
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_open_cap_and_hook_union_reconstructs_complete_editable_body() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_open_cap_hook_union.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
-        assert_eq!(report.extrusion_core_unions.len(), 1);
-        let union = &report.extrusion_core_unions[0].fragment;
-        assert!(matches!(
             union.source,
-            CadFragmentSource::ExtrusionCoreUnion { solid_id: 30, .. }
-        ));
-        union.model.validate()?;
-        let rebuilt = kernel.evaluate(&union.model, union.root)?;
-        assert!(kernel.summarize(&rebuilt).is_single_solid());
-        Ok(())
+            CadFragmentSource::ExtrusionCoreUnion {
+                solid_id,
+                cap_face_ids: caps.to_vec()
+            }
+        );
+        verify_fragment_replay(&kernel, union, solid_id, &entities, "hooked tube")
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -5931,7 +5952,7 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[derive(Clone, Copy)]
     enum TargetedFamily {
-        Loft,
+        Loft(usize),
         SourceCapUnion,
         CoreRuledEnds,
         CapRuledEnds,
@@ -5939,336 +5960,183 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     impl TargetedFamily {
-        fn matches(self, source: &CadFragmentSource, solid_id: u64) -> bool {
-            source_solid_id(source) == solid_id
-                && matches!(
-                    (self, source),
-                    (Self::Loft, CadFragmentSource::SolidLoft { .. })
-                        | (
-                            Self::SourceCapUnion,
-                            CadFragmentSource::SourceCapExtrusionUnion { .. }
-                        )
-                        | (
-                            Self::CoreRuledEnds,
-                            CadFragmentSource::ExtrusionCoreRuledEnds { .. }
-                        )
-                        | (
-                            Self::CapRuledEnds,
-                            CadFragmentSource::CapExtrusionRuledEnds { .. }
-                        )
-                )
+        fn matches(self, fragment: &CadFragment, solid_id: u64) -> bool {
+            if source_solid_id(&fragment.source) != solid_id {
+                return false;
+            }
+            match (self, &fragment.source) {
+                (Self::Loft(count), CadFragmentSource::SolidLoft { .. }) => {
+                    matches!(fragment.model.nodes.as_slice(), [CadNode::Loft { sections }] if sections.len() == count)
+                }
+                (Self::SourceCapUnion, CadFragmentSource::SourceCapExtrusionUnion { cap_face_ids, .. }) => {
+                    cap_face_ids.len() == 2 && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Extrude { .. })).count() == 2
+                }
+                (Self::CoreRuledEnds, CadFragmentSource::ExtrusionCoreRuledEnds { cap_face_ids, tip_face_ids, .. }) => {
+                    cap_face_ids.len() == 1 && tip_face_ids.len() == 2
+                        && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
+                }
+                (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { tip_face_ids, .. }) => {
+                    tip_face_ids.len() == 2
+                        && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
+                        && fragment.model.nodes.iter().any(|node| matches!(node, CadNode::Extrude { profile, .. } if profile.loops.iter().any(|ring| matches!(ring.curves.as_slice(), [crate::cad_ir::Curve2d::CircleArc { radius_mm, .. }] if (*radius_mm - 0.6).abs() <= 1e-8))))
+                },
+                _ => false,
+            }
         }
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn verify_targeted_analytic_sources(
-        samples: &[(&str, &[u8], u64, TargetedFamily)],
+    fn verify_fragment_replay(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        fragment: &CadFragment,
+        solid_id: u64,
+        entities: &[step_p21::ast::EntityInstance],
+        label: &str,
     ) -> Result<()> {
+        fragment.model.validate()?;
+        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
+        assert!(
+            rebuilt_kernel_boundary_matches_source(kernel, &rebuilt, solid_id, entities)?,
+            "{label}: source boundary differs"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn certified_single_source(
+        input: &[u8],
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        label: &str,
+    ) -> Result<(CompleteIr, Vec<EntityInstance>, u64)> {
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let [section]: [_; 1] = exchange
+            .data
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("{label}: expected exactly one DATA section"))?;
+        let ids = crate::brep::manifold_solid_ids(&section.entities);
+        let &[solid_id] = ids.as_slice() else {
+            bail!("{label}: expected exactly one source solid");
+        };
+        let report = recover_complete_ir_with_kernel_bytes(input, kernel)?;
+        assert_eq!(report.body_count, 1, "{label}");
+        assert_eq!(
+            report.constructively_recovered_solid_count, 1,
+            "{label}: {:?}",
+            report.kernel_recovery_failures
+        );
+        assert_eq!(report.unrecovered_solid_count, 0, "{label}");
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source],
+            "{label}"
+        );
+        Ok((report, section.entities, solid_id))
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn verify_targeted_analytic_sources(samples: &[(&str, &[u8], TargetedFamily)]) -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, input, solid_id, family) in samples {
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-            let [section] = exchange.data.as_slice() else {
-                bail!("{label}: expected sole source DATA section");
-            };
-            let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-            assert_eq!(report.body_count, 1, "{label}");
-            assert_eq!(
-                report.constructively_recovered_solid_count, 1,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
+        for &(label, input, family) in samples {
+            let (report, entities, solid_id) = certified_single_source(input, &kernel, label)?;
             let fragment = selected_unique_source_fragment(&report)?;
             assert!(
-                family.matches(&fragment.source, solid_id),
+                family.matches(fragment, solid_id),
                 "{label}: unexpected constructive family {:?}",
                 fragment.source
             );
-            fragment.model.validate()?;
-            let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
-            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
-            assert!(
-                rebuilt_kernel_boundary_matches_source(
-                    &kernel,
-                    &rebuilt,
-                    solid_id,
-                    &section.entities
-                )?,
-                "{label}: source boundary differs"
-            );
+            verify_fragment_replay(&kernel, fragment, solid_id, &entities, label)?;
         }
         Ok(())
     }
 
-    /// Representative previously unrecovered source bodies from the frozen
-    /// catalog census. Admit their whole editable solid, not just a candidate
-    /// with a valid topology. Both the loft and constructive union paths
-    /// must reproduce the original oriented analytic boundary.
+    // Thin pins must select a whole certified loft before competing material
+    // alternatives. The three cases distinguish taper station count, physical
+    // placement, and axial orientation.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_targeted_analytic_sources_are_automatically_recovered() -> Result<()> {
-        let samples: &[(&str, &[u8], u64, TargetedFamily)] = &[
-            (
-                "42c4c451",
-                include_bytes!("../validation/fixtures/native_targeted_42c4c451.step"),
-                22,
-                TargetedFamily::Loft,
-            ),
-            (
-                "5c8c706c",
-                include_bytes!("../validation/fixtures/native_targeted_5c8c706c.step"),
-                50,
-                TargetedFamily::Loft,
-            ),
-            (
-                "66abf5fd",
-                include_bytes!("../validation/fixtures/native_targeted_66abf5fd.step"),
-                38,
-                TargetedFamily::Loft,
-            ),
-            (
-                "eb76f3ce",
-                include_bytes!("../validation/fixtures/native_targeted_eb76f3ce.step"),
-                20,
-                TargetedFamily::Loft,
-            ),
-            (
-                "58dd1537",
-                include_bytes!("../validation/fixtures/native_targeted_58dd1537.step"),
-                66,
-                TargetedFamily::SourceCapUnion,
-            ),
-            (
-                "b13fc76c",
-                include_bytes!("../validation/fixtures/native_targeted_b13fc76c.step"),
-                54,
-                TargetedFamily::SourceCapUnion,
-            ),
-        ];
-        verify_targeted_analytic_sources(samples)
-    }
-
-    /// Nine additional historical failures, all now representable as exact
-    /// lofts or extrusions with source-witnessed ruled ends. Keep whole-source
-    /// equivalence as the acceptance condition rather than matching only caps.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_low_face_analytic_sources_are_automatically_recovered() -> Result<()> {
+    fn synthetic_pin_lofts_are_source_certified_before_candidate_ranking() -> Result<()> {
         verify_targeted_analytic_sources(&[
             (
-                "9288385a",
-                include_bytes!("../validation/fixtures/native_targeted_9288385a.step"),
-                24,
-                TargetedFamily::Loft,
+                "slender double taper",
+                include_bytes!("../validation/fixtures/synthetic_slender_pin.step"),
+                TargetedFamily::Loft(4),
             ),
             (
-                "119a071d",
-                include_bytes!("../validation/fixtures/native_targeted_119a071d.step"),
-                40,
-                TargetedFamily::CoreRuledEnds,
+                "remote reversed double taper",
+                include_bytes!("../validation/fixtures/synthetic_remote_pin.step"),
+                TargetedFamily::Loft(4),
             ),
             (
-                "14116ee2",
-                include_bytes!("../validation/fixtures/native_targeted_14116ee2.step"),
-                60,
-                TargetedFamily::CoreRuledEnds,
-            ),
-            (
-                "2b38a50f",
-                include_bytes!("../validation/fixtures/native_targeted_2b38a50f.step"),
-                6,
-                TargetedFamily::Loft,
-            ),
-            (
-                "3752a555",
-                include_bytes!("../validation/fixtures/native_targeted_3752a555.step"),
-                139,
-                TargetedFamily::CapRuledEnds,
-            ),
-            (
-                "49a2725d",
-                include_bytes!("../validation/fixtures/native_targeted_49a2725d.step"),
-                8,
-                TargetedFamily::Loft,
-            ),
-            (
-                "530c77f2",
-                include_bytes!("../validation/fixtures/native_targeted_530c77f2.step"),
-                38,
-                TargetedFamily::Loft,
-            ),
-            (
-                "7b59e66c",
-                include_bytes!("../validation/fixtures/native_targeted_7b59e66c.step"),
-                37,
-                TargetedFamily::CoreRuledEnds,
-            ),
-            (
-                "c146449c",
-                include_bytes!("../validation/fixtures/native_targeted_c146449c.step"),
-                53,
-                TargetedFamily::Loft,
-            ),
-            (
-                "ed8dbb8d",
-                include_bytes!("../validation/fixtures/native_targeted_ed8dbb8d.step"),
-                16,
-                TargetedFamily::Loft,
+                "one-ended transverse taper",
+                include_bytes!("../validation/fixtures/synthetic_one_end_pin.step"),
+                TargetedFamily::Loft(3),
             ),
         ])
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_loft_is_source_certified_before_ranking_material_alternatives() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_targeted_530c77f2.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(
-            report.source_boundary_verified_solids,
-            [report.body_scan.solids[0].source]
-        );
-        let fragment = selected_unique_source_fragment(&report)?;
-        assert!(matches!(
-            fragment.source,
-            CadFragmentSource::SolidLoft { solid_id: 38, .. }
-        ));
-        Ok(())
+    fn synthetic_bent_material_sources_are_automatically_recovered() -> Result<()> {
+        verify_targeted_analytic_sources(&[
+            (
+                "perpendicular curved strips",
+                include_bytes!("../validation/fixtures/synthetic_double_bend.step"),
+                TargetedFamily::SourceCapUnion,
+            ),
+            (
+                "transverse rounded tab",
+                include_bytes!("../validation/fixtures/synthetic_transverse_tab_bend.step"),
+                TargetedFamily::SourceCapUnion,
+            ),
+            (
+                "perpendicular tapered ends",
+                include_bytes!("../validation/fixtures/synthetic_ruled_bend.step"),
+                TargetedFamily::CoreRuledEnds,
+            ),
+            (
+                "bored cap with ruled ends",
+                include_bytes!("../validation/fixtures/synthetic_partial_bored_cap.step"),
+                TargetedFamily::CapRuledEnds,
+            ),
+        ])
     }
 
-    /// Three distinct real JLCPCB solids with long source profiles (including
-    /// three cylindrical side patches on one) were structurally recognized
-    /// before the generic independent candidate-proof path existed. Their
-    /// *entire* native extrusion, rather than a cheaper guess or a subset, must
-    /// be admitted only after oriented source-boundary equality succeeds.
+    /// Independently authored asymmetric and curved profiles. Certify the
+    /// entire extrusion, including its source caps and all lateral carriers.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_distinct_extrusions_are_source_boundary_proven_in_complete_ir() -> Result<()> {
-        let samples: &[(&str, &[u8], u64, [u64; 2])] = &[
+    fn synthetic_extrusions_are_source_boundary_proven() -> Result<()> {
+        let samples: &[(&str, &[u8], usize, usize, f64)] = &[
             (
-                "17-edge planar profile",
-                include_bytes!("../validation/fixtures/native_planar_extrusion_bc1b8e95.step")
-                    .as_slice(),
-                44,
-                [336, 354],
+                "18-edge asymmetric profile",
+                include_bytes!("../validation/fixtures/synthetic_asymmetric_prism.step"),
+                18,
+                0,
+                2.4,
             ),
             (
-                "11-edge planar profile",
-                include_bytes!("../validation/fixtures/native_planar_extrusion_23c65eb0.step")
-                    .as_slice(),
-                70,
-                [136, 241],
-            ),
-            (
-                "nine-edge profile with three circular arcs",
-                include_bytes!("../validation/fixtures/native_curved_extrusion_406bfe61.step")
-                    .as_slice(),
-                205,
-                [111, 193],
+                "nine-edge profile with three distinct circular arcs",
+                include_bytes!("../validation/fixtures/synthetic_curved_prism.step"),
+                9,
+                3,
+                1.7,
             ),
         ];
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, source, solid_id, expected_caps) in samples {
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(source)?.exchange;
-            let [section] = exchange.data.as_slice() else {
-                bail!("{label}: source did not contain exactly one DATA section");
-            };
-            let report = recover_complete_ir_with_kernel_bytes(source, &kernel)?;
-            assert_eq!(report.body_count, 1, "{label}");
-            assert_eq!(
-                report.unrecovered_solid_count, 0,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
+        for &(label, source, side_count, arc_count, height) in samples {
+            let (report, entities, solid_id) = certified_single_source(source, &kernel, label)?;
             let selected = selected_unique_source_fragment(&report)?;
-            let CadFragmentSource::SolidExtrusion {
-                solid_id: recovered_id,
-                cap_face_ids,
-                ..
-            } = &selected.source
-            else {
-                bail!(
-                    "{label}: expected an editable source extrusion, got {:?}",
-                    selected.source
-                );
-            };
-            assert_eq!(*recovered_id, solid_id, "{label}");
-            let mut caps = *cap_face_ids;
-            caps.sort_unstable();
-            assert_eq!(
-                caps, expected_caps,
-                "{label}: source cap provenance changed"
-            );
-            selected.model.validate()?;
-            let rebuilt = kernel.evaluate(&selected.model, selected.root)?;
-            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
             assert!(
-                rebuilt_kernel_boundary_matches_source(
-                    &kernel,
-                    &rebuilt,
-                    solid_id,
-                    &section.entities,
-                )?,
-                "{label}: the selected CAD failed strict source-boundary equality"
+                matches!(&selected.source, CadFragmentSource::SolidExtrusion { side_face_ids, .. } if side_face_ids.len() == side_count),
+                "{label}: full source-side incidence"
             );
-            let source_entity = report.body_scan.solids[0].source;
-            assert!(
-                prove_direct_fixture(source_entity, &exchange, &kernel)?.is_some(),
-                "{label}: the independent direct-candidate proof did not admit the source"
-            );
+            crate::test_fixtures::assert_authored_prism(
+                selected, &entities, solid_id, height, side_count, arc_count,
+            )
+            .with_context(|| label.to_owned())?;
+            verify_fragment_replay(&kernel, selected, solid_id, &entities, label)?;
         }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_beveled_l_ruled_ends_reconstruct_complete_editable_body() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
-        assert_eq!(report.constructively_recovered_solid_count, 1);
-        // Complete IR is allowed to prefer a cheaper verified primitive,
-        // sweep or source-derived core union. Do not pin an inferior
-        // representation simply because it happened to be reconstructed
-        // first; test the *chosen* constructive model against source geometry.
-        let recovered = selected_unique_source_fragment(&report)?;
-        recovered.model.validate()?;
-        let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
-        assert!(kernel.summarize(&evaluated).is_single_solid());
-
-        let output = kernel.to_step(&evaluated)?;
-        let source_exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let rebuilt_exchange =
-            monstertruck_io::step::load::ParsedStepSource::parse(output.as_bytes())?.exchange;
-        let source_entities = &source_exchange.data[0].entities;
-        let rebuilt_entities = &rebuilt_exchange.data[0].entities;
-        let output_solid_ids = rebuilt_entities
-            .iter()
-            .filter_map(|entity| {
-                crate::step_graph::simple_record(entity)
-                    .filter(|record| record.name == "MANIFOLD_SOLID_BREP")
-                    .map(|_| crate::step_graph::entity_id(entity))
-            })
-            .collect::<Vec<_>>();
-        let [output_solid_id] = output_solid_ids.as_slice() else {
-            bail!("recovered complete IR did not export exactly one STEP solid");
-        };
-        let comparison = crate::boundary_proof::compare_analytic_boundaries(
-            84,
-            source_entities,
-            *output_solid_id,
-            rebuilt_entities,
-        );
-        assert!(
-            comparison.equivalent,
-            "Complete IR selected {:?}, but its exported boundary does not equal the source: {comparison:?}",
-            recovered.source
-        );
         Ok(())
     }
 

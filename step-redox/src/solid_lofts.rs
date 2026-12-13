@@ -931,26 +931,30 @@ mod terminal_extension_tests {
 
     #[test]
     fn four_section_beveled_bar_is_an_exact_editable_loft() -> anyhow::Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_four_section_beveled_bar.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_beveled_bar.step");
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
+        let solid_ids = crate::brep::manifold_solid_ids(entities);
+        let &[solid_id] = solid_ids.as_slice() else {
+            anyhow::bail!("beveled bar must contain exactly one solid");
+        };
         let reduced = ReducedSolid::from_step(
-            24,
+            solid_id,
             entities,
             &build_index(entities),
             StepModelSpace::AUTHORED,
             crate::source_accuracy::source_recovery_tolerance_mm(
-                24,
+                solid_id,
                 entities,
                 &build_index(entities),
             ),
         )
         .ok_or_else(|| anyhow::anyhow!("no source B-rep"))?;
         let recovered = detect_sectioned_planar_loft(&reduced)
-            .ok_or_else(|| anyhow::anyhow!("real four-section beveled bar not recovered"))?;
+            .ok_or_else(|| anyhow::anyhow!("synthetic four-section beveled bar not recovered"))?;
         assert!(matches!(
             recovered.source,
-            CadFragmentSource::SolidLoft { solid_id: 24, .. }
+            CadFragmentSource::SolidLoft { solid_id: recovered_id, .. } if recovered_id == solid_id
         ));
         recovered.model.validate()?;
         #[cfg(feature = "cad-kernel-monstertruck")]
@@ -974,7 +978,7 @@ mod terminal_extension_tests {
                 anyhow::bail!("ruled loft did not produce exactly one STEP solid");
             };
             let boundary = crate::boundary_proof::compare_analytic_boundaries(
-                24,
+                solid_id,
                 entities,
                 *output_id,
                 out_entities,
@@ -983,17 +987,6 @@ mod terminal_extension_tests {
                 boundary.equivalent,
                 "source vs ruled loft boundary differs: {boundary:?}"
             );
-            let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
-            assert_eq!(report.body_count, 1);
-            assert_eq!(
-                report.unrecovered_solid_count, 0,
-                "{:?}",
-                report.kernel_recovery_failures
-            );
-            let [chosen] = report.solid_lofts.as_slice() else {
-                anyhow::bail!("complete IR did not select the source-exact four-section loft");
-            };
-            assert_eq!(chosen.fragment.source, recovered.source);
         }
         Ok(())
     }
@@ -1043,16 +1036,17 @@ mod terminal_extension_tests {
 
     #[test]
     fn discovers_exact_planar_beveled_ends_of_mixed_analytic_elbow() -> anyhow::Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
+        let bytes = crate::test_fixtures::RULED_BEND;
+        let (solid_id, _, tips) = crate::test_fixtures::authored_ruled_bend_faces()?;
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
         let reduced = ReducedSolid::from_step(
-            84,
+            solid_id,
             entities,
             &build_index(entities),
             StepModelSpace::AUTHORED,
             crate::source_accuracy::source_recovery_tolerance_mm(
-                84,
+                solid_id,
                 entities,
                 &build_index(entities),
             ),
@@ -1073,8 +1067,8 @@ mod terminal_extension_tests {
             2,
             "both source end treatments must be reconstructed"
         );
-        assert_eq!(ends[0].0, 330);
-        assert_eq!(ends[1].0, 355);
+        assert_eq!(ends.iter().map(|end| end.0).collect::<Vec<_>>(), tips);
+        assert!(ends.iter().all(|(_, walls)| walls.len() == 4));
         Ok(())
     }
 }

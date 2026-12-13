@@ -8,10 +8,10 @@ function stage(request, panel, fn, mode = "stage") {
   let result;
   try {
     result = fn();
-    const info = JSON.parse(result.info());
+    const info = JSON.parse(result.info()), diagnostics = result.diagnostics();
     const vertices = result.take_vertices();
     const groups = result.take_triangle_groups();
-    self.postMessage({type:mode, request, panel, info, vertices, groups}, [vertices.buffer, groups.buffer]);
+    self.postMessage({type:mode, request, panel, info, diagnostics, vertices, groups}, [vertices.buffer, groups.buffer]);
     return true;
   } catch (error) {
     post(mode+"-error", request, {panel, error:String(error)});
