@@ -40,18 +40,6 @@ pub fn surface_normal_derivative([du, dv]: [Vector3; 2], [ddu, ddv]: [Vector3; 2
     (derivative * magnitude - cross * magnitude_derivative) / magnitude.powi(2)
 }
 
-/// Circumcenter of three noncollinear points, obtained from their 2D Gram system.
-/// The result is undefined for a collinear or repeated triple.
-#[must_use = "the returned point is the center of the circumcircle"]
-pub fn circumcenter(first: Point3, second: Point3, third: Point3) -> Point3 {
-    let (a, b) = (second - first, third - first);
-    let (aa, ab, bb) = (a.dot(&a), a.dot(&b), b.dot(&b));
-    let determinant = ab.mul_add(-ab, aa * bb);
-    let u = (aa - ab) * bb;
-    let v = (bb - ab) * aa;
-    first + u / (2.0 * determinant) * a + v / (2.0 * determinant) * b
-}
-
 /// Tangent sphere center and contact points for two oriented planes, constrained
 /// to a third plane through the supplied point.
 ///

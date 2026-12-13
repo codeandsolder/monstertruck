@@ -78,7 +78,7 @@ pub fn arc_through_three_points(
 /// Shift the axial origin onto the start point's plane.
 #[must_use = "Apply the returned circular frame to the unit curve."]
 pub fn circle_arc_transform(start: Point3, center: Point3, axis: Vector3) -> Matrix4 {
-    let center = center + axis.dot(&start - center) * axis;
+    let center = center + axis.dot(&(start - center)) * axis;
     let radial = start - center;
     Matrix4::from_columns(&[
         radial.push(0.0),

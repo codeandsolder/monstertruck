@@ -1,10 +1,10 @@
 //! Geometric inside/outside and coincident-face classification.
 
 use super::{
-    AffinePoint, AltRegion, BooleanTolerance, Face, GeometryAccess, Invertible, MeshableShape,
-    MeshableSurface, MetricSpace, ParametricSurface3D, Point3, PolyShell, PolylineableCurve,
-    SearchNearestParameter, SearchParameter, ShapeOpsCurve, ShapeOpsSurface, Shell, SignedRayIndex,
-    SurfaceParameter, Vector3, divide_face, hash, loops_store,
+    AltRegion, BooleanTolerance, Face, GeometryAccess, Invertible, MeshableShape, MeshableSurface,
+    MetricSpace, ParametricSurface3D, Point3, PolyShell, PolylineableCurve, SearchNearestParameter,
+    SearchParameter, ShapeOpsCurve, ShapeOpsSurface, Shell, SignedRayIndex, SurfaceParameter,
+    Vector3, divide_face, hash, loops_store,
 };
 
 /// Snapshot the tessellated operand once for every repeated ray query.
@@ -62,7 +62,7 @@ where
                     let a = positions[triangle[0].pos];
                     let b = positions[triangle[1].pos];
                     let c = positions[triangle[2].pos];
-                    let area2 = (b - a).cross(&c - a).norm();
+                    let area2 = (b - a).cross(&(c - a)).norm();
                     (area2.is_finite() && area2 > minimum_triangle_area)
                         .then_some((area2, Point3::from((a.coords + b.coords + c.coords) / 3.0)))
                 })
