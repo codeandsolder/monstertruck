@@ -2316,6 +2316,42 @@ mod tests {
     }
 
     #[test]
+    fn phase_search_prefers_balanced_fixed_ends_and_retains_site_membership() -> anyhow::Result<()>
+    {
+        let mut geoms = FxHashMap::default();
+        // Two sites with a transverse overlay and isolated fixed end faces.
+        for (id, center) in [
+            (1, [0., 0., 0.]),
+            (2, [5., 0., 0.]),
+            (3, [0.3, 1., 0.]),
+            (4, [5.3, 1., 0.]),
+            (5, [-5., 3., 0.]),
+            (6, [10., 4., 0.]),
+        ] {
+            geoms.insert(id, test_face(id, center));
+        }
+        let candidate = LatticeCandidate {
+            axis_index: 0,
+            axis: CARTESIAN_AXES[0],
+            pitch_mm: 5.,
+            tolerance_mm: GEOM_TOL_MM,
+            residual_mm: 0.,
+            sites: 2,
+            votes: 1,
+            site_family_rows: vec![vec![(0., 1), (5., 2)]],
+        };
+        let partition = choose_partition(&geoms, &candidate, &mut ShapeAgreementCache::default())
+            .ok_or_else(|| anyhow::anyhow!("two exact repeat stations"))?;
+        assert_eq!(partition.sites, [vec![1, 3], vec![2, 4]]);
+        assert_eq!(partition.fixed, FxHashSet::from_iter([5, 6]));
+        assert!(partition.gaps.iter().all(Vec::is_empty));
+        // Both actual station phases have the same material evidence;
+        // the deterministic existing tie preference is the later phase.
+        assert!((partition.centers[0] - 0.3).abs() <= GEOM_TOL_MM);
+        Ok(())
+    }
+
+    #[test]
     fn promotes_long_exact_overlay_row_into_sites() -> anyhow::Result<()> {
         let (partition, _) = overlay_partition(&[0.4]);
         assert!(partition.fixed.is_empty());
