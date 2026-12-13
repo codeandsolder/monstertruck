@@ -290,11 +290,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_actual_triangle_domain_controls_the_certificate() {
-        // z = u*v. The UV triangle u+v<=1 has zero-valued vertices and
-        // a maximum filled-facet deviation of 1/4 at (1/2,1/2).
-        // The enclosing rectangle has deviation 1, outside the triangle.
+    fn bilinear_patch() -> TensorFacetModel {
         let controls = (0..=1)
             .map(|u| {
                 (0..=1)
@@ -306,7 +302,15 @@ mod tests {
             (KnotVector::bezier_knot(1), KnotVector::bezier_knot(1)),
             controls,
         );
-        let model = TensorFacetModel::new(&surface).expect("bilinear patch");
+        TensorFacetModel::new(&surface).expect("bilinear patch")
+    }
+
+    #[test]
+    fn only_actual_triangle_domain_controls_the_certificate() {
+        // z = u*v. The UV triangle u+v<=1 has zero-valued vertices and
+        // a maximum filled-facet deviation of 1/4 at (1/2,1/2).
+        // The enclosing rectangle has deviation 1, outside the triangle.
+        let model = bilinear_patch();
         let uv = [
             Point2::new(0.0, 0.0),
             Point2::new(1.0, 0.0),
@@ -331,18 +335,7 @@ mod tests {
 
     #[test]
     fn tiny_triangle_does_not_require_subdividing_the_whole_knot_span() {
-        let controls = (0..=1)
-            .map(|u| {
-                (0..=1)
-                    .map(|v| Vector4::new(f64::from(u), f64::from(v), f64::from(u * v), 1.0))
-                    .collect()
-            })
-            .collect();
-        let surface = BsplineSurface::new_unchecked(
-            (KnotVector::bezier_knot(1), KnotVector::bezier_knot(1)),
-            controls,
-        );
-        let model = TensorFacetModel::new(&surface).expect("bilinear patch");
+        let model = bilinear_patch();
         let uv = [
             Point2::new(0.3, 0.3),
             Point2::new(0.3000001, 0.3),

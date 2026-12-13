@@ -52,7 +52,7 @@ pub struct AnalyticFacetModel {
 
 impl AnalyticFacetModel {
     /// Construct a model for an analytic carrier already in physical coordinates.
-    #[must_use]
+    #[must_use = "Use the constructed analytic facet model for certification."]
     pub const fn new(support: AnalyticSupport) -> Self {
         Self {
             support,
@@ -62,19 +62,19 @@ impl AnalyticFacetModel {
     }
 
     /// The local infinite carrier geometry.
-    #[must_use]
+    #[must_use = "Use the carrier to inspect its local geometry."]
     pub const fn support(&self) -> AnalyticSupport { self.support }
 
     /// The physical distance corresponding to one unit of local error is at
     /// most this scale.
-    #[must_use]
+    #[must_use = "Use the upper distance scale to bound physical error."]
     pub const fn distance_scale(&self) -> f64 { self.scale }
 
     /// Lower bound on the physical length of a unit local displacement.
     ///
     /// The reciprocal of the inverse embedding's operator norm provides
     /// a conservative scale for witnessed local carrier deviations.
-    #[must_use]
+    #[must_use = "Use the lower distance scale to bound witnessed error."]
     pub fn distance_lower_scale(&self) -> f64 {
         self.world_to_local.map_or(1.0, |matrix| {
             let norm = operator_norm_upper(linear_part(matrix));
@@ -87,7 +87,7 @@ impl AnalyticFacetModel {
     }
 
     /// Map an actual physical point back to the carrier's local frame.
-    #[must_use]
+    #[must_use = "Use the local point for carrier evaluation."]
     pub fn local_point(&self, point: Point3) -> Point3 {
         self.world_to_local
             .map_or(point, |matrix| matrix.transform_point(point))
@@ -95,7 +95,7 @@ impl AnalyticFacetModel {
 
     /// Compose an invertible affine embedding. A perspective transform does
     /// not preserve filled triangles and is not accepted.
-    #[must_use]
+    #[must_use = "Use the transformed model to preserve the physical embedding."]
     pub fn transformed(self, transform: Matrix4) -> Option<Self> {
         if (0..4).any(|column| (0..4).any(|row| !transform[column][row].is_finite()))
             || [transform.x.w, transform.y.w, transform.z.w]
