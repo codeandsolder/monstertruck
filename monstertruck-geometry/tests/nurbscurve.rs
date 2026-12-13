@@ -141,3 +141,34 @@ fn test_parameter_division() {
         assert!(dist < tol, "large distance: {dist}");
     }
 }
+
+#[test]
+fn rational_linear_bezier_derivatives_match_closed_form_above_polynomial_degree() {
+    // x(t) = 2t/(1+t), y(t) = 4t/(1+t).
+    let curve = NurbsCurve::new(BsplineCurve::new_unchecked(
+        KnotVector::bezier_knot(1),
+        vec![Vector3::new(0.0, 0.0, 1.0), Vector3::new(2.0, 4.0, 2.0)],
+    ));
+    for t in [0.0_f64, 0.125, 0.5, 0.875, 1.0] {
+        let derivatives = curve.derivatives(7, t);
+        let x = 2.0 * t / (1.0 + t);
+        assert_near!(curve.evaluate(t), Point2::new(x, 2.0 * x));
+        assert_near!(derivatives[0], Vector2::new(x, 2.0 * x));
+        let mut factorial = 1.0;
+        for n in 1..=7_i32 {
+            factorial *= f64::from(n);
+            let dx = 2.0 * factorial * (-1.0_f64).powi(n + 1) / (1.0 + t).powi(n + 1);
+            let expected = Vector2::new(dx, 2.0 * dx);
+            assert!(
+                (derivatives[usize::try_from(n).expect("positive rank")] - expected).magnitude()
+                    < 1e-10 * expected.magnitude().max(1.0)
+            );
+            if n == 1 {
+                assert_near!(curve.derivative(t), expected);
+            }
+            if n == 2 {
+                assert_near!(curve.derivative_2(t), expected);
+            }
+        }
+    }
+}
