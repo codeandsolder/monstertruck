@@ -1716,6 +1716,22 @@ proc tapered_channel_lip {} {
     encode_short_elliptic_arcs synthetic_lobe_lip_host.step 4
 }
 
+# Unequal oblique perimeter rails on a trapezoidal prism, with one
+# connected twelve-edge round network and eight spherical junctions.
+# The exact cubic recess has an independently witnessed carrier.
+proc oblique_round_relief {} {
+    polyline outline 0 0 0 10 0 0 9 8 0 2 8 0 0 0 0
+    mkplane f outline
+    prism host f 0 0 3
+    compound {*}[explode host E] rails
+    fillet rounded host .45 rails
+    spline_relief_tool tool 3 3 2.8 .2
+    bcut body rounded tool
+    unifysamedom body body
+    export_fixture synthetic_oblique_round_relief body
+    encode_3d_carriers synthetic_oblique_round_relief.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1758,6 +1774,7 @@ if {[catch {
     mixed_channel_solids
     partitioned_rounded_channel
     tapered_channel_lip
+    oblique_round_relief
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

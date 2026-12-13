@@ -4772,27 +4772,12 @@ END-ISO-10303-21;
         assert_source_verified_relief(source.as_bytes())
     }
 
-    /// A real relief-bearing host with a limiting oblique fillet. Check
-    /// the composed provider itself, independently of candidate ranking.
+    /// The authored oblique rails must be recovered as actual editable
+    /// rounds on the peeled host, not merely a pre-rounded extrusion.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn native_boundary_feature_peel_exposes_treated_host() -> Result<()> {
-        let bytes =
-            include_bytes!("../validation/fixtures/native_relief_oblique_fillet_ba0460c9.step");
-        let recovered = verified_native_boundary_feature_candidate(bytes)?;
-        assert!(matches!(
-            recovered.fragment.source,
-            CadFragmentSource::BoundaryFeatureComposite { .. }
-        ));
-        assert!(
-            recovered
-                .fragment
-                .model
-                .nodes
-                .iter()
-                .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
-        );
-        Ok(())
+        assert_authored_oblique_round_relief(1.)
     }
 
     // Every specimen needs the same independent recovery and replay proof.
@@ -5515,31 +5500,69 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    /// The actual inverse treatment patch, not just its report, must use
-    /// physical vertices, selectors, and radii throughout the native replay.
+    /// Changing the STEP unit changes the real inverse patch geometry,
+    /// not just its report. Independently authored rails fix all endpoints
+    /// and radii at both scales.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn native_scaled_fillet_replay_preserves_physical_treatments() -> Result<()> {
-        let source =
-            include_str!("../validation/fixtures/native_relief_oblique_fillet_ba0460c9.step");
-        anyhow::ensure!(
-            source.contains("SI_UNIT(.MILLI.,.METRE.)"),
-            "fixture length unit"
-        );
-        let scaled = source.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
-        let recovered = verified_native_boundary_feature_candidate(scaled.as_bytes())?;
+        assert_authored_oblique_round_relief(10.)
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn assert_authored_oblique_round_relief(scale: f64) -> Result<()> {
+        use crate::cad_ir::{EdgeSelector, EdgeTreatmentProfile};
+        let source = include_str!("../validation/fixtures/synthetic_oblique_round_relief.step");
+        let text = if scale > 1. {
+            anyhow::ensure!(
+                source.contains("SI_UNIT(.MILLI.,.METRE.)"),
+                "fixture length unit"
+            );
+            source.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)")
+        } else {
+            source.to_owned()
+        };
+        let recovered = verified_native_boundary_feature_candidate(text.as_bytes())?;
         assert!(matches!(
             recovered.fragment.source,
-            CadFragmentSource::BoundaryFeatureComposite { .. }
+            CadFragmentSource::BoundaryFeatureComposite {
+                passes: 1,
+                feature_families: 1,
+                feature_instances: 1,
+                ..
+            }
         ));
-        assert!(
-            recovered
-                .fragment
-                .model
-                .nodes
-                .iter()
-                .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
-        );
+        let expected = [[0., 0.], [10., 0.], [9., 8.], [2., 8.]];
+        let mut rails = Vec::new();
+        for (i, [x, y]) in expected.into_iter().enumerate() {
+            let [u, v] = expected[(i + 1) % expected.len()];
+            let point = |a, b, z| [a * scale, b * scale, z * scale];
+            rails.push((point(x, y, 0.), point(x, y, 3.)));
+            for z in [0., 3.] {
+                rails.push((point(x, y, z), point(u, v, z)));
+            }
+        }
+        let close = |a, b| crate::math3::distance(a, b) <= 1e-8 * scale;
+        for node in &recovered.fragment.model.nodes {
+            if let CadNode::EdgeTreatment { profile, edges, .. } = node {
+                assert_eq!(*profile, EdgeTreatmentProfile::Round);
+                for edge in edges {
+                    let EdgeSelector::Segment { start_mm, end_mm } = edge.selector else {
+                        bail!("expected a straight authored virtual rail");
+                    };
+                    assert!((edge.radius_mm - 0.45 * scale).abs() <= 1e-8 * scale);
+                    let matched = rails
+                        .iter()
+                        .position(|&(a, b)| {
+                            (close(a, start_mm) && close(b, end_mm))
+                                || (close(a, end_mm) && close(b, start_mm))
+                        })
+                        .context("unexpected or repeated virtual rail")?;
+                    rails.swap_remove(matched);
+                }
+            }
+        }
+        assert!(rails.is_empty(), "missing authored virtual rails {rails:?}");
         Ok(())
     }
 
