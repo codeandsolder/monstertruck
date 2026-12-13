@@ -268,6 +268,9 @@ struct InputPolygon {
     vertices: Vec<usize>,
     normal: Vector3,
     origin: Point3,
+    // Measured from the compensated oriented area vector. Exact seam
+    // subdivision and topological copies do not change this source area.
+    area: f64,
 }
 
 type EdgeKey = [usize; 2];
@@ -416,7 +419,10 @@ fn input_polygon_from_ids(
     {
         return Err(MeshRecoveryError::DegeneratePolygon(source));
     }
-    let normal = (area_vector / scale).normalize();
+    let scaled_area = area_vector / scale;
+    let length = scaled_area.magnitude();
+    let normal = scaled_area / length;
+    let area = scale * (0.5 * length);
     if vertices
         .iter()
         .any(|&id| signed_plane_distance(positions[id], origin, normal).abs() > tolerance)
@@ -427,6 +433,7 @@ fn input_polygon_from_ids(
         vertices,
         normal,
         origin,
+        area,
     })
 }
 

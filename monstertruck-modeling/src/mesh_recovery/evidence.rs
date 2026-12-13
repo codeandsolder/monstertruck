@@ -935,16 +935,7 @@ fn measure_planar_support(
     for &face_id in &source_face_indices {
         let face = &polygons[face_id];
         source_vertex_indices.extend_from_slice(&face.vertices);
-        let reference = positions[face.vertices[0]];
-        // Signed fan contributions cancel for concave polygons;
-        // summing triangle magnitudes would overestimate their area.
-        let mut signed_twice_area = 0.0;
-        for vertex in face.vertices.windows(2).skip(1) {
-            let first = positions[vertex[0]] - reference;
-            let second = positions[vertex[1]] - reference;
-            signed_twice_area += first.cross(second).dot(face.normal);
-        }
-        area = signed_twice_area.abs().mul_add(0.5, area);
+        area += face.area;
         max_vertex_plane_residual = face
             .vertices
             .iter()
@@ -991,7 +982,18 @@ pub fn analyze_mesh_evidence(
     options: EvidenceOptions,
 ) -> Result<MeshEvidence, MeshRecoveryError> {
     validate_evidence_options(options)?;
-    let (mut positions, source) = welded_source_polygons(mesh)?;
+    let (positions, source) = welded_source_polygons(mesh)?;
+    analyze_welded_source(positions, source, options)
+}
+
+/// Complete evidence ingestion from a canonical exact-coordinate source.
+/// Its indices must have been validated by the shared welding frontend.
+pub(super) fn analyze_welded_source(
+    mut positions: Vec<Point3>,
+    source: Vec<Vec<usize>>,
+    options: EvidenceOptions,
+) -> Result<MeshEvidence, MeshRecoveryError> {
+    validate_evidence_options(options)?;
     let mut provenance = SourceProvenance::empty(source.len());
     let mut polygons = Vec::with_capacity(source.len());
     for (id, vertices) in source.iter().enumerate() {
