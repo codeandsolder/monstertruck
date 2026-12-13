@@ -389,15 +389,7 @@ fn input_polygon_from_ids(
         return Err(MeshRecoveryError::DegeneratePolygon(source));
     }
     let origin = positions[vertices[0]];
-    let mut area_vector = Vector3::new(0.0, 0.0, 0.0);
-    let mut compensation = Vector3::new(0.0, 0.0, 0.0);
-    for pair in vertices[1..].windows(2) {
-        let term = seams::oriented_triangle_area(origin, positions[pair[0]], positions[pair[1]]);
-        let corrected = term - compensation;
-        let next = area_vector + corrected;
-        compensation = (next - area_vector) - corrected;
-        area_vector = next;
-    }
+    let area_vector = seams::oriented_polygon_area(vertices.iter().map(|&id| positions[id]));
     if vertices
         .iter()
         .zip(vertices.iter().cycle().skip(1))
@@ -405,21 +397,8 @@ fn input_polygon_from_ids(
     {
         return Err(MeshRecoveryError::DegeneratePolygon(source));
     }
-    // Scale before normalization so a finite nonzero area is not lost by
-    // squaring subnormal components or overflowing a large area vector.
-    let scale = area_vector
-        .x
-        .abs()
-        .max(area_vector.y.abs())
-        .max(area_vector.z.abs());
-    if ![area_vector.x, area_vector.y, area_vector.z]
-        .into_iter()
-        .all(f64::is_finite)
-        || scale <= 0.0
-    {
-        return Err(MeshRecoveryError::DegeneratePolygon(source));
-    }
-    let scaled_area = area_vector / scale;
+    let (scaled_area, scale) =
+        seams::scaled_area(area_vector).ok_or(MeshRecoveryError::DegeneratePolygon(source))?;
     let length = scaled_area.magnitude();
     let normal = scaled_area / length;
     let area = scale * (0.5 * length);

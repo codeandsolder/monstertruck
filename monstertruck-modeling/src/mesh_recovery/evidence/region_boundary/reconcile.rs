@@ -7,7 +7,10 @@ use super::{
     RegionBoundaryError, RegionBoundaryIndex, SharedTrimGeometry, SharedTrimOptions,
     SurfaceCarrier, SurfaceRegionPartition, trim_intersections::supplied_circles,
 };
-use crate::mesh_recovery::MeshCarrierEvidence;
+use crate::mesh_recovery::{
+    MeshCarrierEvidence,
+    seams::{oriented_polygon_area, scaled_area},
+};
 use crate::{InnerSpace, Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -538,15 +541,6 @@ impl RegionBoundaryIndex<'_> {
     }
 }
 
-fn polygon_area(point: impl Fn(usize) -> Point3, ids: &[usize]) -> Vector3 {
-    let origin = point(ids[0]);
-    ids.iter()
-        .zip(ids.iter().cycle().skip(1))
-        .fold(Vector3::new(0.0, 0.0, 0.0), |area, (&a, &b)| {
-            area + (point(a) - origin).cross(point(b) - origin)
-        })
-}
-
 pub(super) fn preserves_polygon_orientation(
     evidence: &super::MeshEvidence,
     positions: &[Point3],
@@ -568,8 +562,16 @@ pub(super) fn preserves_polygon_orientation_with(
                 let Some(ids) = evidence.source_polygon_vertices(polygon) else {
                     return false;
                 };
-                let old = polygon_area(|id| evidence.source.positions[id], ids);
-                let new = polygon_area(&point, ids);
+                let Some((old, _)) = scaled_area(oriented_polygon_area(
+                    ids.iter().map(|&id| evidence.source.positions[id]),
+                )) else {
+                    return false;
+                };
+                let Some((new, _)) =
+                    scaled_area(oriented_polygon_area(ids.iter().map(|&id| point(id))))
+                else {
+                    return false;
+                };
                 new.dot(old) > 0.0
                     && ids
                         .iter()
@@ -946,6 +948,46 @@ mod tests {
             parallel_angle_tolerance: 1.0e-8,
             intersection_tolerance: 1.0e-9,
         }
+    }
+
+    #[test]
+    fn reconciliation_preserves_skinny_facet_orientation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::mesh_recovery::{EvidenceOptions, analyze_mesh_evidence};
+        use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
+
+        // The exact oriented area is nonzero, but rounded edge products
+        // cancel at this coordinate scale.
+        let points = [
+            Point3::new(1.0e16, 1.0e16, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(1.0, 2.0, 0.0),
+        ];
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: points.to_vec(),
+                ..Default::default()
+            },
+            Faces::from_iter([[0usize, 1, 2]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let supports = BTreeSet::from([0]);
+        let mut positions = evidence.source.positions.as_ref().clone();
+        assert!(preserves_polygon_orientation(
+            &evidence, &positions, &supports
+        ));
+        let ids = evidence
+            .source_polygon_vertices(0)
+            .ok_or("source polygon")?;
+        positions.swap(ids[1], ids[2]);
+        assert!(!preserves_polygon_orientation(
+            &evidence, &positions, &supports
+        ));
+        positions[ids[2]] = positions[ids[1]];
+        assert!(!preserves_polygon_orientation(
+            &evidence, &positions, &supports
+        ));
+        Ok(())
     }
 
     #[test]

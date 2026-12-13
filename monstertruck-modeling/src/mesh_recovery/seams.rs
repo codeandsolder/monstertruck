@@ -80,6 +80,38 @@ pub(super) fn oriented_triangle_area(a: Point3, b: Point3, c: Point3) -> Vector3
     )
 }
 
+// Twice the directed polygon area. The translated triangle fan preserves
+// the source's triangulation convention, including for nonplanar cycles.
+pub(super) fn oriented_polygon_area(points: impl IntoIterator<Item = Point3>) -> Vector3 {
+    let mut points = points.into_iter();
+    let zero = Vector3::new(0.0, 0.0, 0.0);
+    let Some(origin) = points.next() else {
+        return zero;
+    };
+    let Some(mut previous) = points.next() else {
+        return zero;
+    };
+    let mut area = zero;
+    let mut compensation = zero;
+    for next in points {
+        let term = oriented_triangle_area(origin, previous, next);
+        let corrected = term - compensation;
+        let sum = area + corrected;
+        compensation = (sum - area) - corrected;
+        area = sum;
+        previous = next;
+    }
+    area
+}
+
+// Scale before magnitude or orientation comparisons. A representable
+// nonzero area can have an overflowing or underflowing squared norm.
+pub(super) fn scaled_area(area: Vector3) -> Option<(Vector3, f64)> {
+    let scale = area.x.abs().max(area.y.abs()).max(area.z.abs());
+    (scale > 0.0 && [area.x, area.y, area.z].into_iter().all(f64::is_finite))
+        .then(|| (area / scale, scale))
+}
+
 fn projected_orientation(a: Point3, b: Point3, c: Point3, axis: usize) -> f64 {
     use robust::{Coord, orient2d};
     let project = |p: Point3| Coord {
