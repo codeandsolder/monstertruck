@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,10 +23,9 @@ jobs:
       timeout-minutes: 90
       command: |
         cargo check --locked --manifest-path step-redox/fuzz/Cargo.toml --bins
-        cargo test --locked -p step-redox --lib --bin step-validate-semantics --features cad-kernel-monstertruck
-        cargo test --locked -p monstertruck-inspection-model --lib
-        cargo test --locked -p monstertruck-recovery-preview --lib
-        cargo test --locked -p monstertruck-lod-preview --lib
+        # Recovery is CPU-bound. Share one feature-resolved test build,
+        # retaining assertions and overflow checks in optimized test code.
+        cargo test --locked -p step-redox -p monstertruck-inspection-model -p monstertruck-recovery-preview -p monstertruck-lod-preview --lib --bin step-validate-semantics --features step-redox/cad-kernel-monstertruck --config profile.test.opt-level=2 --config profile.test.debug=0
         cargo check --locked -p monstertruck-meshing --no-default-features --features analyzers
         cargo check --locked -p monstertruck-meshing --no-default-features --features filters
         cargo check --locked -p monstertruck-meshing --no-default-features --features tessellation
@@ -139,7 +138,7 @@ jobs:
         uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
   merge-gate:
     name: CI merge gate
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     needs: [native, wasm, readme, source-quality, duplicates, validate]
     uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
     with:
