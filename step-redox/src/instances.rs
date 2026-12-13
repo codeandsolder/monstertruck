@@ -122,8 +122,6 @@ fn plan_z90_representation(
     )?)?;
 
     let solid_ids: Vec<u64> = item_ids
-        .iter()
-        .copied()
         .filter(|id| {
             indexed_entity(*id, entities, initial_index)
                 .and_then(simple_record)
@@ -558,12 +556,7 @@ fn has_z90_candidate_representation(entities: &[EntityInstance]) -> bool {
             return false;
         }
         representation_items_and_context(entity).is_some_and(|(items, _)| {
-            items
-                .into_iter()
-                .filter(|id| solid_ids.contains(id))
-                .take(3)
-                .count()
-                == 3
+            items.filter(|id| solid_ids.contains(id)).take(3).count() == 3
         })
     })
 }
@@ -794,11 +787,8 @@ fn discover_instance_top_representations(
             if record.name != "ADVANCED_BREP_SHAPE_REPRESENTATION" {
                 return None;
             }
-            let (items, _) = representation_items_and_context(entity)?;
-            items
-                .iter()
-                .any(|item| mapped_ids.contains(item))
-                .then_some(id)
+            let (mut items, _) = representation_items_and_context(entity)?;
+            items.any(|item| mapped_ids.contains(&item)).then_some(id)
         })
         .collect()
 }
@@ -845,8 +835,7 @@ impl AssemblyDiscovery<'_> {
         let top_rep_index = indexed_entity_ordinal(top_rep, entities, index)?;
         let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
         let local_mapped = top_items
-            .iter()
-            .copied()
+            .clone()
             .filter(|item| self.mapped_info.contains_key(item))
             .collect::<Vec<_>>();
         if local_mapped.is_empty() {
@@ -855,8 +844,6 @@ impl AssemblyDiscovery<'_> {
 
         let product = discover_assembly_product_context(top_rep, entities, index, self.inbound)?;
         let residual_items = top_items
-            .iter()
-            .copied()
             .filter(|item| !self.mapped_info.contains_key(item))
             .collect::<Vec<_>>();
 
@@ -968,8 +955,6 @@ impl AssemblyDiscovery<'_> {
         let (source_items, _) =
             representation_items_and_context(indexed_entity(source_rep, entities, index)?)?;
         let source_solids = source_items
-            .iter()
-            .copied()
             .filter(|id| {
                 indexed_entity(*id, entities, index)
                     .and_then(simple_record)

@@ -366,7 +366,8 @@ impl SourceLengthUnits {
         let mut items = HashMap::<u64, Result<f64, String>>::new();
         let mut angles = HashMap::<u64, Result<Option<f64>, String>>::new();
         for entity in entities.iter() {
-            let Some((owned, context)) = representation_items_and_context(entity) else {
+            let Some((represented_items, context)) = representation_items_and_context(entity)
+            else {
                 continue;
             };
             let context = contexts
@@ -383,7 +384,7 @@ impl SourceLengthUnits {
                     .map_err(|error| error.to_string()),
                 });
             let scale = &context.scale_mm;
-            for id in owned {
+            for id in represented_items {
                 angles
                     .entry(id)
                     .and_modify(|previous| match (&*previous, &context.angle_rad) {

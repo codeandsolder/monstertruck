@@ -7,14 +7,22 @@ use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::represen
 
 /// Read the item IDs and context of a structurally identified representation,
 /// including inherited attributes and externally mapped representation facets.
+/// The validated item iterator borrows the authored list; clone it to traverse
+/// the same items again without materializing another collection.
 #[must_use = "The returned source value carries the requested information."]
-pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<u64>, u64)> {
+pub fn representation_items_and_context(
+    entity: &EntityInstance,
+) -> Option<(impl Iterator<Item = u64> + Clone + '_, u64)> {
     let Parameter::List(items) = CAD_WIRE.attribute(entity, representation::ITEMS)? else {
         return None;
     };
     let context = entity_ref_value(CAD_WIRE.attribute(entity, representation::CONTEXT_OF_ITEMS)?)?;
-    let item_ids: Option<Vec<u64>> = items.iter().map(entity_ref_value).collect();
-    Some((item_ids?, context))
+    // Validate the entire list before exposing any item. The borrowed,
+    // immutable list can then be traversed repeatedly without allocation.
+    if items.iter().any(|item| entity_ref_value(item).is_none()) {
+        return None;
+    }
+    Some((items.iter().filter_map(entity_ref_value), context))
 }
 
 #[cfg(test)]
@@ -30,7 +38,8 @@ mod tests {
         ] {
             let entity: EntityInstance = source.parse()?;
             assert_eq!(
-                representation_items_and_context(&entity),
+                representation_items_and_context(&entity)
+                    .map(|(items, context)| (items.collect::<Vec<_>>(), context)),
                 Some((vec![2, 3], 4))
             );
         }
