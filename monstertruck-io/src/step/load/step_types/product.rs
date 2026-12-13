@@ -7,7 +7,7 @@
 use super::{
     Axis2Placement, Axis2PlacementHolder, Deserialize, Holder, Matrix3, Matrix4,
     RepresentationContext, RepresentationContextHolder, RepresentationItem,
-    RepresentationItemHolder, Result, Serialize, SquareMatrix, StepConvertingError, Table,
+    RepresentationItemHolder, Result, Serialize, StepConvertingError, Table,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Holder)]
@@ -233,10 +233,10 @@ impl TryFrom<&ItemDefinedTransformation> for Matrix3 {
         let mat1: Self = (&value.transform_item_1).try_into()?;
         let mat2: Self = (&value.transform_item_2).try_into()?;
         let inv = mat1
-            .invert()
+            .try_inverse()
             .ok_or("failed to invert transform_item_1 Matrix3")?;
         let result = mat2 * inv;
-        if (0..3).any(|column| (0..3).any(|row| !result[column][row].is_finite())) {
+        if (0..3).any(|column| (0..3).any(|row| !result[(row, column)].is_finite())) {
             return Err("nonfinite physical placement".into());
         }
         Ok(result)
@@ -258,32 +258,31 @@ impl ItemDefinedTransformation {
             placement: &Axis2Placement,
             space: super::super::StepModelSpace,
         ) -> Result<Matrix4, StepConvertingError> {
-            use monstertruck_core::cgmath64::InnerSpace as _;
             let mut matrix = Matrix4::try_from(placement)?;
             let [x, y, z] = space
-                .position([matrix.w.x, matrix.w.y, matrix.w.z])
+                .position([matrix[(0, 3)], matrix[(1, 3)], matrix[(2, 3)]])
                 .ok_or("nonfinite physical placement origin")?;
-            matrix.w.x = x;
-            matrix.w.y = y;
-            matrix.w.z = z;
-            if (0..4).any(|column| (0..4).any(|row| !matrix[column][row].is_finite())) {
+            matrix[(0, 3)] = x;
+            matrix[(1, 3)] = y;
+            matrix[(2, 3)] = z;
+            if (0..4).any(|column| (0..4).any(|row| !matrix[(row, column)].is_finite())) {
                 return Err("nonfinite placement frame".into());
             }
             // AXIS2_PLACEMENT_3D defines an orthonormal, right-handed frame.
             // Reject invalid axes rather than scaling or reflecting a solid.
             let [x, y, z] = [
-                matrix.x.truncate(),
-                matrix.y.truncate(),
-                matrix.z.truncate(),
+                matrix.fixed_view::<3, 1>(0, 0).into_owned(),
+                matrix.fixed_view::<3, 1>(0, 1).into_owned(),
+                matrix.fixed_view::<3, 1>(0, 2).into_owned(),
             ];
-            let error = (x.magnitude2() - 1.0)
+            let error = (x.norm_squared() - 1.0)
                 .abs()
-                .max((y.magnitude2() - 1.0).abs())
-                .max((z.magnitude2() - 1.0).abs())
-                .max(x.dot(y).abs())
-                .max(x.dot(z).abs())
-                .max(y.dot(z).abs())
-                .max((x.cross(y).dot(z) - 1.0).abs());
+                .max((y.norm_squared() - 1.0).abs())
+                .max((z.norm_squared() - 1.0).abs())
+                .max(x.dot(&y).abs())
+                .max(x.dot(&z).abs())
+                .max(y.dot(&z).abs())
+                .max((x.cross(&y).dot(&z) - 1.0).abs());
             if !error.is_finite() || error > monstertruck_core::tolerance::KERNEL_EPSILON {
                 return Err("nonrigid placement frame".into());
             }
@@ -292,10 +291,10 @@ impl ItemDefinedTransformation {
         let mat1 = frame(&self.transform_item_1, first)?;
         let mat2 = frame(&self.transform_item_2, second)?;
         let inv = mat1
-            .invert()
+            .try_inverse()
             .ok_or("failed to invert transform_item_1 Matrix4")?;
         let result = mat2 * inv;
-        if (0..4).any(|column| (0..4).any(|row| !result[column][row].is_finite())) {
+        if (0..4).any(|column| (0..4).any(|row| !result[(row, column)].is_finite())) {
             return Err("nonfinite physical placement".into());
         }
         Ok(result)

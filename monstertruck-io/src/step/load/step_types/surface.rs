@@ -4,11 +4,11 @@
 use super::{
     Axis1Placement, Axis1PlacementHolder, Axis2Placement3d, Axis2Placement3dHolder, BsplineSurface,
     CartesianPoint, CartesianPointHolder, Curve3D, CurveAny, CurveAnyHolder, Deserialize,
-    ElementarySurface, EuclideanSpace, Holder, InnerSpace, Invertible, KERNEL_EPSILON, KnotType,
-    KnotVector, Logical, Matrix4, NurbsSurface, Point3, Result, RevolutionSurface, Serialize,
-    Sphere, StepConvertingError, StepExtrusionSurface, StepModelSpace, StepRevolutionSurface,
-    Surface, SweepSurface, Table, Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom,
-    quasi_uniform_knots, step_geometry, uniform_knots,
+    ElementarySurface, Holder, Invertible, KERNEL_EPSILON, KnotType, KnotVector, Logical, Matrix4,
+    NurbsSurface, Point3, Result, RevolutionSurface, Serialize, Sphere, StepConvertingError,
+    StepExtrusionSurface, StepModelSpace, StepRevolutionSurface, Surface, SweepSurface, Table,
+    Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom, quasi_uniform_knots,
+    step_geometry, uniform_knots,
 };
 
 /// `surface`
@@ -117,9 +117,9 @@ pub struct Plane {
 impl From<&Plane> for geom::Plane {
     fn from(plane: &Plane) -> Self {
         let mat = Matrix4::from(&plane.position);
-        let o = Point3::from_homogeneous(mat[3]);
-        let p = o + mat[0].truncate();
-        let q = o + mat[1].truncate();
+        let o = Point3::from(mat.fixed_view::<3, 1>(0, 3).into_owned());
+        let p = o + mat.fixed_view::<3, 1>(0, 0).into_owned();
+        let q = o + mat.fixed_view::<3, 1>(0, 1).into_owned();
         Self::new(o, p, q)
     }
 }
@@ -169,7 +169,7 @@ impl From<&CylindricalSurface> for step_geometry::CylindricalSurface {
                 Point3::new(cs.radius, 0.0, 1.0),
             ),
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         ))
         .transformed(mat);
         res.invert();
@@ -339,11 +339,8 @@ impl ConicalSurface {
         let mat = Matrix4::from(&self.position);
         let p = Point3::new(self.radius, 0., 0.);
         let v = Vector3::new(semi_angle.tan(), 0., 1.);
-        let rev = RevolutionSurface::by_revolution(
-            geom::Line(p, p + v),
-            Point3::origin(),
-            Vector3::unit_z(),
-        );
+        let rev =
+            RevolutionSurface::by_revolution(geom::Line(p, p + v), Point3::origin(), Vector3::z());
         let mut processor = step_geometry::ConicalSurface::new(rev);
         processor.transform_by(mat);
         processor.invert();

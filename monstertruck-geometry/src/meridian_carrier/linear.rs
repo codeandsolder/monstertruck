@@ -40,7 +40,7 @@ impl LinearMeridian {
     #[must_use = "the axial and transverse coordinates define the local profile sample"]
     pub fn sample(self, point: Point3) -> (f64, Vector3) {
         let delta = point - self.origin;
-        let z = delta.dot(self.axis);
+        let z = delta.dot(&self.axis);
         (z, delta - self.axis * z)
     }
 
@@ -98,7 +98,7 @@ impl LinearMeridian {
         for &point in points {
             let (z, radial) = profile.sample(point);
             let expected = profile.expected(z);
-            let rho = radial.magnitude();
+            let rho = radial.norm();
             if !expected.is_finite() || !rho.is_finite() {
                 return None;
             }
@@ -110,7 +110,7 @@ impl LinearMeridian {
                 apex = apex.max(rho.hypot(expected / profile.slope));
             }
             if rho > 0.0 {
-                angles.push(radial.dot(v).atan2(radial.dot(u)));
+                angles.push(radial.dot(&v).atan2(radial.dot(&u)));
             }
             above = above.max(rho - expected);
             max_expected = max_expected.max(expected);
@@ -119,7 +119,7 @@ impl LinearMeridian {
         let below = azimuth_direction(&mut angles, u, v).map_or(max_expected, |direction| {
             samples
                 .into_iter()
-                .map(|(radial, expected)| expected - radial.dot(direction))
+                .map(|(radial, expected)| expected - radial.dot(&direction))
                 .fold(0.0_f64, f64::max)
                 .min(max_expected)
         });

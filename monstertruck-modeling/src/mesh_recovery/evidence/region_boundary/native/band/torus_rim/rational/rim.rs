@@ -3,7 +3,7 @@
 use super::super::super::chart_point;
 use super::super::OrientedRim;
 use super::{BandContext, Frame, Interval, Piece, Rejection, lift_cycle, near, unique_cut};
-use crate::{InnerSpace, ParametricCurve, Point3};
+use crate::{ParametricCurve, Point3};
 use std::f64::consts::TAU;
 
 pub(super) struct LiftedRim {
@@ -78,8 +78,8 @@ impl LiftedRim {
     fn interior(&self, context: &BandContext<'_>, piece: &Piece, point: Point3) -> bool {
         let edge = &self.rim.edges[piece.edge];
         let clearance = 4.0 * context.options.intersection_tolerance;
-        (point - edge.front().point()).magnitude() > clearance
-            && (point - edge.back().point()).magnitude() > clearance
+        (point - edge.front().point()).norm() > clearance
+            && (point - edge.back().point()).norm() > clearance
     }
 
     pub(super) fn candidate(

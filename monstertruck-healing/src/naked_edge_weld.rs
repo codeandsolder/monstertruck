@@ -10,9 +10,9 @@
 //! a [`SnapError`] and the shell is left untouched.
 
 use super::{
-    BsplineCurve, CompressedEdge, CompressedEdgeIndex, CompressedShell,
-    DEFAULT_NUMERICAL_TOLERANCES, EuclideanSpace, HashMap, MetricSpace, NurbsCurve,
-    ParametricCurve, Point3, SnapCurveEndpoints, TryIntoHomogeneousBsplineCurve, Vector3, Vector4,
+    AffinePoint, BsplineCurve, CompressedEdge, CompressedEdgeIndex, CompressedShell,
+    DEFAULT_NUMERICAL_TOLERANCES, HashMap, MetricSpace, NurbsCurve, ParametricCurve, Point3,
+    SnapCurveEndpoints, TryIntoHomogeneousBsplineCurve, Vector3, Vector4,
 };
 use monstertruck_topology::StableId;
 use std::{collections::BTreeMap, fmt};

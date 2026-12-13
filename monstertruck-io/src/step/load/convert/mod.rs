@@ -9,11 +9,11 @@ use super::step_geometry::{
     SurfaceCurveKind as StepSurfaceCurveKind,
 };
 use super::{
-    BoundResolution, Curve3D, EdgeAnyHolder, EdgeCurve, EdgeCurveHolder, EdgeLoopHolder,
-    EntityTable, EuclideanSpace, FaceAnyHolder, FaceBoundHolder, FaceSurfaceHolder,
-    GeometricCurveSetHolder, GeometricSetSelect, HashMap, InnerSpace, IntersectionCurve, IntoOwned,
-    Invertible, KERNEL_EPSILON, LoadError, ManifoldSolidBrepHolder, MetricSpace, Name,
-    OrientedShellHolder, ParametricSurface3D, PlaceHolder, Point2, Point3, PolylineCurve, Result,
+    AffinePoint, BoundResolution, Curve3D, EdgeAnyHolder, EdgeCurve, EdgeCurveHolder,
+    EdgeLoopHolder, EntityTable, FaceAnyHolder, FaceBoundHolder, FaceSurfaceHolder,
+    GeometricCurveSetHolder, GeometricSetSelect, HashMap, IntersectionCurve, IntoOwned, Invertible,
+    KERNEL_EPSILON, LoadError, ManifoldSolidBrepHolder, MetricSpace, Name, OrientedShellHolder,
+    ParametricSurface3D, PlaceHolder, Point2, Point3, PolylineCurve, Result,
     SearchNearestParameter, SearchParameter, ShellAnyHolder, ShellBasedSurfaceModelHolder,
     ShellHolder, ShellLoadReport, StepConvertingError, StepModelSpace, Surface, SurfaceAny, Table,
     VertexPointHolder, step_geometry, step_p21,

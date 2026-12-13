@@ -9,7 +9,7 @@ use super::{
     partition_recovery_mesh, recover_native_mesh, signed_polygon_volume, source_edge_incidence,
     welded_source_polygons,
 };
-use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
+use crate::{KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,8 +128,8 @@ impl Frame {
         .ok()?
         .normal;
         let edge = source.positions[b] - source.positions[a];
-        let tangent = edge - normal * edge.dot(normal);
-        if tangent.magnitude() <= KERNEL_EPSILON {
+        let tangent = edge - normal * edge.dot(&normal);
+        if tangent.norm() <= KERNEL_EPSILON {
             return None;
         }
         let u = tangent.normalize();
@@ -137,7 +137,7 @@ impl Frame {
             origin: source.positions[a],
             normal,
             u,
-            v: normal.cross(u),
+            v: normal.cross(&u),
             orientation: source.volumes[pair.outer]?.signum(),
         })
     }
@@ -145,9 +145,9 @@ impl Frame {
     fn coordinates(self, p: Point3) -> [f64; 3] {
         let delta = p - self.origin;
         [
-            delta.dot(self.u),
-            delta.dot(self.v),
-            -delta.dot(self.normal) * self.orientation,
+            delta.dot(&self.u),
+            delta.dot(&self.v),
+            -delta.dot(&self.normal) * self.orientation,
         ]
     }
 
@@ -488,7 +488,7 @@ impl Footprint {
         for &id in &self.ring {
             let p = frame.lift(source.positions[id]);
             let vertex = if let Some(&v) = self.mouth_by_floor.get(&id) {
-                if (source.positions[v] - p).magnitude() > KERNEL_EPSILON {
+                if (source.positions[v] - p).norm() > KERNEL_EPSILON {
                     return None;
                 }
                 v

@@ -92,7 +92,7 @@ fn profile_generated_difference_matrix() -> Result<()> {
         profile_box(Point3::new(3.0, 2.0, 0.0), Point3::new(7.0, 4.0, 4.0))?;
     let transformed_profile_cutter = builder::transformed(
         &profile_cutter_at_origin,
-        Matrix4::from_translation(Vector3::new(0.0, 0.0, -1.0)),
+        Matrix4::new_translation(&Vector3::new(0.0, 0.0, -1.0)),
     );
 
     for (label, solid) in [
@@ -199,7 +199,7 @@ fn revolved_cylinder_minus_axis_touching_radial_slot() -> Result<()> {
     let shell: Shell = builder::revolve_wire(
         &outward_profile,
         Point3::origin(),
-        Vector3::unit_z(),
+        Vector3::z(),
         builder::SweepAngle::Closed,
         2,
     )?;
@@ -393,9 +393,9 @@ fn four_component_union_can_join_disconnected_prefix() -> Result<()> {
         unit_cube(Point3::new(6.0, 0.0, 0.0)),
     ];
     let v = builder::vertex(Point3::new(0.5, 0.25, 0.25));
-    let e = builder::extrude(&v, Vector3::unit_x() * 6.0);
-    let f = builder::extrude(&e, Vector3::unit_y() * 0.5);
-    let bridge = builder::extrude(&f, Vector3::unit_z() * 0.5);
+    let e = builder::extrude(&v, Vector3::x() * 6.0);
+    let f = builder::extrude(&e, Vector3::y() * 0.5);
+    let bridge = builder::extrude(&f, Vector3::z() * 0.5);
     let policy = monstertruck_solid::GeometryPolicy::standard(STRICT_TOL);
 
     let mut separated_first = separated[0].clone();
@@ -505,7 +505,11 @@ fn xor_crossing_disconnected_components_preserves_material_and_manifold_sheets()
     let disjoint = monstertruck_solid::or(&first, &second, policy)?;
     for rotation in [0.0, 0.37] {
         let axis = Vector3::new(1.0, 2.0, 3.0).normalize();
-        let transform = Matrix4::from_axis_angle(axis, Rad(rotation));
+        let transform = monstertruck_core::Rotation3::from_axis_angle(
+            &monstertruck_core::Unit::new_unchecked(axis),
+            rotation,
+        )
+        .to_homogeneous();
         let lhs = builder::transformed(&disjoint, transform);
         let rhs = builder::transformed(&cutter, transform);
         for (lhs, rhs) in [(&lhs, &rhs), (&rhs, &lhs)] {
@@ -536,7 +540,7 @@ fn xor_crossing_disconnected_components_preserves_material_and_manifold_sheets()
             for x in [0.125, 0.75, 1.5, 2.5, 3.25, 3.875] {
                 for y in [0.125, 0.5, 0.875] {
                     for z in [0.125, 0.5, 0.875] {
-                        let point = transform.transform_point(Point3::new(x, y, z));
+                        let point = transform.transform_point(&Point3::new(x, y, z));
                         assert_eq!(
                             solid_angle_contains(&result_mesh, point),
                             solid_angle_contains(&left_mesh, point)

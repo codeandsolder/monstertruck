@@ -1,6 +1,6 @@
 //! Signed polyhedral integrals in an explicitly chosen coordinate frame.
 
-use crate::{InnerSpace, Point3, Vector3};
+use crate::{Point3, Vector3};
 
 /// Surface integral convention. Both yield the signed volume of a closed
 /// oriented polyhedron, but represent different integrals on open surfaces.
@@ -37,7 +37,7 @@ impl PolyhedralVolume {
     #[inline]
     fn add_local_triangle(&mut self, [a, b, c]: [Vector3; 3]) {
         let term = match self.integral {
-            VolumeIntegral::Tetrahedra => a.dot(b.cross(c)),
+            VolumeIntegral::Tetrahedra => a.dot(&b.cross(&c)),
             VolumeIntegral::XFlux => {
                 let ab = b - a;
                 let ac = c - a;
@@ -99,9 +99,9 @@ mod tests {
         let origin = Point3::new(1.0e12, -1.0e12, 1.0e12);
         let points = [
             origin,
-            origin + Vector3::unit_x(),
-            origin + Vector3::unit_y(),
-            origin + Vector3::unit_z(),
+            origin + Vector3::x(),
+            origin + Vector3::y(),
+            origin + Vector3::z(),
         ];
         let faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         for integral in [VolumeIntegral::Tetrahedra, VolumeIntegral::XFlux] {

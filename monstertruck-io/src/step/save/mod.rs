@@ -3,7 +3,7 @@ use step_p21::text::{RealDisplay, StringDisplay};
 
 use jiff::{Timestamp, tz::TimeZone};
 
-use monstertruck_core::{cgmath64::Matrix3, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
+use monstertruck_core::{math::Matrix3, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
 use monstertruck_topology::compress::{
     CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedShell, CompressedSolid,
     CompressedTrimmedShell, CompressedTrimmedSolid,

@@ -66,18 +66,18 @@ impl Carrier {
         };
         let axis = Vector3::from(axis).normalize();
         let local = Point3::from(origin) - motion.origin();
-        if axis.cross(motion.axis()).magnitude()
+        if axis.cross(&(motion.axis())).norm()
             > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
-            || local.cross(motion.axis()).magnitude() > tolerance
+            || local.cross(&(motion.axis())).norm() > tolerance
             || !radius.is_finite()
             || radius < 0.0
             || !slope.is_finite()
         {
             return None;
         }
-        let sign = axis.dot(motion.axis()).signum();
+        let sign = axis.dot(&(motion.axis())).signum();
         let slope = slope * sign;
-        let intercept = slope.mul_add(-local.dot(motion.axis()), radius);
+        let intercept = slope.mul_add(-local.dot(&(motion.axis())), radius);
         intercept.is_finite().then_some(Self {
             slope,
             intercept,
@@ -93,8 +93,8 @@ impl Carrier {
     /// frames. Center and radius differences are affine in station and
     /// their norms convex, so both meridian endpoints bound the whole band.
     fn finite_band_bound(self, endpoints: [[f64; 2]; 2], axis: Vector3) -> Option<f64> {
-        let reference_z = self.local_origin.dot(axis);
-        let angular = self.axis.cross(axis).magnitude() * std::f64::consts::SQRT_2;
+        let reference_z = self.local_origin.dot(&(axis));
+        let angular = self.axis.cross(&(axis)).norm() * std::f64::consts::SQRT_2;
         endpoints
             .into_iter()
             .try_fold(0.0_f64, |bound, [radius, z]| {
@@ -105,7 +105,7 @@ impl Carrier {
                 let center_delta = self.local_origin + self.axis * (z - reference_z) - axis * z;
                 let fit = actual_radius.mul_add(
                     angular,
-                    center_delta.magnitude() + (actual_radius - radius).abs(),
+                    center_delta.norm() + (actual_radius - radius).abs(),
                 );
                 fit.is_finite().then_some(bound.max(fit))
             })
@@ -121,8 +121,8 @@ impl Carrier {
 fn meridian(point: [f64; 3], motion: RationalScrewMotion) -> [f64; 2] {
     let local = Point3::from(point) - motion.origin();
     [
-        local.cross(motion.axis()).magnitude(),
-        local.dot(motion.axis()),
+        local.cross(&(motion.axis())).norm(),
+        local.dot(&(motion.axis())),
     ]
 }
 
@@ -191,7 +191,7 @@ fn rim_geometry(
             let center = motion.origin() + motion.axis() * z;
             let start = Point3::from(edge.start_mm);
             let radial = start - center;
-            let radial = radial - motion.axis() * radial.dot(motion.axis());
+            let radial = radial - motion.axis() * radial.dot(&(motion.axis()));
             let frame = CircularArcFrame::new(center, motion.axis(), radius, start, tolerance)?;
             let curve = spline.rational_curve()?;
             let coverage = certify_circular_arc_coverage(&curve, frame)?;
@@ -212,16 +212,16 @@ fn rim_geometry(
     };
     let normal = Vector3::from(circle.normal);
     let center = Point3::from(circle.center_mm) - motion.origin();
-    let z = center.dot(motion.axis());
+    let z = center.dot(&(motion.axis()));
     let point = [circle.radius_mm, z];
-    let fit = (circle.radius_mm * normal.cross(motion.axis()).magnitude()).mul_add(
+    let fit = (circle.radius_mm * normal.cross(&(motion.axis())).norm()).mul_add(
         std::f64::consts::SQRT_2,
-        center.cross(motion.axis()).magnitude() + (circle.radius_mm - carrier.radius(z)).abs(),
+        center.cross(&(motion.axis())).norm() + (circle.radius_mm - carrier.radius(z)).abs(),
     ) + curve_fit;
     if !z.is_finite()
         || !circle.radius_mm.is_finite()
         || circle.radius_mm <= tolerance
-        || normal.cross(motion.axis()).magnitude()
+        || normal.cross(&(motion.axis())).norm()
             > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
         || !fit.is_finite()
         || fit > tolerance
@@ -458,7 +458,7 @@ impl RationalScrewGroove {
                 self.motion.origin().into(),
                 radial.into(),
                 axis.into(),
-                radial.cross(axis).into(),
+                radial.cross(&(axis)).into(),
             ),
             child: body,
         });

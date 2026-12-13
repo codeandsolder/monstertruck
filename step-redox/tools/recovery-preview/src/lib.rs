@@ -5,7 +5,7 @@ use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
 use monstertruck_io::step::load::{
     ParsedStepSource, ResolvedStepDocument, ShellLoadReport, StepCoordinateSpace, StepFaceSource,
 };
-use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
+use monstertruck_mesh::{Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
@@ -319,8 +319,8 @@ impl Stage {
                 tri.swap(1, 2);
             }
             let points = tri.map(|v| mesh.positions()[v.pos]);
-            let cross = (points[1] - points[0]).cross(points[2] - points[0]);
-            let length = cross.magnitude();
+            let cross = (points[1] - points[0]).cross(&(points[2] - points[0]));
+            let length = cross.norm();
             ensure!(length.is_finite(), "nonfinite triangle area");
             if length == 0.0 {
                 self.info.degenerate_triangles += 1;
@@ -339,7 +339,7 @@ impl Stage {
                     .nor
                     .and_then(|i| mesh.normals().get(i))
                     .copied()
-                    .filter(|n| n.magnitude2().is_finite() && n.magnitude2() > 0.0)
+                    .filter(|n| n.norm_squared().is_finite() && n.norm_squared() > 0.0)
                     .map_or(flat, |n| {
                         if oriented {
                             n.normalize()
@@ -1549,7 +1549,7 @@ mod tests {
             Ok(builder::revolve(
                 &wire,
                 Point3::new(0.0, 0.0, 0.0),
-                Vector3::unit_y(),
+                Vector3::y(),
                 builder::SweepAngle::Closed,
                 2,
             )?)
