@@ -931,6 +931,7 @@ impl Scene {
                 for row in mapped.chunks_exact(padded_row_bytes).take(rows) {
                     output.extend_from_slice(&row[..row_bytes]);
                 }
+                drop(mapped);
                 Ok(output)
             }
             Ok(Err(error)) => Err(error.into()),
