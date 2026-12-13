@@ -30,19 +30,20 @@ pub(super) fn spade_round(x: f64) -> f64 {
 
 fn add_constraint_through_existing_vertices(
     triangulation: &mut Cdt,
-    split_vertices: &ConstraintVertices,
+    split_vertices: &mut ConstraintVertices,
     front: (FixedVertexHandle, Point2),
     back: (FixedVertexHandle, Point2),
 ) {
     if front.0 == back.0 {
         return;
     }
-    let handles = split_vertices.chain(front, back);
-    handles.windows(2).for_each(|window| {
-        if window[0] != window[1] {
-            let _ = triangulation.try_add_constraint(window[0], window[1]);
+    let mut previous = front.0;
+    for next in split_vertices.chain(front, back).skip(1) {
+        if previous != next {
+            let _ = triangulation.try_add_constraint(previous, next);
         }
-    });
+        previous = next;
+    }
 }
 
 /// Tessellates a bounded surface without any trimming.
@@ -744,7 +745,7 @@ fn insert_surface_grid(
     udiv: Vec<f64>,
     vdiv: &[f64],
 ) -> usize {
-    let split_vertices = ConstraintVertices::new(triangulation);
+    let mut split_vertices = ConstraintVertices::new(triangulation);
     let insert_res: Vec<Vec<Option<_>>> = udiv
         .into_iter()
         .map(|u| {
@@ -769,7 +770,7 @@ fn insert_surface_grid(
                 if let Some(back) = pair[1] {
                     add_constraint_through_existing_vertices(
                         triangulation,
-                        &split_vertices,
+                        &mut split_vertices,
                         front,
                         back,
                     );
@@ -777,7 +778,7 @@ fn insert_surface_grid(
                 if let Some(next) = next {
                     add_constraint_through_existing_vertices(
                         triangulation,
-                        &split_vertices,
+                        &mut split_vertices,
                         front,
                         *next,
                     );
@@ -786,7 +787,12 @@ fn insert_surface_grid(
         });
         let last = rows[0].len() - 1;
         if let (Some(front), Some(back)) = (rows[0][last], rows[1][last]) {
-            add_constraint_through_existing_vertices(triangulation, &split_vertices, front, back);
+            add_constraint_through_existing_vertices(
+                triangulation,
+                &mut split_vertices,
+                front,
+                back,
+            );
         }
     });
     insert_res

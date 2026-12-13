@@ -836,7 +836,7 @@ impl PolyBoundary {
                 })
             })
             .collect();
-        let split_vertices = ConstraintVertices::new(triangulation);
+        let mut split_vertices = ConstraintVertices::new(triangulation);
         let mut counter = 0;
         let mut added_constraints = 0usize;
         let mut skipped_constraints = 0usize;
@@ -848,20 +848,22 @@ impl PolyBoundary {
                 let back_point = triangulation.vertex(back).position();
                 let front_point = Point2::new(front_point.x, front_point.y);
                 let back_point = Point2::new(back_point.x, back_point.y);
-                let handles = split_vertices.chain((front, front_point), (back, back_point));
                 let mut did_handle = false;
-                handles.windows(2).for_each(|window| {
-                    if window[0] != window[1] {
+                for (first, second) in split_vertices
+                    .chain((front, front_point), (back, back_point))
+                    .tuple_windows()
+                {
+                    if first != second {
                         did_handle = true;
                         add_direct_cdt_constraint(
                             triangulation,
                             &mut added_constraints,
                             &mut skipped_constraints,
-                            window[0],
-                            window[1],
+                            first,
+                            second,
                         );
                     }
-                });
+                }
                 did_handle
             }
         };
