@@ -6023,14 +6023,14 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    /// The real split-ring antenna must enter the public Complete IR report
+    /// The independently authored grooved stock must enter the public Complete IR report
     /// as one independently certified editable body, not merely a recognized
     /// helix, a local stock reconstruction or a diagnostic replay.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_split_ring_antenna_is_automatically_complete_ir() -> Result<()> {
+    fn authored_screw_groove_is_automatically_complete_ir() -> Result<()> {
         use crate::cad_ir::SweepSegment3d;
-        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let input = crate::test_fixtures::SCREW_GROOVE;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.body_count, 1);
@@ -6041,12 +6041,18 @@ END-ISO-10303-21;
         );
         assert_eq!(report.unrecovered_solid_count, 0);
         let source = report.body_scan.solids[0].source;
-        assert_eq!(source.id, 4570);
         assert_eq!(report.source_boundary_verified_solids, vec![source]);
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &parsed.data[source.data_section].entities;
+        assert_eq!(
+            source.id,
+            crate::test_fixtures::authored_solid_id(entities)?
+        );
+        let strips = crate::test_fixtures::authored_screw_strip_faces(entities)?;
         let chosen = selected_unique_source_fragment(&report)?;
         assert!(matches!(&chosen.source,
-            CadFragmentSource::ScrewGrooveComposite {solid_id:4570, screw_face_ids}
-                if screw_face_ids == &[467,1504,2174]));
+            CadFragmentSource::ScrewGrooveComposite {solid_id, screw_face_ids}
+                if *solid_id == source.id && *screw_face_ids == strips));
         assert!(chosen.model.nodes.iter().any(|node| matches!(node,
             CadNode::Sweep{path,..}
                 if path.segments.iter().any(|segment| matches!(segment,SweepSegment3d::Screw{..})))));
@@ -6058,7 +6064,6 @@ END-ISO-10303-21;
                 .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
         );
         chosen.model.validate()?;
-        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
         assert!(rebuilt_kernel_boundary_matches_source(

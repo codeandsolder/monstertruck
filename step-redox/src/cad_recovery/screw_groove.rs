@@ -517,27 +517,23 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_antenna_screw_groove_restores_stock_topology() -> Result<()> {
+    fn authored_screw_groove_restores_stock_topology() -> Result<()> {
         use crate::{
             cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
             kernel_source_load::{SourceScope, SourceStepLoadInspector},
             kernel_topology::SourceTopologyEditor,
         };
-        let parsed = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+        let parsed = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(parsed.exchange)?;
         let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let source = load
-            .solids
-            .iter()
-            .find(|solid| solid.source.id == 4570)
-            .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?;
+        let [source] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored screw stock");
+        };
         let provenance = source
             .topology_provenance
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("missing antenna topology provenance"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing authored screw topology provenance"))?;
         let exchange = document.as_ref();
         let entities = &exchange.data[source.source.data_section].entities;
         let candidates = detect_rational_screw_grooves(entities);
@@ -613,22 +609,24 @@ mod tests {
     }
 
     #[test]
-    fn native_antenna_screw_groove_trim_covers_authored_curves() -> Result<()> {
-        let parsed = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+    fn authored_screw_groove_trim_covers_authored_curves() -> Result<()> {
+        let parsed = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let entities = &parsed.exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
         let source = monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
-            .entity(4570)
-            .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?
+            .entity(solid_id)
+            .ok_or_else(|| anyhow::anyhow!("missing authored screw solid"))?
             .source();
         let grooves = detect_rational_screw_grooves(entities);
         let [groove] = grooves.as_slice() else {
             anyhow::bail!("expected one screw groove");
         };
         let proof = groove.certify_local_trim(&parsed.exchange, source)?;
-        assert_eq!(proof.face_ids, [467, 1504, 2174]);
+        assert_eq!(
+            proof.face_ids,
+            crate::test_fixtures::authored_screw_strip_faces(entities)?
+        );
         let solid = crate::kernel_topology::source_reduced_solid(&parsed.exchange, source)?;
         let expected = solid
             .faces()
@@ -645,14 +643,12 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_antenna_screw_groove_boolean_partitions() -> Result<()> {
+    fn authored_screw_groove_boolean_partitions() -> Result<()> {
         use crate::cad_ir::BooleanOp;
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
         use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
 
-        let parsed = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+        let parsed = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let candidates = detect_rational_screw_grooves(&parsed.exchange.data[0].entities);
         let [groove] = candidates.as_slice() else {
             anyhow::bail!("expected one screw groove");
@@ -721,7 +717,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "Check reversed and perturbed groove charts against the same physical-boundary oracle."
     )]
-    fn native_antenna_screw_groove_whole_boundary_comparison() -> Result<()> {
+    fn authored_screw_groove_whole_boundary_comparison() -> Result<()> {
         use crate::boundary_proof::{
             OrientedSupportKey, compare_diagnostics, physical_boundary_diagnostic,
         };
@@ -729,9 +725,7 @@ mod tests {
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
         use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
 
-        let parsed = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+        let parsed = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let entities = &parsed.exchange.data[0].entities;
         let candidates = detect_rational_screw_grooves(entities);
         let [groove] = candidates.as_slice() else {
@@ -745,7 +739,7 @@ mod tests {
         let authored = diagnostic(groove.solid_id, entities);
         assert!(
             authored.supported,
-            "original antenna: {:?}",
+            "original screw stock: {:?}",
             authored.reason
         );
         assert_eq!(
@@ -839,9 +833,7 @@ mod tests {
         use anyhow::Context;
         use monstertruck_modeling::builder::{ScrewStockError, rational_screw_stock_cut_host};
 
-        let parsed = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+        let parsed = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let candidates = detect_rational_screw_grooves(&parsed.exchange.data[0].entities);
         let [groove] = candidates.as_slice() else {
             anyhow::bail!("expected one screw groove");
@@ -956,7 +948,7 @@ mod tests {
         let replay = kernel.evaluate_replay(&model, result, None, ReplayMode::AnalyticOnly)?;
         assert!(kernel.summarize(&replay).is_single_solid());
         // A near-root bore remains disjoint and must also survive.
-        let (bad, bad_root) = make_host(2.64, None)?;
+        let (bad, bad_root) = make_host(2.69, None)?;
         let bad = kernel.evaluate(&bad, bad_root)?;
         assert!(
             rational_screw_stock_cut_host(
@@ -1010,7 +1002,7 @@ mod tests {
         );
         // Conversely a pocket genuinely extending past the groove root
         // cannot be accepted by the disjoint-outer-band transaction.
-        let (interfering, interfering_root) = make_host(2.0, Some(2.8))?;
+        let (interfering, interfering_root) = make_host(2.0, Some(2.9))?;
         let interfering = kernel.evaluate(&interfering, interfering_root)?;
         assert!(matches!(
             rational_screw_stock_cut_host(
@@ -1040,23 +1032,24 @@ mod tests {
     }
 
     #[test]
-    fn native_antenna_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
-        let document = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_split_ring_antenna.step"
-        ))?;
+    fn authored_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
+        let document = ParsedStepSource::parse(crate::test_fixtures::SCREW_GROOVE)?;
         let candidates = detect_rational_screw_grooves(&document.exchange.data[0].entities);
         let [groove] = candidates.as_slice() else {
             anyhow::bail!("expected one screw groove, got {}", candidates.len());
         };
-        assert_eq!(groove.strip_face_ids, [467, 1504, 2174]);
-        assert!((groove.mouth_radius_mm - 3.1).abs() < 1e-8);
-        assert!((groove.motion.pitch_mm() - 0.8).abs() < 1e-8);
+        assert_eq!(
+            groove.strip_face_ids,
+            crate::test_fixtures::authored_screw_strip_faces(&document.exchange.data[0].entities)?
+        );
+        assert!((groove.mouth_radius_mm - 3.5).abs() < 1e-8);
+        assert!((groove.motion.pitch_mm().abs() - 1.).abs() < 1e-8);
         let points = &groove.meridian_mm;
         assert_eq!(points.len(), 4);
-        assert!((points[1][0] - 2.666_987_3).abs() < 1e-8);
-        assert!((points[2][0] - 2.666_987_3).abs() < 1e-8);
+        assert!((points[1][0] - 2.8).abs() < 1e-8);
+        assert!((points[2][0] - 2.8).abs() < 1e-8);
         assert!(((points[1][1] - points[2][1]).abs() - 0.2).abs() < 1e-8);
-        assert!(((points[0][1] - points[3][1]).abs() - 0.7).abs() < 1e-8);
+        assert!(((points[0][1] - points[3][1]).abs() - 0.6).abs() < 1e-8);
         let stock = groove
             .stock
             .as_ref()
@@ -1066,9 +1059,9 @@ mod tests {
             unreachable!()
         };
         for (band, expected_radii, height) in [
-            (first, [2.65, 3.1], 0.45),
-            (middle, [3.1, 3.1], 3.304_748_580_499_4),
-            (last, [3.1, 2.65], 0.45),
+            (first, [2.7, 3.5], 0.8),
+            (middle, [3.5, 3.5], 2.4),
+            (last, [3.5, 2.7], 0.8),
         ] {
             for (p, r) in band.endpoints_mm.iter().zip(expected_radii) {
                 assert!((p[0] - r).abs() < 1e-8);

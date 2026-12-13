@@ -469,6 +469,12 @@
       "sha256": "bca212c35edda5e6e4a5cfefb7391a72aa5380ed553e3ea43d47867b14269129",
       "source_note": "Independent turned annulus, bore radius 2, outside radius 4, height 4, lower round .25 and upper round .35, cut by radial slot y \u00b1.4. Four bounded noncircular plane/torus intersections."
     },
+    "screw_groove": {
+      "filename": "synthetic_screw_groove.step",
+      "local_step": "fixtures/synthetic_screw_groove.step",
+      "sha256": "a3d2e93d7d8b0e91a20a64f323b226201466c16f316f20a281b89d2cbecf3d41",
+      "source_note": "Independent dimensions: 5-turn exact rational screw, pitch 1 mm, mouth radius 3.5 mm, root radius 2.8 mm, 0.6 mm meridian opening, 0.8 mm chamfered stock ends. Authored by the native analytic stock partition generator; OCCT independently validates the closed solid."
+    },
     "screw_tool": {
       "filename": "synthetic_screw_tool.step",
       "local_step": "fixtures/synthetic_screw_tool.step",

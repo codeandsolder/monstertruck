@@ -12,6 +12,37 @@ pub const DRAFTED_ROUND_RELIEFS: &[u8] =
 pub const SPHERICAL_RELIEFS: &[u8] =
     include_bytes!("../validation/fixtures/synthetic_split_spherical_reliefs.step");
 
+pub const SCREW_GROOVE: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_screw_groove.step");
+
+/// The independently authored groove consists of three rational screw
+/// strips. Derive their source identities from the authored surface kind,
+/// not from STEP entity ordering or the screw recognizer's candidate list.
+pub fn authored_screw_strip_faces(entities: &[step_p21::ast::EntityInstance]) -> Result<Vec<u64>> {
+    use step_p21::ast::EntityInstance;
+    let solid_id = authored_solid_id(entities)?;
+    let index = crate::step_graph::build_index(entities);
+    let faces = crate::brep::strict_closed_shell_faces(solid_id, entities, &index)
+        .map_err(anyhow::Error::msg)?;
+    let mut strips = faces
+        .into_iter()
+        .filter(|&face| {
+            crate::brep::face_surface(face, entities, &index)
+                .and_then(|surface| index.get(&surface))
+                .is_some_and(|&ordinal| {
+                    matches!(&entities[ordinal], EntityInstance::Complex { subsuper, .. }
+                        if subsuper.0.iter().any(|record| record.name == "RATIONAL_B_SPLINE_SURFACE"))
+                })
+        })
+        .collect::<Vec<_>>();
+    strips.sort_unstable();
+    ensure!(
+        strips.len() == 3,
+        "authored screw has three rational strips"
+    );
+    Ok(strips)
+}
+
 pub fn authored_solid_id(entities: &[step_p21::ast::EntityInstance]) -> Result<u64> {
     let ids = crate::brep::manifold_solid_ids(entities);
     let &[solid_id] = ids.as_slice() else {
