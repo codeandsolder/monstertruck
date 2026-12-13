@@ -4,12 +4,12 @@
 )]
 
 use super::{
-    Bound, Bounded, BoundedCurve, BoundingBox, BsplineCurve, Concat, ConcatError, ControlPoint,
-    CurveCollector, CurveParameter, Cut, Deserialize, EuclideanSpace, HashGen, Homogeneous,
-    InnerSpace, Invertible, KERNEL_EPSILON, KnotVector, MetricSpace, Origin, ParameterDivision1D,
-    ParameterRange, ParameterTransform, ParametricCurve, Result, SearchNearestParameter,
-    SearchParameter, SearchParameterHint1D, Tolerance, Transform, Transformed, Zero, algo,
-    gaussian_elimination, inv_or_zero, search_curve_with_hint,
+    BasisWindow, Bound, Bounded, BoundedCurve, BoundingBox, BsplineCurve, Concat, ConcatError,
+    ControlPoint, CurveCollector, CurveDerivatives, CurveParameter, Cut, Deserialize,
+    EuclideanSpace, HashGen, Homogeneous, InnerSpace, Invertible, KERNEL_EPSILON, KnotVector,
+    MetricSpace, Origin, ParameterDivision1D, ParameterRange, ParameterTransform, ParametricCurve,
+    Result, SearchNearestParameter, SearchParameter, SearchParameterHint1D, Tolerance, Transform,
+    Transformed, Zero, algo, gaussian_elimination, inv_or_zero, search_curve_with_hint,
 };
 use crate::errors::Error;
 #[cfg(test)]
@@ -436,6 +436,33 @@ impl<V: Homogeneous> BsplineCurve<V> {
     }
 }
 
+impl<P: ControlPoint<f64>> BsplineCurve<P> {
+    #[inline]
+    fn sum_basis(&self, basis: &BasisWindow) -> P::Diff {
+        self.control_points[basis.start_index()..]
+            .iter()
+            .zip(basis.values())
+            .fold(P::Diff::zero(), |sum, (&point, &weight)| {
+                sum + point.to_vec() * weight
+            })
+    }
+
+    /// Fused homogeneous derivatives for common fixed-order callers.
+    #[inline]
+    pub(super) fn derivative_window<const N: usize>(&self, t: f64) -> [P::Diff; N] {
+        if self.knot_vec.range_length().is_zero() {
+            let mut output = [P::Diff::zero(); N];
+            if let Some(value) = output.first_mut() {
+                *value = self.derivative_n(0, t);
+            }
+            return output;
+        }
+        self.knot_vec
+            .basis_derivatives_unchecked::<N>(self.degree(), t)
+            .map(|basis| self.sum_basis(&basis))
+    }
+}
+
 impl<P: ControlPoint<f64>> ParametricCurve for BsplineCurve<P> {
     type Point = P;
     type Vector = P::Diff;
@@ -454,11 +481,22 @@ impl<P: ControlPoint<f64>> ParametricCurve for BsplineCurve<P> {
             let basis = self
                 .knot_vec
                 .bspline_basis_functions_unchecked(self.degree(), n, t);
-            self.control_points[basis.start_index()..]
-                .iter()
-                .zip(basis.values())
-                .fold(P::Diff::zero(), |sum, (&p, &b)| sum + p.to_vec() * b)
+            self.sum_basis(&basis)
         }
+    }
+    fn derivatives(&self, n: usize, t: f64) -> CurveDerivatives<P::Diff> {
+        let mut output = CurveDerivatives::new(n);
+        if self.knot_vec.range_length().is_zero() || output.max_order() == 0 {
+            output[0] = self.derivative_n(0, t);
+            return output;
+        }
+        let windows = self
+            .knot_vec
+            .basis_derivative_windows(self.degree(), output.max_order(), t);
+        for (result, basis) in output.iter_mut().zip(&windows) {
+            *result = self.sum_basis(basis);
+        }
+        output
     }
     #[inline]
     fn evaluate(&self, t: f64) -> P { P::from_vec(self.derivative_n(0, t)) }
