@@ -8,7 +8,7 @@ use std::{cell::OnceCell, collections::BTreeMap, num::NonZeroU32};
 use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
-mod wasm;
+pub mod wasm;
 
 mod budget;
 pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel, ReprojectedCut};

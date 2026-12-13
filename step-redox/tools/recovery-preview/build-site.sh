@@ -50,10 +50,10 @@ fi
 mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
-cp "$tool/web/"{index.html,style.css,app.js,lod.html,lod.css,lod.js} "$staging/"
+cp "$tool/web/"{index.html,style.css,app.js,lod.html,lod.css} "$staging/"
 # Trunk supplies the generated ES-module worker bootstraps.
 trunk build --config "$tool/Trunk.toml" --release --locked --dist "$staging/workers"
-for name in recovery-worker lod-worker; do
+for name in recovery-worker lod-worker lod-app; do
     for extension in .js _bg.wasm _loader.js; do
         mv "$staging/workers/$name$extension" "$staging/"
     done
