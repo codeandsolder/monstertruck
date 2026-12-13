@@ -15,7 +15,7 @@ use crate::{
 use rustc_hash::FxHashMap as HashMap;
 
 /// Connectivity of corner occurrences identified by seam gluing.
-fn root(parents: &mut [usize], mut corner: usize) -> usize {
+const fn root(parents: &mut [usize], mut corner: usize) -> usize {
     while parents[corner] != corner {
         parents[corner] = parents[parents[corner]];
         corner = parents[corner];
@@ -23,7 +23,7 @@ fn root(parents: &mut [usize], mut corner: usize) -> usize {
     corner
 }
 
-fn join(parents: &mut [usize], a: usize, b: usize) {
+const fn join(parents: &mut [usize], a: usize, b: usize) {
     let a = root(parents, a);
     let b = root(parents, b);
     parents[a] = b;
