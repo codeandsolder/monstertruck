@@ -358,10 +358,28 @@ pub fn authored_offset_strap_caps() -> Result<(u64, [[u64; 2]; 4])> {
             ([0., 0., 1.], 0.9),
         ],
     )?;
-    let [a, b, c, d, e, f, g, h] = caps.as_slice() else {
+    let [
+        out_lower,
+        out_upper,
+        slope_lower,
+        slope_upper,
+        in_lower,
+        in_upper,
+        width_lower,
+        width_upper,
+    ] = caps.as_slice()
+    else {
         anyhow::bail!("expected eight independent S-bend cap planes");
     };
-    Ok((solid, [[*a, *b], [*c, *d], [*e, *f], [*g, *h]]))
+    Ok((
+        solid,
+        [
+            [*out_lower, *out_upper],
+            [*slope_lower, *slope_upper],
+            [*in_lower, *in_upper],
+            [*width_lower, *width_upper],
+        ],
+    ))
 }
 
 pub fn authored_ruled_bend_faces() -> Result<(u64, [u64; 2], Vec<u64>)> {
