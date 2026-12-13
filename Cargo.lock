@@ -3411,6 +3411,7 @@ dependencies = [
  "monstertruck-topology",
  "num-traits",
  "rayon",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
