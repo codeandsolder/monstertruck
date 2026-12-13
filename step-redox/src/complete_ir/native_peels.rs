@@ -488,6 +488,49 @@ mod tests {
         Ok((source, provenance, outcome))
     }
 
+    fn assert_authored_screw_chamfers(model: &CadModel) -> Result<()> {
+        // A replayed treatment must describe an actual authored rim,
+        // not an unrelated or zero-sized operation inserted into the DAG.
+        let chamfer_edges = model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let CadNode::EdgeTreatment {
+                    profile: EdgeTreatmentProfile::Chamfer,
+                    edges,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                Some(edges)
+            })
+            .flatten();
+        let mut count = 0;
+        for edge in chamfer_edges {
+            count += 1;
+            let (EdgeSelector::Circle {
+                center_mm,
+                radius_mm,
+                ..
+            }
+            | EdgeSelector::CircleArc {
+                center_mm,
+                radius_mm,
+                ..
+            }) = &edge.selector
+            else {
+                anyhow::bail!("expected a circular stock rim");
+            };
+            assert!((edge.radius_mm - 0.8).abs() < 1e-8);
+            assert!((radius_mm - 3.5).abs() < 1e-8);
+            assert!(center_mm[0].hypot(center_mm[1]) < 1e-8);
+            assert!((center_mm[2] - 1.).abs() < 1e-8 || (center_mm[2] - 5.).abs() < 1e-8);
+        }
+        ensure!(count > 0, "expected an explicit replayed chamfer");
+        Ok(())
+    }
+
     #[test]
     fn authored_screw_and_chamfer_journal_preserves_source() -> Result<()> {
         // The chamfered stock has a valid direct revolved representation.
@@ -551,48 +594,7 @@ mod tests {
             replayed.source,
             CadFragmentSource::ScrewGrooveComposite { .. }
         ));
-        // A replayed treatment must describe an actual authored rim,
-        // not an unrelated or zero-sized operation inserted into the DAG.
-        let chamfer_edges = replayed
-            .model
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                let CadNode::EdgeTreatment {
-                    profile: EdgeTreatmentProfile::Chamfer,
-                    edges,
-                    ..
-                } = node
-                else {
-                    return None;
-                };
-                Some(edges)
-            })
-            .flatten()
-            .collect::<Vec<_>>();
-        ensure!(
-            !chamfer_edges.is_empty(),
-            "expected an explicit replayed chamfer"
-        );
-        for edge in chamfer_edges {
-            let (EdgeSelector::Circle {
-                center_mm,
-                radius_mm,
-                ..
-            }
-            | EdgeSelector::CircleArc {
-                center_mm,
-                radius_mm,
-                ..
-            }) = &edge.selector
-            else {
-                anyhow::bail!("expected a circular stock rim");
-            };
-            assert!((edge.radius_mm - 0.8).abs() < 1e-8);
-            assert!((radius_mm - 3.5).abs() < 1e-8);
-            assert!(center_mm[0].hypot(center_mm[1]) < 1e-8);
-            assert!((center_mm[2] - 1.).abs() < 1e-8 || (center_mm[2] - 5.).abs() < 1e-8);
-        }
+        assert_authored_screw_chamfers(&replayed.model)?;
         let rebuilt = kernel.evaluate(&replayed.model, replayed.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
         assert!(proof.matches_evaluated_boundary(&rebuilt)?);
