@@ -108,14 +108,25 @@ impl<'a, 'd> ShellBuilder<'a, 'd> {
     /// nowhere to put them, and converting only the faces would hand back fewer
     /// entities than the shell holds without saying so.
     pub(super) fn add_shell(&mut self, shell: &IrShell) -> Result<()> {
-        if !shell.wire_edges().is_empty() || !shell.free_vertices().is_empty() {
+        if !shell.members.is_empty() {
             return Err(crate::Error::UnsupportedBodyKind {
                 format: self.context.format,
-                kind: "shell with wire edges or free vertices",
+                kind: if shell.subds().next().is_some() {
+                    "shell with subdivision cages"
+                } else {
+                    "shell with wire edges or free vertices"
+                },
             });
         }
-        for face in shell.faces() {
-            let face = self.context.face(face.as_str())?;
+        for &face in self
+            .context
+            .children
+            .complete_shell_faces(&shell.id)
+            .ok_or_else(|| {
+                self.context
+                    .malformed(format!("shell {} has unstated faces", shell.id))
+            })?
+        {
             let face = self.build_face(face)?;
             self.faces.push(face);
         }
@@ -144,11 +155,15 @@ impl<'a, 'd> ShellBuilder<'a, 'd> {
         // one. The flag is therefore `sense != reversed`, and it also decides
         // which sense the STORED boundaries are in (below).
         let orientation = (face.sense == Sense::Forward) != oriented.reversed;
-        // `FaceLoops::iter` yields a classified face's outer loop FIRST, which
+        // `FaceBoundary::iter` yields a classified face's outer loop FIRST, which
         // is where `Face::try_new` reads the outer boundary; an unclassified
         // face keeps source order. So the order is taken as given.
-        let mut boundaries = Vec::with_capacity(face.loops.len());
-        for identifier in &face.loops {
+        let loops = face.loops.boundary().ok_or_else(|| {
+            self.context
+                .malformed(format!("face {} has an unstated boundary", face.id))
+        })?;
+        let mut boundaries = Vec::with_capacity(loops.len());
+        for identifier in loops.iter() {
             let ring = self.context.boundary_loop(identifier.as_str())?;
             let LoopBoundary::Ring(ring) = &ring.boundary else {
                 // A loop that is one vertex is a surface singularity -- a pole,
@@ -212,8 +227,15 @@ impl<'a, 'd> ShellBuilder<'a, 'd> {
             return Ok(*index);
         }
         let edge = self.context.edge(identifier)?;
-        let front = self.intern_vertex(edge.start.as_str())?;
-        let back = self.intern_vertex(edge.end.as_str())?;
+        let ends = edge
+            .ends
+            .as_ref()
+            .ok_or(crate::Error::UnsupportedCurveKind {
+                format: self.context.format,
+                kind: "closed edge without vertices",
+            })?;
+        let front = self.intern_vertex(ends.start.as_str())?;
+        let back = self.intern_vertex(ends.end.as_str())?;
         let Some(carrier) = edge.curve() else {
             // An edge with no attributed curve is a tolerant or degenerate edge.
             // There is no geometry to convert and inventing a line between the

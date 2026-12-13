@@ -57,7 +57,10 @@ fn an_empty_document_reports_no_geometry_rather_than_an_empty_list() {
 #[test]
 fn cadmpegs_own_unit_cube_converts_to_a_closed_solid() {
     let ir = examples::unit_cube().expect("cadmpeg's own example document builds");
-    assert!(!ir.model.bodies.is_empty(), "the example must carry a body");
+    assert!(
+        !ir.geometry.bodies.is_empty(),
+        "the example must carry a body"
+    );
 
     let bodies = to_bodies(&ir, "IGES").expect("cadmpeg's unit cube must convert");
     assert_eq!(bodies.len(), 1, "one body in, one body out");
@@ -104,20 +107,20 @@ fn cadmpegs_own_unit_cube_converts_to_a_closed_solid() {
 fn a_reversed_face_sense_still_extracts_closed() {
     let mut ir = examples::unit_cube().expect("cadmpeg's own example document builds");
     let face_index = ir
-        .model
+        .geometry
         .faces
         .iter()
         .position(|face| face.name.as_deref() == Some("bottom face"))
         .expect("the example names its bottom face");
-    let surface_id = ir.model.faces[face_index].surface.clone();
+    let surface_id = ir.geometry.faces[face_index].surface.clone();
     let surface_index = ir
-        .model
+        .geometry
         .surfaces
         .iter()
         .position(|surface| surface.id == surface_id)
         .expect("the face names a surface it has");
     let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) =
-        &ir.model.surfaces[surface_index].geometry
+        &ir.geometry.surfaces[surface_index].geometry
     else {
         panic!("the example's faces are planes");
     };
@@ -128,9 +131,9 @@ fn a_reversed_face_sense_still_extracts_closed() {
         *plane.frame().reference().as_raw(),
     )
     .expect("the negated axis is still perpendicular to the reference");
-    ir.model.surfaces[surface_index].geometry =
+    ir.geometry.surfaces[surface_index].geometry =
         SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(flipped));
-    ir.model.faces[face_index].sense = Sense::Reversed;
+    ir.geometry.faces[face_index].sense = Sense::Reversed;
 
     let bodies = to_bodies(&ir, "STEP").expect("the same cube, stated the other way, converts");
     let ImportedBody::Solid(solid) = &bodies[0] else {

@@ -25,7 +25,6 @@
 //! with the refusal arms they exercised.
 
 use cadmpeg_ir::eval::admission::EvaluationAdmission;
-use cadmpeg_ir::features::FinitePoint3;
 use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, EllipseCurve, LineCurve, PlaneSurface,
     SphereSurface, TorusSurface,
@@ -40,16 +39,14 @@ use cadmpeg_ir::geometry::{
     Surface as IrSurface, SurfaceGeometry,
 };
 use cadmpeg_ir::math::{Point3 as IrPoint3, Vector3 as IrVector3};
-use cadmpeg_ir::products::{
-    Occurrence, OccurrenceParent, ProductDefinition, ProductDefinitionKind, PrototypeReference,
-};
-use cadmpeg_ir::scalar::FiniteReal;
+use cadmpeg_ir::products::{Occurrence, ProductDefinition, ProductDefinitionKind, Storage};
 use cadmpeg_ir::topology::{
-    Body, BodyKind, Coedge, CoedgeUseCurve, Edge as IrEdge, EdgeCarrier, Face as IrFace, FaceLoops,
-    Loop as IrLoop, LoopBoundary, LoopRing, ParameterInterval, Point as IrPoint, Region, Sense,
-    Shell as IrShell, Vertex as IrVertex,
+    Body, BodyKind, Coedge, CoedgeUseCurve, Edge as IrEdge, EdgeCarrier, EdgeEnds, Face as IrFace,
+    FaceLoops, Loop as IrLoop, LoopBoundary, LoopRing, ParameterInterval, Point as IrPoint, Region,
+    Sense, Shell as IrShell, Vertex as IrVertex,
 };
 use cadmpeg_ir::transform::Transform as IrTransform;
+use cadmpeg_ir::units::FinitePoint3;
 use monstertruck_modeling::{
     BoundedCurve, Curve, EuclideanSpace, InnerSpace, MetricSpace, ParametricCurve,
     ParametricSurface, ParametricSurface3D, Point3, SearchParameter, Surface, Transform as _,
@@ -102,7 +99,7 @@ impl Builder {
     fn point(&mut self, x: f64, y: f64, z: f64) -> String {
         let id = self.id("point");
         self.ir
-            .model
+            .geometry
             .points
             .push(IrPoint::new(ident(&id), finite(x, y, z), None));
         id
@@ -111,7 +108,7 @@ impl Builder {
     fn vertex(&mut self, x: f64, y: f64, z: f64) -> String {
         let point = self.point(x, y, z);
         let id = self.id("vertex");
-        self.ir.model.vertices.push(IrVertex {
+        self.ir.geometry.vertices.push(IrVertex {
             id: ident(&id),
             point: ident(&point),
             tolerance: None,
@@ -121,7 +118,7 @@ impl Builder {
 
     fn surface(&mut self, geometry: SurfaceGeometry) -> String {
         let id = self.id("surface");
-        self.ir.model.surfaces.push(IrSurface {
+        self.ir.geometry.surfaces.push(IrSurface {
             id: ident(&id),
             geometry,
             source_object: None,
@@ -131,7 +128,7 @@ impl Builder {
 
     fn curve(&mut self, geometry: CurveGeometry) -> String {
         let id = self.id("curve");
-        self.ir.model.curves.push(IrCurve {
+        self.ir.geometry.curves.push(IrCurve {
             id: ident(&id),
             geometry,
             parameter_range: None,
@@ -148,11 +145,10 @@ impl Builder {
         range: Option<[f64; 2]>,
     ) -> String {
         let id = self.id("edge");
-        self.ir.model.edges.push(IrEdge {
+        self.ir.geometry.edges.push(IrEdge {
             id: ident(&id),
             carrier: EdgeCarrier::new(curve.map(ident), range).expect("an admitted carrier"),
-            start: ident(start),
-            end: ident(end),
+            ends: Some(EdgeEnds::new(ident(start), ident(end))),
             tolerance: None,
         });
         id
@@ -173,7 +169,7 @@ impl Builder {
         let loop_id = self.id("loop");
         let coedge_ids: Vec<String> = (0..edges.len()).map(|_| self.id("coedge")).collect();
         for (position, (edge, sense)) in edges.iter().enumerate() {
-            self.ir.model.coedges.push(Coedge {
+            self.ir.geometry.coedges.push(Coedge {
                 id: ident(&coedge_ids[position]),
                 owner_loop: ident(&loop_id),
                 edge: ident(edge),
@@ -185,7 +181,7 @@ impl Builder {
                 use_curve: None,
             });
         }
-        self.ir.model.loops.push(IrLoop {
+        self.ir.geometry.loops.push(IrLoop {
             id: ident(&loop_id),
             face: ident(face),
             boundary: LoopBoundary::Ring(
@@ -217,42 +213,33 @@ impl Builder {
         let body = self.id("body");
         let region = self.id("region");
         let shell = self.id("shell");
-        let face_ids = faces.iter().map(|face| face.id.clone()).collect::<Vec<_>>();
-        self.ir.model.faces.extend(faces);
-        let shell_entity = if face_ids.is_empty() {
-            // A shell must own something; a wire body's owns a free vertex.
+        let shell_entity = if faces.is_empty() {
             let vertex = self.vertex(0.0, 0.0, 0.0);
-            IrShell::new(
-                ident(&shell),
-                ident(&region),
-                Vec::new(),
-                Vec::new(),
-                vec![ident(&vertex)],
-            )
+            IrShell::with_free_vertex(ident(&shell), ident(&region), ident(&vertex))
         } else {
-            IrShell::new(
-                ident(&shell),
-                ident(&region),
-                face_ids,
-                Vec::new(),
-                Vec::new(),
-            )
-        }
-        .expect("a nonempty shell");
-        self.ir.model.shells.push(shell_entity);
-        self.ir.model.regions.push(Region {
-            id: ident(&region),
-            body: ident(&body),
-            shells: vec![ident(&shell)],
-        });
-        self.ir.model.bodies.push(Body {
+            IrShell::new(ident(&shell), ident(&region))
+        };
+        self.ir
+            .geometry
+            .faces
+            .extend(faces.into_iter().map(|mut face| {
+                face.shell = ident(&shell);
+                face
+            }));
+        self.ir.geometry.shells.push(shell_entity);
+        self.ir.geometry.regions.push(Region::new(
+            ident(&region),
+            ident(&body),
+            vec![ident(&shell)],
+        ));
+        self.ir.geometry.bodies.push(Body {
             id: ident(&body),
             kind,
-            regions: vec![ident(&region)],
             transform: None,
             name: None,
             color: None,
             visible: None,
+            unstated: None,
         });
         body
     }
@@ -484,7 +471,7 @@ fn a_reversed_coedge_flips_the_edge_use_and_not_the_shared_curve() {
 #[test]
 fn a_reversed_face_sense_becomes_the_faces_orientation_flag() {
     let mut builder = triangle_sheet();
-    builder.ir.model.faces[0].sense = Sense::Reversed;
+    builder.ir.geometry.faces[0].sense = Sense::Reversed;
     let bodies = builder.convert().expect("the triangle converts");
     let sheet = sheet_of(&bodies);
     assert!(!sheet.faces[0].orientation);
@@ -504,7 +491,7 @@ fn a_reversed_face_sense_becomes_the_faces_orientation_flag() {
 #[test]
 fn a_reversed_face_sense_reverses_the_stored_boundary_with_it() {
     let mut builder = triangle_sheet();
-    builder.ir.model.faces[0].sense = Sense::Reversed;
+    builder.ir.geometry.faces[0].sense = Sense::Reversed;
     let bodies = builder.convert().expect("the triangle converts");
     let face = &sheet_of(&bodies).faces[0];
     assert!(!face.orientation);
@@ -531,7 +518,7 @@ fn a_reversed_face_sense_reverses_the_stored_boundary_with_it() {
 #[test]
 fn a_mirrored_body_keeps_every_face_outward() {
     let mut ir = cadmpeg_ir::examples::unit_cube().expect("cadmpeg's cube builds");
-    ir.model.bodies[0].transform = Some(
+    ir.geometry.bodies[0].transform = Some(
         IrTransform::affine([
             [-1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -579,7 +566,7 @@ fn a_mirrored_body_keeps_every_face_outward() {
 #[test]
 fn a_singular_body_placement_is_refused_by_name() {
     let mut ir = cadmpeg_ir::examples::unit_cube().expect("cadmpeg's cube builds");
-    ir.model.bodies[0].transform = Some(
+    ir.geometry.bodies[0].transform = Some(
         IrTransform::affine([
             [0.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
@@ -618,7 +605,7 @@ fn a_classified_outer_loop_is_put_first() {
             .iter()
             .map(|(x, y)| builder.vertex(*x, *y, 0.0))
             .collect();
-        let face_id = builder.ir.model.faces[0].id.to_string();
+        let face_id = builder.ir.geometry.faces[0].id.to_string();
         let mut edges = Vec::new();
         for index in 0..3 {
             let (from, to) = (corners[index], corners[(index + 1) % 3]);
@@ -633,10 +620,15 @@ fn a_classified_outer_loop_is_put_first() {
         }
         builder.ring(&face_id, &edges)
     };
-    let outer = builder.ir.model.faces[0].loops.to_vec()[0].clone();
+    let outer = builder.ir.geometry.faces[0]
+        .loops
+        .boundary()
+        .expect("complete loops")
+        .to_vec()[0]
+        .clone();
     // The inner ring was BUILT first in the loop table's order of discovery
     // here; the face's classification is what must decide.
-    builder.ir.model.faces[0].loops = FaceLoops::classified(outer, vec![ident(&inner)]);
+    builder.ir.geometry.faces[0].loops = FaceLoops::classified(outer, vec![ident(&inner)]);
     let bodies = builder.convert().expect("the two-loop face converts");
     let sheet = sheet_of(&bodies);
     assert_eq!(sheet.faces[0].boundaries.len(), 2);
@@ -803,8 +795,8 @@ fn assert_face_faces_like_the_source(
         .map(|&(u, v)| ir_oriented_normal(&geometry, sense, u, v))
         .collect();
     let mut builder = triangle_sheet();
-    builder.ir.model.surfaces[0].geometry = geometry;
-    builder.ir.model.faces[0].sense = sense;
+    builder.ir.geometry.surfaces[0].geometry = geometry;
+    builder.ir.geometry.faces[0].sense = sense;
     let bodies = builder.convert().expect("the face converts");
     let face = &sheet_of(&bodies).faces[0];
     for (&(u, v), (point, expected)) in samples.iter().zip(expected_samples) {
@@ -1314,13 +1306,15 @@ fn periodic_and_unclamped_nurbs_surfaces_map_exactly() {
 fn procedural_triangle(cache: Option<SolvedSurfaceGeometry>, fit: Option<f64>) -> Builder {
     use cadmpeg_ir::geometry::surface_payloads::SumSurfaceConstruction;
     use cadmpeg_ir::geometry::{
-        CacheContract, LegacyCache, ProceduralSurface, ProceduralSurfaceDefinition,
+        ProceduralSurface,
+        legacy_cache::{CacheContract, LegacyCache},
+        procedural_surfaces::ProceduralSurfaceDefinition,
     };
     let mut builder = triangle_sheet();
     let construction = builder.id("procedural-surface");
     let (u, v) = (
-        builder.ir.model.curves[0].id.clone(),
-        builder.ir.model.curves[2].id.clone(),
+        builder.ir.geometry.curves[0].id.clone(),
+        builder.ir.geometry.curves[2].id.clone(),
     );
     let mut definition = ProceduralSurfaceDefinition::Sum(
         SumSurfaceConstruction::try_new(
@@ -1336,13 +1330,13 @@ fn procedural_triangle(cache: Option<SolvedSurfaceGeometry>, fit: Option<f64>) -
             .set_legacy_cache(Some(LegacyCache::try_new(fit).unwrap()))
             .unwrap();
     }
-    builder.ir.model.surfaces[0].geometry = SurfaceGeometry::Procedural {
+    builder.ir.geometry.surfaces[0].geometry = SurfaceGeometry::Procedural {
         construction: ident(&construction),
         cache,
     };
     builder
         .ir
-        .model
+        .geometry
         .procedural_surfaces
         .push(ProceduralSurface::new(
             ident(&construction),
@@ -1382,12 +1376,12 @@ fn a_procedural_carrier_uses_its_exact_cache_and_ignores_the_construction() {
 /// construction is not replayed. The surface arm had a row; this one did not.
 #[test]
 fn a_procedural_curve_uses_its_exact_cache_and_ignores_the_construction() {
-    use cadmpeg_ir::geometry::{ProceduralCurve, ProceduralCurveDefinition};
+    use cadmpeg_ir::geometry::{ProceduralCurve, procedural_curves::ProceduralCurveDefinition};
     let mut builder = triangle_sheet();
     let construction = builder.id("procedural-curve");
     builder
         .ir
-        .model
+        .geometry
         .procedural_curves
         .push(ProceduralCurve::new(
             ident(&construction),
@@ -1417,7 +1411,9 @@ fn a_procedural_curve_uses_its_exact_cache_and_ignores_the_construction() {
 /// with no cache would have to be replayed. Both are refused by name.
 #[test]
 fn a_procedural_curve_with_a_fitted_or_absent_cache_is_refused_by_name() {
-    use cadmpeg_ir::geometry::{LegacyCache, ProceduralCurve, ProceduralCurveDefinition};
+    use cadmpeg_ir::geometry::{
+        ProceduralCurve, legacy_cache::LegacyCache, procedural_curves::ProceduralCurveDefinition,
+    };
     for (cache, definition, expected) in [
         (
             None,
@@ -1439,7 +1435,7 @@ fn a_procedural_curve_with_a_fitted_or_absent_cache_is_refused_by_name() {
         let construction = builder.id("procedural-curve");
         builder
             .ir
-            .model
+            .geometry
             .procedural_curves
             .push(ProceduralCurve::new(ident(&construction), definition));
         let geometry = CurveGeometry::Procedural {
@@ -1519,13 +1515,44 @@ fn a_mixed_dimensional_body_is_refused_by_name() {
     );
 }
 
+#[test]
+fn partial_boundaries_are_not_returned_as_complete_sheets() {
+    use cadmpeg_ir::topology::{RegionUnstated, Unstated};
+    let mark_partial: [fn(&mut Builder); 4] = [
+        |b| b.ir.geometry.bodies[0].unstated = Some(Unstated::Members),
+        |b| b.ir.geometry.regions[0].unstated = Some(RegionUnstated::Voids),
+        |b| b.ir.geometry.shells[0].unstated = Some(Unstated::Members),
+        |b| {
+            let loops = b.ir.geometry.faces[0]
+                .loops
+                .boundary()
+                .expect("complete loops")
+                .to_vec();
+            b.ir.geometry.faces[0].loops = FaceLoops::PartialUnspecified { loops };
+        },
+    ];
+    for mark in mark_partial {
+        let mut builder = triangle_sheet();
+        mark(&mut builder);
+        let imported = builder
+            .import()
+            .expect("partial body is reported as a refusal");
+        assert!(imported.bodies.is_empty());
+        assert_eq!(imported.refused.len(), 1);
+        assert!(matches!(
+            imported.refused[0].reason,
+            Error::MalformedGeometry { .. }
+        ));
+    }
+}
+
 /// A 0.6 shell can own wire edges beside its faces. Converting the faces alone
 /// would drop them without a word, so the shell is refused by name.
 #[test]
 fn a_shell_carrying_wire_edges_is_refused_rather_than_trimmed() {
     let mut builder = triangle_sheet();
-    let edge = builder.ir.model.edges[0].id.clone();
-    let shell = &mut builder.ir.model.shells[0];
+    let edge = builder.ir.geometry.edges[0].id.clone();
+    let shell = &mut builder.ir.geometry.shells[0];
     shell.add_wire_edge(edge);
     let error = builder
         .convert()
@@ -1649,7 +1676,7 @@ fn a_fitted_nurbs_surface_is_refused_rather_than_called_exact() {
         unreachable!()
     };
     net.set_cache_fit_tolerance(Some(
-        cadmpeg_ir::geometry::FitTolerance::try_new(1.0e-3).unwrap(),
+        cadmpeg_ir::geometry::legacy_cache::FitTolerance::try_new(1.0e-3).unwrap(),
     ));
     let error = convert_surface(&solved_surface(SolvedSurfaceGeometry::Nurbs(net)))
         .expect_err("a fit must be refused");
@@ -1749,7 +1776,7 @@ fn a_closed_circular_edge_without_a_parameter_range_converts() {
 #[test]
 fn an_edge_with_no_curve_is_refused_rather_than_straightened() {
     let mut builder = triangle_sheet();
-    builder.ir.model.edges[0].carrier = EdgeCarrier::Free;
+    builder.ir.geometry.edges[0].carrier = EdgeCarrier::Free;
     let error = builder.convert().expect_err("a curveless edge must fail");
     assert!(
         matches!(
@@ -1768,8 +1795,8 @@ fn an_edge_with_no_curve_is_refused_rather_than_straightened() {
 #[test]
 fn a_coedge_local_carrier_is_refused() {
     let mut builder = triangle_sheet();
-    let curve = builder.ir.model.curves[0].id.clone();
-    builder.ir.model.coedges[0].use_curve = Some(CoedgeUseCurve {
+    let curve = builder.ir.geometry.curves[0].id.clone();
+    builder.ir.geometry.coedges[0].use_curve = Some(CoedgeUseCurve {
         curve,
         parameter_range: ParameterInterval::new([0.0, 4.0]).unwrap(),
     });
@@ -1791,8 +1818,8 @@ fn a_coedge_local_carrier_is_refused() {
 #[test]
 fn a_singular_pole_boundary_is_refused() {
     let mut builder = triangle_sheet();
-    let vertex = builder.ir.model.vertices[0].id.clone();
-    builder.ir.model.loops[0].boundary = LoopBoundary::Vertex {
+    let vertex = builder.ir.geometry.vertices[0].id.clone();
+    builder.ir.geometry.loops[0].boundary = LoopBoundary::Vertex {
         vertex,
         pcurves: Vec::new(),
     };
@@ -1813,7 +1840,7 @@ fn a_singular_pole_boundary_is_refused() {
 #[test]
 fn a_dangling_reference_names_the_table_it_dangled_out_of() {
     let mut builder = triangle_sheet();
-    builder.ir.model.faces[0].surface = ident("test:model:surface#no-such-surface");
+    builder.ir.geometry.faces[0].surface = ident("test:model:surface#no-such-surface");
     let error = builder.convert().expect_err("a dangling surface must fail");
     assert!(
         matches!(
@@ -1848,7 +1875,7 @@ fn translation(x: f64, y: f64, z: f64) -> IrTransform {
 #[test]
 fn a_body_transform_moves_the_whole_body() {
     let mut builder = triangle_sheet();
-    builder.ir.model.bodies[0].transform = Some(translation(10.0, 20.0, 30.0));
+    builder.ir.geometry.bodies[0].transform = Some(translation(10.0, 20.0, 30.0));
     let bodies = builder.convert().expect("the placed triangle converts");
     let sheet = sheet_of(&bodies);
     assert!(sheet.vertices[0].distance(Point3::new(10.0, 20.0, 30.0)) < 1.0e-12);
@@ -1890,53 +1917,77 @@ fn a_row_major_transform_is_not_read_transposed() {
 
 fn definition(builder: &mut Builder, bodies: &[&str]) -> String {
     let id = builder.id("product");
-    builder
-        .ir
-        .model
-        .product_definitions
-        .push(ProductDefinition {
-            id: ident(&id),
-            kind: ProductDefinitionKind::Part,
-            source_name: None,
-            label: None,
-            description: None,
-            part_number: None,
-            bom_properties: std::collections::BTreeMap::new(),
-            bodies: bodies.iter().map(|body| ident(body)).collect(),
-            sketches: Vec::new(),
-            native_ref: None,
-        });
+    let mut definition = ProductDefinition::new(ident(&id), Storage::Embedded);
+    definition.kind = Some(ProductDefinitionKind::Part);
+    definition.bodies = bodies.iter().map(|body| ident(body)).collect();
+    builder.ir.model.product_definitions.push(definition);
     id
 }
 
 fn occurrence(
     builder: &mut Builder,
-    definition: &str,
+    prototype: &str,
     parent: Option<&str>,
     transform: IrTransform,
     scale: f64,
 ) -> String {
-    let id = builder.id("occurrence");
-    let scale = FiniteReal::new(scale).unwrap();
-    builder.ir.model.occurrences.push(Occurrence {
-        id: ident(&id),
-        prototype: PrototypeReference::Local {
-            definition: ident(definition),
-        },
-        parent: parent.map_or(OccurrenceParent::Root {}, |parent| {
-            OccurrenceParent::Occurrence {
-                occurrence: ident(parent),
+    let owner = match parent {
+        Some(id) => builder
+            .ir
+            .model
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.id.as_str() == id)
+            .expect("parent occurrence exists")
+            .prototype
+            .to_string(),
+        None => {
+            if let Some(root) = builder
+                .ir
+                .model
+                .product_definitions
+                .iter()
+                .find(|definition| definition.id.as_str() == "test:model:product#root")
+            {
+                root.id.to_string()
+            } else {
+                builder
+                    .ir
+                    .model
+                    .product_definitions
+                    .push(ProductDefinition::new(
+                        ident("test:model:product#root"),
+                        Storage::Embedded,
+                    ));
+                "test:model:product#root".to_owned()
             }
-        }),
-        ordinal: 0,
-        transform,
-        linked_prototype: None,
-        scale: [scale; 3],
-        name: None,
-        visible: None,
-        link: None,
-        native_ref: None,
-    });
+        }
+    };
+    let id = builder.id("occurrence");
+    let transform = transform
+        .compose(
+            IrTransform::affine([
+                [scale, 0.0, 0.0, 0.0],
+                [0.0, scale, 0.0, 0.0],
+                [0.0, 0.0, scale, 0.0],
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+    builder.ir.model.occurrences.push(Occurrence::new(
+        ident(&id),
+        ident(prototype),
+        Some(transform),
+    ));
+    builder
+        .ir
+        .model
+        .product_definitions
+        .iter_mut()
+        .find(|definition| definition.id.as_str() == owner)
+        .unwrap()
+        .occurrences
+        .push(ident(&id));
     id
 }
 
@@ -1949,12 +2000,12 @@ fn first_vertex(body: &ImportedBody) -> Point3 {
 
 /// An assembly that uses one part twice, through a sub-assembly placed at
 /// (100, 0, 0): the part's ONE body must come back twice, each at the full
-/// chain of placements down to it. Reading `model.bodies` alone returned it
+/// chain of placements down to it. Reading `geometry.bodies` alone returned it
 /// once, at its definition's origin -- the silent drop this replaces.
 #[test]
 fn an_instanced_part_appears_at_every_instance() {
     let mut builder = triangle_sheet();
-    let body = builder.ir.model.bodies[0].id.to_string();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
     let assembly = definition(&mut builder, &[]);
     let root = occurrence(
@@ -2005,8 +2056,8 @@ fn an_instanced_part_appears_at_every_instance() {
 #[test]
 fn a_body_placement_composes_under_its_occurrence() {
     let mut builder = triangle_sheet();
-    builder.ir.model.bodies[0].transform = Some(translation(0.0, 0.0, 5.0));
-    let body = builder.ir.model.bodies[0].id.to_string();
+    builder.ir.geometry.bodies[0].transform = Some(translation(0.0, 0.0, 5.0));
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
     occurrence(&mut builder, &part, None, translation(1.0, 0.0, 0.0), 1.0);
     let recovered = builder.import().expect("the placed part converts");
@@ -2021,7 +2072,7 @@ fn a_body_placement_composes_under_its_occurrence() {
 #[test]
 fn a_body_scale_composes_before_the_occurrence_rotation_and_translation() {
     let mut builder = triangle_sheet();
-    builder.ir.model.bodies[0].transform = Some(
+    builder.ir.geometry.bodies[0].transform = Some(
         IrTransform::affine([
             [2.0, 0.0, 0.0, 0.0],
             [0.0, 2.0, 0.0, 0.0],
@@ -2029,7 +2080,7 @@ fn a_body_scale_composes_before_the_occurrence_rotation_and_translation() {
         ])
         .expect("a uniform scale is affine"),
     );
-    let body = builder.ir.model.bodies[0].id.to_string();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
     occurrence(
         &mut builder,
@@ -2065,39 +2116,167 @@ fn an_unplaced_body_appears_once_where_it_is() {
     let recovered = triangle_sheet().import().expect("a lone body converts");
     assert_eq!(recovered.bodies.len(), 1);
     let mut builder = triangle_sheet();
-    let body = builder.ir.model.bodies[0].id.to_string();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     definition(&mut builder, &[&body]);
     let recovered = builder.import().expect("an unplaced definition converts");
     assert_eq!(recovered.bodies.len(), 1);
     assert!(first_vertex(&recovered.bodies[0]).distance(Point3::origin()) < 1.0e-12);
 }
 
-/// An occurrence with a per-axis scale is refused by name: the representation
-/// does not say how the scale composes with the transform, so any placement
-/// would be a guess. The OTHER instance of the same part still converts.
+/// An unstated placement is not a license to invent an identity transform.
 #[test]
-fn a_scaled_occurrence_is_refused_by_name_and_does_not_sink_the_others() {
+fn an_unplaced_occurrence_is_refused_without_losing_other_instances() {
     let mut builder = triangle_sheet();
-    let body = builder.ir.model.bodies[0].id.to_string();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
     occurrence(&mut builder, &part, None, translation(10.0, 0.0, 0.0), 1.0);
-    occurrence(&mut builder, &part, None, translation(0.0, 20.0, 0.0), 2.0);
+    occurrence(&mut builder, &part, None, translation(0.0, 20.0, 0.0), 1.0);
+    builder.ir.model.occurrences[1].transform = None;
     let recovered = builder.import().expect("the assembly converts");
-    assert_eq!(recovered.bodies.len(), 1, "{}", recovered.summary());
+    assert_eq!(recovered.bodies.len(), 1);
     assert_eq!(recovered.refused.len(), 1);
-    assert!(
-        matches!(
-            recovered.refused[0].reason,
-            Error::UnplaceableOccurrence {
-                kind: "scaled assembly occurrence",
-                ..
-            }
-        ),
-        "got {}",
-        recovered.refused[0].reason
+    assert!(matches!(
+        recovered.refused[0].reason,
+        Error::UnplaceableOccurrence {
+            kind: "missing assembly placement",
+            ..
+        }
+    ));
+    assert_eq!(recovered.total(), 2);
+}
+
+#[test]
+fn reused_subassembly_places_same_child_on_each_path() {
+    let mut builder = triangle_sheet();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
+    let part = definition(&mut builder, &[&body]);
+    let assembly = definition(&mut builder, &[]);
+    let left = occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(100.0, 0.0, 0.0),
+        1.0,
     );
-    assert!(recovered.refused[0].body.contains("occurrence"));
-    assert_eq!(recovered.total(), 2, "both instances are accounted for");
+    occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(-100.0, 0.0, 0.0),
+        2.0,
+    );
+    occurrence(
+        &mut builder,
+        &part,
+        Some(&left),
+        translation(5.0, 0.0, 0.0),
+        1.0,
+    );
+    let imported = builder.import().expect("reused assembly converts");
+    assert!(imported.refused.is_empty());
+    assert_eq!(imported.bodies.len(), 2);
+    assert!(first_vertex(&imported.bodies[0]).distance(Point3::new(105.0, 0.0, 0.0)) < 1e-12);
+    assert!(first_vertex(&imported.bodies[1]).distance(Point3::new(-90.0, 0.0, 0.0)) < 1e-12);
+}
+
+#[test]
+fn nested_instance_placement_override_affects_only_its_path() {
+    use cadmpeg_ir::design::selection::{OccurrencePath, PathStep, StepRef};
+    use cadmpeg_ir::products::NestedOverride;
+    let mut builder = triangle_sheet();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
+    let part = definition(&mut builder, &[&body]);
+    let assembly = definition(&mut builder, &[]);
+    let left = occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(100.0, 0.0, 0.0),
+        1.0,
+    );
+    occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(-100.0, 0.0, 0.0),
+        1.0,
+    );
+    let child = occurrence(
+        &mut builder,
+        &part,
+        Some(&left),
+        translation(5.0, 0.0, 0.0),
+        1.0,
+    );
+    builder.ir.model.occurrences[0]
+        .overrides
+        .push(NestedOverride {
+            path: OccurrencePath(vec![PathStep {
+                occurrence: StepRef::Occurrence(ident(&child)),
+                configuration: None,
+            }]),
+            transform: Some(translation(9.0, 0.0, 0.0)),
+            suppressed: None,
+            visible: None,
+            representation: None,
+        });
+    let imported = builder.import().expect("overridden assembly converts");
+    assert!(imported.refused.is_empty());
+    assert_eq!(imported.bodies.len(), 2);
+    assert!(first_vertex(&imported.bodies[0]).distance(Point3::new(109.0, 0.0, 0.0)) < 1e-12);
+    assert!(first_vertex(&imported.bodies[1]).distance(Point3::new(-95.0, 0.0, 0.0)) < 1e-12);
+}
+
+#[test]
+fn instance_body_replacement_preserves_other_paths() {
+    use cadmpeg_ir::design::selection::{OccurrencePath, PathStep, StepRef};
+    use cadmpeg_ir::products::InstanceBodies;
+    let mut builder = triangle_sheet();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
+    let part = definition(&mut builder, &[&body]);
+    let left = occurrence(&mut builder, &part, None, translation(100.0, 0.0, 0.0), 1.0);
+    occurrence(
+        &mut builder,
+        &part,
+        None,
+        translation(-100.0, 0.0, 0.0),
+        1.0,
+    );
+    let mut replacement = builder.ir.geometry.bodies[0].clone();
+    replacement.id = ident(&builder.id("body"));
+    replacement.transform = Some(translation(0.0, 8.0, 0.0));
+    let replacement_id = replacement.id.clone();
+    builder.ir.geometry.bodies.push(replacement);
+    builder
+        .ir
+        .model
+        .product_definitions
+        .iter_mut()
+        .find(|definition| definition.id.as_str() == "test:model:product#root")
+        .unwrap()
+        .instance_bodies
+        .push(InstanceBodies {
+            occurrence: OccurrencePath(vec![PathStep {
+                occurrence: StepRef::Occurrence(ident(&left)),
+                configuration: None,
+            }]),
+            bodies: vec![replacement_id],
+        });
+    let imported = builder.import().expect("replacement converts");
+    assert!(imported.refused.is_empty());
+    assert_eq!(imported.bodies.len(), 2);
+    assert!(
+        imported
+            .bodies
+            .iter()
+            .any(|body| first_vertex(body).distance(Point3::new(100.0, 8.0, 0.0)) < 1e-12)
+    );
+    assert!(
+        imported
+            .bodies
+            .iter()
+            .any(|body| first_vertex(body).distance(Point3::new(-100.0, 0.0, 0.0)) < 1e-12)
+    );
 }
 
 /// A body that fails to convert is refused ONCE, naming how many instances it
@@ -2105,8 +2284,8 @@ fn a_scaled_occurrence_is_refused_by_name_and_does_not_sink_the_others() {
 #[test]
 fn an_unconvertible_instanced_body_is_refused_for_all_its_instances() {
     let mut builder = triangle_sheet();
-    builder.ir.model.edges[0].carrier = EdgeCarrier::Free;
-    let body = builder.ir.model.bodies[0].id.to_string();
+    builder.ir.geometry.edges[0].carrier = EdgeCarrier::Free;
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
     occurrence(&mut builder, &part, None, translation(10.0, 0.0, 0.0), 1.0);
     occurrence(&mut builder, &part, None, translation(0.0, 20.0, 0.0), 1.0);
@@ -2120,14 +2299,15 @@ fn an_unconvertible_instanced_body_is_refused_for_all_its_instances() {
     );
 }
 
-/// An occurrence tree with a cycle places nothing honestly, so it fails the
+/// A definition graph with a cycle places nothing honestly, so it fails the
 /// document rather than any one body.
 #[test]
 fn an_occurrence_cycle_fails_the_document() {
     let mut builder = triangle_sheet();
-    let body = builder.ir.model.bodies[0].id.to_string();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
     let part = definition(&mut builder, &[&body]);
-    let first = builder.id("occurrence");
+    let assembly = definition(&mut builder, &[]);
+    let first = occurrence(&mut builder, &assembly, None, IrTransform::identity(), 1.0);
     let second = occurrence(
         &mut builder,
         &part,
@@ -2135,15 +2315,16 @@ fn an_occurrence_cycle_fails_the_document() {
         IrTransform::identity(),
         1.0,
     );
-    let mut looped = builder.ir.model.occurrences[0].clone();
-    looped.id = ident(&first);
-    looped.parent = OccurrenceParent::Occurrence {
-        occurrence: ident(&second),
-    };
-    builder.ir.model.occurrences.push(looped);
+    occurrence(
+        &mut builder,
+        &assembly,
+        Some(&second),
+        IrTransform::identity(),
+        1.0,
+    );
     let error = builder.import().expect_err("a cycle fails the document");
     assert!(
-        matches!(error, Error::MalformedGeometry { ref detail, .. } if detail.contains("occurrence tree")),
+        matches!(error, Error::MalformedGeometry { ref detail, .. } if detail.contains("definition graph")),
         "got {error}"
     );
 }
