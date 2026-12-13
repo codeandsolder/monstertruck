@@ -338,11 +338,33 @@ impl KnotVector {
         t: f64,
     ) -> [BasisWindow; N] {
         let total = self.len() - 1 - degree;
+        let mut windows = std::array::from_fn(|_| BasisWindow::empty(total));
+        self.fill_basis_derivatives(degree, t, &mut windows);
+        windows
+    }
+
+    /// Runtime-order counterpart of the fixed-size surface evaluator.
+    /// Polynomial ranks beyond the degree are identically zero.
+    pub(super) fn basis_derivative_windows(
+        &self,
+        degree: usize,
+        order: usize,
+        t: f64,
+    ) -> smallvec::SmallVec<[BasisWindow; 3]> {
+        let total = self.len() - 1 - degree;
+        let mut windows = smallvec::SmallVec::new();
+        windows.resize_with(order.min(degree) + 1, || BasisWindow::empty(total));
+        self.fill_basis_derivatives(degree, t, &mut windows);
+        windows
+    }
+
+    #[inline]
+    fn fill_basis_derivatives(&self, degree: usize, t: f64, windows: &mut [BasisWindow]) {
+        let total = self.len() - 1 - degree;
         let span = self.basis_span(t);
         let start = span.saturating_sub(degree);
-        let mut windows = std::array::from_fn(|_| BasisWindow::empty(total));
         let Some((value, derivatives)) = windows.split_first_mut() else {
-            return windows;
+            return;
         };
         // The value window is also the ordinary recurrence workspace. Write
         // derivative windows directly into their output slots; avoid moving
@@ -374,7 +396,6 @@ impl KnotVector {
             self.basis_step(&mut value.values, start, span, degree, t);
         }
         value.values.truncate(length);
-        windows
     }
 
     /// Owning splines have already validated finite, ordered knots. A
