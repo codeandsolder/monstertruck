@@ -349,7 +349,7 @@ mod monstertruck_adapter {
         BsplineSurface, Conic3D, Curve3D, DEFAULT_NUMERICAL_TOLERANCES, ElementarySurface,
         ExactParameterBoundary2D, KERNEL_EPSILON, Line, Matrix4, Point3, Processor, Surface,
         SweepSurface, Transform, TrimmedCurve, TryIntoHomogeneousBsplineSurface, UnitCircle,
-        Vector3, Vector4,
+        Vector3, Vector4, analytic_surface_carrier,
     };
     use monstertruck_io::step::load::{
         EntityLoadReport, LossCategory, LossReason, LossTally, ResolvedStepDocument,
@@ -550,55 +550,6 @@ mod monstertruck_adapter {
         [radial.x / length, radial.y / length, radial.z / length]
     }
 
-    /// Classify the full geometric carrier independently of trim and STEP
-    /// entity spelling. Line-generated sweep surfaces use the same analytic
-    /// identities as elementary cylinders/cones.
-    fn native_surface_certificate(surface: &Surface) -> Option<AnalyticCarrier> {
-        match surface {
-            Surface::Elementary(ElementarySurface::Plane(plane)) => AnalyticCarrier::plane(plane),
-            Surface::Elementary(ElementarySurface::Sphere(sphere)) => AnalyticCarrier::sphere_pose(
-                sphere.entity().0.center(),
-                sphere.entity().0.radius(),
-                *sphere.transform(),
-                sphere.orientation(),
-            ),
-            Surface::Elementary(ElementarySurface::CylindricalSurface(cylinder)) => {
-                AnalyticCarrier::linear_revolution(
-                    *cylinder.entity().entity_curve(),
-                    cylinder.entity().origin(),
-                    cylinder.entity().axis(),
-                    *cylinder.transform(),
-                    cylinder.orientation(),
-                )
-            }
-            Surface::Elementary(ElementarySurface::ConicalSurface(cone)) => {
-                AnalyticCarrier::linear_revolution(
-                    *cone.entity().entity_curve(),
-                    cone.entity().origin(),
-                    cone.entity().axis(),
-                    *cone.transform(),
-                    cone.orientation(),
-                )
-            }
-            Surface::Elementary(ElementarySurface::ToroidalSurface(torus)) => {
-                AnalyticCarrier::torus(torus)
-            }
-            Surface::Sweep(SweepSurface::RevolutionSurface(revolution)) => {
-                match revolution.entity().entity_curve() {
-                    Curve3D::Line(line) => AnalyticCarrier::linear_revolution(
-                        *line,
-                        revolution.entity().origin(),
-                        revolution.entity().axis(),
-                        *revolution.transform(),
-                        revolution.orientation(),
-                    ),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
     /// A transformed *planar* unit circle needs equal, orthogonal X/Y
     /// columns. The perpendicular Z column is irrelevant to its 3D locus:
     /// actual STEP placements commonly scale X/Y by the radius but leave Z
@@ -750,7 +701,7 @@ mod monstertruck_adapter {
         if let Some(support) = native_exact_sweep_surface(surface) {
             return support;
         }
-        let certificate = native_surface_certificate(surface);
+        let certificate = analytic_surface_carrier(surface);
         match certificate.map(AnalyticCarrier::support) {
             Some(AnalyticSupport::Plane { origin, .. }) => {
                 let Surface::Elementary(ElementarySurface::Plane(plane)) = surface else {

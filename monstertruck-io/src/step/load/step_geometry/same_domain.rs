@@ -1,4 +1,4 @@
-use super::{ElementarySurface, Surface};
+use super::{ElementarySurface, Surface, analytic_surface_carrier};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::*;
 use monstertruck_topology::repair::SurfaceDomainRelation;
@@ -8,41 +8,22 @@ use monstertruck_geometry::analytic_carrier::{
 };
 
 fn carrier(surface: &Surface) -> Option<AnalyticCarrier> {
-    match surface {
-        Surface::Elementary(ElementarySurface::Plane(plane)) => AnalyticCarrier::plane(plane),
-        Surface::Elementary(ElementarySurface::Sphere(sphere)) => AnalyticCarrier::sphere_pose(
-            sphere.entity().0.center(),
-            sphere.entity().0.radius(),
-            *sphere.transform(),
-            sphere.orientation(),
-        ),
-        Surface::Elementary(ElementarySurface::CylindricalSurface(revolution)) => {
-            let proof = AnalyticCarrier::linear_revolution(
-                *revolution.entity().entity_curve(),
-                revolution.entity().origin(),
-                revolution.entity().axis(),
-                *revolution.transform(),
-                revolution.orientation(),
-            )?;
+    // Same-domain topology normalization additionally requires an admitted
+    // elementary representation and agreement with its declared type.
+    let Surface::Elementary(elementary) = surface else {
+        return None;
+    };
+    let proof = analytic_surface_carrier(surface)?;
+    match elementary {
+        ElementarySurface::CylindricalSurface(_) => {
             matches!(proof.support(), AnalyticSupport::Cylinder { .. }).then_some(proof)
         }
-        Surface::Elementary(ElementarySurface::ConicalSurface(revolution)) => {
-            let proof = AnalyticCarrier::linear_revolution(
-                *revolution.entity().entity_curve(),
-                revolution.entity().origin(),
-                revolution.entity().axis(),
-                *revolution.transform(),
-                revolution.orientation(),
-            )?;
+        ElementarySurface::ConicalSurface(_) => {
             matches!(proof.support(), AnalyticSupport::Cone { .. }).then_some(proof)
         }
-        Surface::Elementary(ElementarySurface::ToroidalSurface(torus)) => {
-            AnalyticCarrier::torus(torus)
-        }
-        // A spline's net can prove coplanarity, but unless its UV Jacobian is
-        // certified to keep one sign everywhere it cannot supply a global
-        // oriented carrier. Keep that distinction at this boundary.
-        Surface::Bspline(_) | Surface::Nurbs(_) | Surface::Sweep(_) => None,
+        ElementarySurface::Plane(_)
+        | ElementarySurface::Sphere(_)
+        | ElementarySurface::ToroidalSurface(_) => Some(proof),
     }
 }
 
@@ -431,6 +412,29 @@ mod tests {
             ),
         ));
         assert!(carrier(&cylinder).is_none());
+    }
+
+    #[test]
+    fn carrier_recognition_is_distinct_from_same_domain_admission() {
+        use super::super::{Curve3D, SweepSurface};
+        let profile = Line(Point3::new(2.0, 0.0, 0.0), Point3::new(3.0, 0.0, 1.0));
+        let declared_cylinder = surface(ElementarySurface::CylindricalSurface(Processor::new(
+            RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z()),
+        )));
+        let generic_sweep = Surface::Sweep(SweepSurface::RevolutionSurface(Processor::new(
+            RevolutionSurface::by_revolution(
+                Curve3D::Line(profile),
+                Point3::origin(),
+                Vector3::unit_z(),
+            ),
+        )));
+        for source in [declared_cylinder, generic_sweep] {
+            assert!(matches!(
+                analytic_surface_carrier(&source).map(AnalyticCarrier::support),
+                Some(AnalyticSupport::Cone { .. })
+            ));
+            assert!(same_surface_domain(&source, &source, 1.0e-9, 1.0e-9).is_none());
+        }
     }
 
     #[test]

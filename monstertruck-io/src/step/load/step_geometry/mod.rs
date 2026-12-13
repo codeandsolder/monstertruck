@@ -543,6 +543,10 @@ mod from_pcurve {
     }
 }
 
+/// Exact oriented analytic carrier recognition.
+mod analytic_carrier;
+pub use analytic_carrier::analytic_surface_carrier;
+
 /// Analytic support equivalence for safe same-domain face normalization.
 mod same_domain;
 pub use same_domain::same_surface_domain;
