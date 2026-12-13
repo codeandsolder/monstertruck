@@ -79,8 +79,8 @@ rkyv = { version = "0.8", features = ["alloc"] }
 rclite = "0.4.2"
 rustc-hash = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-step-p21 = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "233badff5a32401a7729b2fd9cf3542f7ea39d0e", features = ["legacy-cad-encoding"] }
-step-schema-cad = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "233badff5a32401a7729b2fd9cf3542f7ea39d0e" }
+step-p21 = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "46f75432e1ceb1f9732349cb8fb827c48584a0d0", features = ["legacy-cad-encoding"] }
+step-schema-cad = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "46f75432e1ceb1f9732349cb8fb827c48584a0d0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"

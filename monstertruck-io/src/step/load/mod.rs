@@ -210,6 +210,14 @@ pub struct Table {
     pub entity_report: EntityLoadReport,
 }
 
+#[derive(Clone, Copy)]
+enum OrientedKind {
+    Edge,
+    Face,
+    OpenShell,
+    ClosedShell,
+}
+
 fn insert_decoded<'de, T: Deserialize<'de>>(
     table: &mut HashMap<u64, T>,
     id: u64,
@@ -275,7 +283,12 @@ impl Table {
 
     // Route a simple entity once. Ordinary holders use one common insertion
     // path; entities with CAD-specific projections keep named handlers.
-    fn push_simple_instance(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
+    fn push_simple_instance(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
         match record.name.as_str() {
             "CARTESIAN_POINT" => insert_decoded(&mut self.cartesian_point, id, record),
             "DIRECTION" => insert_decoded(&mut self.direction, id, record),
@@ -384,9 +397,14 @@ impl Table {
             "ITEM_DEFINED_TRANSFORMATION" => {
                 insert_decoded(&mut self.item_defined_transformation, id, &record.parameter)
             }
-            "ORIENTED_EDGE" => self.push_oriented_edge(id, record),
-            "ORIENTED_FACE" => self.push_oriented_face(id, record),
-            "ORIENTED_OPEN_SHELL" | "ORIENTED_CLOSED_SHELL" => self.push_oriented_shell(id, record),
+            "ORIENTED_EDGE" => self.push_oriented(id, instance, record, OrientedKind::Edge),
+            "ORIENTED_FACE" => self.push_oriented(id, instance, record, OrientedKind::Face),
+            "ORIENTED_OPEN_SHELL" => {
+                self.push_oriented(id, instance, record, OrientedKind::OpenShell)
+            }
+            "ORIENTED_CLOSED_SHELL" => {
+                self.push_oriented(id, instance, record, OrientedKind::ClosedShell)
+            }
             "MANIFOLD_SOLID_BREP" => self.push_manifold_solid(id, record),
             "DEFINITIONAL_REPRESENTATION" => self.push_definitional_representation(id, record),
             "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
@@ -414,56 +432,83 @@ impl Table {
         }
     }
 
-    fn push_oriented_edge(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() == 5
-        {
-            self.oriented_edge.insert(
-                id,
-                OrientedEdgeHolder {
-                    label: Deserialize::deserialize(&params[0])?,
-                    edge_element: Deserialize::deserialize(&params[3])?,
-                    orientation: Deserialize::deserialize(&params[4])?,
-                },
-            );
-        } else {
-            self.note_unexpected_shape("ORIENTED_EDGE", id, "a list of 5", &record.parameter);
-        }
-        Ok(())
-    }
-
-    fn push_oriented_face(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() == 4
-        {
-            self.oriented_face.insert(
-                id,
-                OrientedFaceHolder {
-                    label: Deserialize::deserialize(&params[0])?,
-                    face_element: Deserialize::deserialize(&params[2])?,
-                    orientation: Deserialize::deserialize(&params[3])?,
-                },
-            );
-        } else {
-            self.note_unexpected_shape("ORIENTED_FACE", id, "a list of 4", &record.parameter);
-        }
-        Ok(())
-    }
-
-    fn push_oriented_shell(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() == 4
-        {
-            self.oriented_shell.insert(
-                id,
-                OrientedShellHolder {
-                    label: Deserialize::deserialize(&params[0])?,
-                    shell_element: Deserialize::deserialize(&params[2])?,
-                    orientation: Deserialize::deserialize(&params[3])?,
-                },
-            );
-        } else {
-            self.note_unexpected_shape(&record.name, id, "a list of 4", &record.parameter);
+    fn push_oriented(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+        kind: OrientedKind,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{
+                oriented_closed_shell, oriented_edge, oriented_face, oriented_open_shell,
+                representation_item,
+            },
+        };
+        let (element, orientation, expected) = match kind {
+            OrientedKind::Edge => (
+                oriented_edge::EDGE_ELEMENT,
+                oriented_edge::ORIENTATION,
+                "a list of 5",
+            ),
+            OrientedKind::Face => (
+                oriented_face::FACE_ELEMENT,
+                oriented_face::ORIENTATION,
+                "a list of 4",
+            ),
+            OrientedKind::OpenShell => (
+                oriented_open_shell::OPEN_SHELL_ELEMENT,
+                oriented_open_shell::ORIENTATION,
+                "a list of 4",
+            ),
+            OrientedKind::ClosedShell => (
+                oriented_closed_shell::CLOSED_SHELL_ELEMENT,
+                oriented_closed_shell::ORIENTATION,
+                "a list of 4",
+            ),
+        };
+        let (Some(label), Some(element), Some(orientation)) = (
+            CAD_WIRE.attribute(instance, representation_item::NAME),
+            CAD_WIRE.attribute(instance, element),
+            CAD_WIRE.attribute(instance, orientation),
+        ) else {
+            self.note_unexpected_shape(&record.name, id, expected, &record.parameter);
+            return Ok(());
+        };
+        let label = Deserialize::deserialize(label)?;
+        let orientation = Deserialize::deserialize(orientation)?;
+        match kind {
+            OrientedKind::Edge => {
+                self.oriented_edge.insert(
+                    id,
+                    OrientedEdgeHolder {
+                        label,
+                        edge_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
+            OrientedKind::Face => {
+                self.oriented_face.insert(
+                    id,
+                    OrientedFaceHolder {
+                        label,
+                        face_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
+            OrientedKind::OpenShell | OrientedKind::ClosedShell => {
+                self.oriented_shell.insert(
+                    id,
+                    OrientedShellHolder {
+                        label,
+                        shell_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
         }
         Ok(())
     }
@@ -636,7 +681,9 @@ impl Table {
     /// entity cannot be decoded into its typed holder.
     pub fn push_instance(&mut self, instance: &EntityInstance) -> step_p21::error::Result<()> {
         match instance {
-            EntityInstance::Simple { id, record } => self.push_simple_instance(*id, record),
+            EntityInstance::Simple { id, record } => {
+                self.push_simple_instance(*id, instance, record)
+            }
             EntityInstance::Complex {
                 id,
                 subsuper: SubSuperRecord(records),
