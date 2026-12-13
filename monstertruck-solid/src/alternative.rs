@@ -60,6 +60,8 @@ where
     derive_method!(derivative, C0::Vector, t: f64);
     derive_method!(derivative_2, C0::Vector, t: f64);
     derive_method!(derivative_n, C0::Vector, n: usize, t: f64);
+    derive_method!(evaluate_with_first_derivative, (C0::Point, C0::Vector), t: f64);
+    derive_method!(evaluate_with_second_derivatives, (C0::Point, C0::Vector, C0::Vector), t: f64);
     derive_method!(
         parameter_range,
         (std::ops::Bound<f64>, std::ops::Bound<f64>),
