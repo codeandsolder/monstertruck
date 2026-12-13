@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     brep::{CurveSupport, FaceLoop, LinearExtrusionSupport, OrientedEdgeUse},
-    math3::{add, cross, dot, mul, norm, normalize, sub},
+    math3::{add, cross, dot, mul, norm, normalize, point_to_unit_line_distance, sub},
 };
 
 mod crop;
@@ -75,7 +75,7 @@ fn generator_role(
     }
     ends.into_iter().position(|end| {
         [edge.start_mm, edge.end_mm].into_iter().all(|point| {
-            let error = norm(cross(sub(point, end), axis));
+            let error = point_to_unit_line_distance(point, end, axis);
             error <= tolerance && error < separation / 2.
         })
     })
@@ -94,7 +94,7 @@ fn generators(
     {
         return None;
     }
-    let separation = norm(cross(sub(ends[1], ends[0]), axis));
+    let separation = point_to_unit_line_distance(ends[1], ends[0], axis);
     if separation <= POINT_Q_MM || !separation.is_finite() {
         return None;
     }

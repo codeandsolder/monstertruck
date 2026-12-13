@@ -3,7 +3,7 @@ use crate::{
     errors::Error,
     geom_impls::{self, ArcConnector, ExtrudeConnector, LineConnector, RevoluteConnector},
     topo_impls::connect_raw_wires,
-    topo_traits::{ClosedSweep, Connector, Mapped, MultiSweep, Sweep},
+    topo_traits::{Connector, Mapped, MultiSweep, Sweep, SweepClosure},
 };
 use monstertruck_core::tolerance::KERNEL_EPSILON;
 use monstertruck_geometry::prelude::*;
@@ -1123,67 +1123,31 @@ pub fn revolve<T, Swept>(
     division: usize,
 ) -> Result<Swept>
 where
-    T: ClosedSweep<Matrix4, ArcConnector, RevoluteConnector, Swept>,
+    T: MultiSweep<Matrix4, ArcConnector, RevoluteConnector, Swept>,
 {
     validate_revolve_parameters(origin, axis, sweep, division)?;
-    Ok(match sweep {
-        SweepAngle::Closed => whole_revolve(elem, origin, axis, division),
+    let (axis, angle, closure) = match sweep {
+        SweepAngle::Closed => (axis, PI * 2.0, SweepClosure::Closed),
         SweepAngle::Partial(angle) => {
-            let sign = f64::signum(angle);
-            partial_revolve(elem, origin, sign * axis, angle * sign, division)
+            let sign = angle.signum();
+            (sign * axis, angle * sign, SweepClosure::Open)
         }
-    })
-}
-
-fn partial_revolve<T: MultiSweep<Matrix4, ArcConnector, RevoluteConnector, Swept>, Swept>(
-    elem: &T,
-    origin: Point3,
-    axis: Vector3,
-    angle: f64,
-    division: usize,
-) -> Swept {
-    let mat0 = Matrix4::new_translation(&-origin.position_vector());
-    let mat1 = Matrix4::from_axis_angle(
-        &Unit::new_unchecked(axis),
-        angle / crate::usize_to_f64(division),
-    );
-    let mat2 = Matrix4::new_translation(&origin.position_vector());
-    let trsl = mat2 * mat1 * mat0;
-    elem.multi_sweep(
-        trsl,
+    };
+    let step = angle / crate::usize_to_f64(division);
+    let transform = Matrix4::new_translation(&origin.position_vector())
+        * Matrix4::from_axis_angle(&Unit::new_unchecked(axis), step)
+        * Matrix4::new_translation(&-origin.position_vector());
+    Ok(elem.multi_sweep(
+        transform,
         ArcConnector {
             origin,
             axis,
-            angle: angle / crate::usize_to_f64(division),
+            angle: step,
         },
         RevoluteConnector { origin, axis },
         division,
-    )
-}
-
-fn whole_revolve<T: ClosedSweep<Matrix4, ArcConnector, RevoluteConnector, Swept>, Swept>(
-    elem: &T,
-    origin: Point3,
-    axis: Vector3,
-    division: usize,
-) -> Swept {
-    let mat0 = Matrix4::new_translation(&-origin.position_vector());
-    let mat1 = Matrix4::from_axis_angle(
-        &Unit::new_unchecked(axis),
-        PI * 2.0 / crate::usize_to_f64(division),
-    );
-    let mat2 = Matrix4::new_translation(&origin.position_vector());
-    let trsl = mat2 * mat1 * mat0;
-    elem.closed_sweep(
-        trsl,
-        ArcConnector {
-            origin,
-            axis,
-            angle: PI * 2.0 / crate::usize_to_f64(division),
-        },
-        RevoluteConnector { origin, axis },
-        division,
-    )
+        closure,
+    ))
 }
 
 fn wire_endpoints_on_axis<C>(

@@ -9,8 +9,12 @@ use super::{
     seams, segment_patches, signed_plane_distance, source_edge_incidence, welded_source_polygons,
 };
 use crate::{KERNEL_EPSILON, Point3, Vector3};
+use monstertruck_geometry::analytic_carrier::canonical_direction;
 use monstertruck_mesh::PolygonMesh;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 mod circle_axes;
 mod curvature;
@@ -332,12 +336,12 @@ impl SourceProvenance {
     }
 }
 
-/// Reusable primitive-free geometric evidence for a source mesh.
+/// Immutable source geometry and feature observations, independent of support refinement.
 #[derive(Clone, Debug)]
-pub struct MeshEvidence {
+pub struct SourceMeshEvidence {
     /// Exactly welded source positions, except separately certified closed
     /// component vertices that retain distinct topological IDs at contacts.
-    pub positions: Vec<Point3>,
+    pub positions: Arc<Vec<Point3>>,
     /// Original source ownership and exact/optional normalization certificates.
     pub provenance: SourceProvenance,
     /// Boundary and dihedral source edges in canonical index order.
@@ -346,10 +350,6 @@ pub struct MeshEvidence {
     pub chains: Vec<CollinearChain>,
     /// Approximate direction groups with measured spatial relationships.
     pub parallel_bundles: Vec<ParallelBundle>,
-    /// Connected seed-anchored planar facet supports, including singletons.
-    pub planar_supports: Vec<PlanarSupport>,
-    /// Index into the planar-support list for each original source polygon.
-    pub source_planar_support: Vec<usize>,
     /// Compressed source polygon positions after exact welding and T-junction
     /// insertion. Complete polygon vertices remain available for spatial
     /// verification, not just vertices on neighboring support interfaces.
@@ -357,18 +357,29 @@ pub struct MeshEvidence {
     pub source_polygon_vertex_offsets: Vec<usize>,
     /// Flattened canonical source-position IDs, indexed by the offsets.
     pub source_polygon_vertex_indices: Vec<usize>,
-    /// Connected interfaces between different planar-support regions.
-    /// These are source topology facts and measurements, not designed seams.
-    pub support_interfaces: Vec<SupportInterface>,
-    /// Interface IDs incident to each region, retaining disconnected
-    /// interfaces between the same pair as distinct boundary components.
-    pub support_interface_indices: Vec<Vec<usize>>,
     /// Locally coplanar triangulation edges not included as features.
     pub suppressed_interior_edge_count: usize,
     /// Retained edges used by more than two source polygons.
     pub non_manifold_edge_count: usize,
     /// Retained two-face edges whose oriented source uses conflict.
     pub inconsistent_winding_edge_count: usize,
+}
+
+/// Reusable primitive-free geometric evidence with a refinable support partition.
+#[derive(Clone, Debug)]
+pub struct MeshEvidence {
+    /// Immutable geometry, incidence, and provenance shared between partitions.
+    pub source: Arc<SourceMeshEvidence>,
+    /// Connected seed-anchored planar facet supports, including singletons.
+    pub planar_supports: Vec<PlanarSupport>,
+    /// Index into the planar-support list for each original source polygon.
+    pub source_planar_support: Vec<usize>,
+    /// Connected interfaces between different planar-support regions.
+    /// These are source topology facts and measurements, not designed seams.
+    pub support_interfaces: Vec<SupportInterface>,
+    /// Interface IDs incident to each region, retaining disconnected
+    /// interfaces between the same pair as distinct boundary components.
+    pub support_interface_indices: Vec<Vec<usize>>,
 }
 
 impl MeshEvidence {
@@ -378,27 +389,34 @@ impl MeshEvidence {
     #[must_use = "the signed source volume establishes orientation and scale"]
     pub fn closed_source_volume(&self) -> Option<f64> {
         if self
+            .source
             .edges
             .iter()
             .any(|edge| edge.kind != FeatureEdgeKind::Dihedral)
-            || self.non_manifold_edge_count != 0
-            || self.inconsistent_winding_edge_count != 0
+            || self.source.non_manifold_edge_count != 0
+            || self.source.inconsistent_winding_edge_count != 0
         {
             return None;
         }
         let polygons = (0..self.source_planar_support.len())
             .map(|id| self.source_polygon_vertices(id))
             .collect::<Option<Vec<_>>>()?;
-        super::signed_polygon_volume(&self.positions, polygons)
+        super::signed_polygon_volume(&self.source.positions, polygons)
     }
 
     /// Exact canonical source vertex IDs of an input polygon, including any
     /// collinear points inserted to resolve original T-junctions.
     #[must_use = "the returned indices identify the original polygon"]
     pub fn source_polygon_vertices(&self, source_polygon: usize) -> Option<&[usize]> {
-        let begin = *self.source_polygon_vertex_offsets.get(source_polygon)?;
-        let end = *self.source_polygon_vertex_offsets.get(source_polygon + 1)?;
-        self.source_polygon_vertex_indices.get(begin..end)
+        let begin = *self
+            .source
+            .source_polygon_vertex_offsets
+            .get(source_polygon)?;
+        let end = *self
+            .source
+            .source_polygon_vertex_offsets
+            .get(source_polygon + 1)?;
+        self.source.source_polygon_vertex_indices.get(begin..end)
     }
 
     /// Planar-support region IDs on the two sides of a regular manifold edge.
@@ -407,7 +425,7 @@ impl MeshEvidence {
     /// a curved surface. Returns None for open or ambiguous source incidence.
     #[must_use = "the support pair identifies both incident source regions"]
     pub fn edge_planar_support_pair(&self, edge_index: usize) -> Option<[usize; 2]> {
-        let edge = self.edges.get(edge_index)?;
+        let edge = self.source.edges.get(edge_index)?;
         if edge.kind != FeatureEdgeKind::Dihedral {
             return None;
         }
@@ -483,8 +501,11 @@ impl MeshEvidence {
         // Two collinear normal-difference vectors cannot locate a unique
         // normal-space rotation axis. Do not invent one by selecting a
         // coordinate direction or using the interface tangent as a fallback.
-        let normal_space_axis =
-            (normal_space_axis_strength > 1.0e-12).then(|| canonical_unit(normal_cross));
+        let normal_space_axis = if normal_space_axis_strength > 1.0e-12 {
+            canonical_direction(normal_cross, 0.0)
+        } else {
+            None
+        };
         let normal_space_axis_to_boundaries_radians = normal_space_axis.map(|candidate| {
             [axis, second_axis]
                 .iter()
@@ -496,8 +517,8 @@ impl MeshEvidence {
                 })
                 .fold(0.0_f64, f64::max)
         });
-        let reference_origin = self.positions[*a.source_edges.first()?.first()?];
-        let second_origin = self.positions[*b.source_edges.first()?.first()?];
+        let reference_origin = self.source.positions[*a.source_edges.first()?.first()?];
+        let second_origin = self.source.positions[*b.source_edges.first()?.first()?];
         Some(SupportNormalRotationEvidence {
             center_support: center,
             neighbor_supports: [neighbor_a, neighbor_b],
@@ -528,15 +549,15 @@ impl MeshEvidence {
     /// a quadratic matrix of all chain pairs.
     #[must_use = "the pair evidence describes the geometric relationship"]
     pub fn chain_pair(&self, first: usize, second: usize) -> Option<ChainPairEvidence> {
-        let a = self.chains.get(first)?;
-        let b = self.chains.get(second)?;
+        let a = self.source.chains.get(first)?;
+        let b = self.source.chains.get(second)?;
         let [a0, a1] = [
-            self.positions[*a.vertices.first()?],
-            self.positions[*a.vertices.last()?],
+            self.source.positions[*a.vertices.first()?],
+            self.source.positions[*a.vertices.last()?],
         ];
         let [b0, b1] = [
-            self.positions[*b.vertices.first()?],
-            self.positions[*b.vertices.last()?],
+            self.source.positions[*b.vertices.first()?],
+            self.source.positions[*b.vertices.last()?],
         ];
         let u = (a1 - a0).normalize();
         let v = (b1 - b0).normalize();
@@ -754,18 +775,6 @@ fn trace_chains(positions: &[Point3], edges: &[FeatureEdge]) -> Vec<CollinearCha
     chains
 }
 
-pub(super) fn canonical_unit(vector: Vector3) -> Vector3 {
-    let axis = (0..3)
-        .max_by(|&a, &b| vector[a].abs().total_cmp(&vector[b].abs()))
-        .unwrap_or(0);
-    let directed = if vector[axis].is_sign_negative() {
-        -vector
-    } else {
-        vector
-    };
-    directed.normalize()
-}
-
 // Angular-neighbor grid bounds the number of bundle seeds inspected per
 // chain, even when a complex curved mesh has many unrelated directions.
 // Register both +/- unit direction to avoid hemisphere-boundary artifacts.
@@ -783,10 +792,10 @@ fn parallel_bundles(
     let mut candidates = chains
         .iter()
         .enumerate()
-        .map(|(id, chain)| {
+        .filter_map(|(id, chain)| {
             let delta =
                 positions[chain.vertices[chain.vertices.len() - 1]] - positions[chain.vertices[0]];
-            (id, delta.norm_squared(), canonical_unit(delta))
+            Some((id, delta.norm_squared(), canonical_direction(delta, 0.0)?))
         })
         .collect::<Vec<_>>();
     candidates.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1039,7 +1048,10 @@ pub fn analyze_mesh_evidence(
     }
     source_collapse::verify_repairs(&positions, &polygons, &repairs)?;
     Ok(analyze_welded_evidence(
-        positions, &polygons, options, provenance,
+        Arc::new(positions),
+        &polygons,
+        options,
+        provenance,
     ))
 }
 
@@ -1062,7 +1074,7 @@ fn validate_evidence_options(options: EvidenceOptions) -> Result<(), MeshRecover
 }
 
 fn analyze_welded_evidence(
-    positions: Vec<Point3>,
+    positions: Arc<Vec<Point3>>,
     polygons: &[InputPolygon],
     options: EvidenceOptions,
     provenance: SourceProvenance,
@@ -1093,20 +1105,22 @@ fn analyze_welded_evidence(
     }
     source_polygon_vertex_offsets.push(source_polygon_vertex_indices.len());
     MeshEvidence {
-        positions,
-        provenance,
-        edges,
-        chains,
-        parallel_bundles,
+        source: Arc::new(SourceMeshEvidence {
+            positions,
+            provenance,
+            edges,
+            chains,
+            parallel_bundles,
+            source_polygon_vertex_offsets,
+            source_polygon_vertex_indices,
+            suppressed_interior_edge_count: suppressed_coplanar,
+            non_manifold_edge_count: non_manifold,
+            inconsistent_winding_edge_count: winding_conflicts,
+        }),
         planar_supports,
         source_planar_support,
-        source_polygon_vertex_offsets,
-        source_polygon_vertex_indices,
         support_interfaces,
         support_interface_indices,
-        suppressed_interior_edge_count: suppressed_coplanar,
-        non_manifold_edge_count: non_manifold,
-        inconsistent_winding_edge_count: winding_conflicts,
     }
 }
 

@@ -84,20 +84,22 @@ impl SurfaceRegionProposal<'_> {
 }
 
 /// A complete provisional partition of the original support graph.
+///
 /// Singleton planes retain unresolved source geometry exactly; they are
 /// not necessarily true original planar CAD faces.
+/// Cloned alternatives share their unchanged ownership, carrier and contact tables.
 #[derive(Clone, Debug)]
 pub struct SurfaceRegionPartition {
     /// Input proposal indices selected without any overlap.
-    pub selected_proposals: Vec<usize>,
+    pub selected_proposals: std::sync::Arc<Vec<usize>>,
     /// Canonical region ID for each original support.
-    pub region_by_support: Vec<usize>,
+    pub region_by_support: std::sync::Arc<Vec<usize>>,
     /// Canonical region ID for every original source polygon.
-    pub region_by_polygon: Vec<usize>,
+    pub region_by_polygon: std::sync::Arc<Vec<usize>>,
     /// Carrier at each active region ID; inactive IDs have no carrier.
-    pub carriers: Vec<Option<SurfaceCarrier>>,
+    pub carriers: std::sync::Arc<Vec<Option<SurfaceCarrier>>>,
     /// Exact shared original-source contact paths after selection.
-    pub contacts: RegionContactGraph,
+    pub contacts: std::sync::Arc<RegionContactGraph>,
     /// Number of original planar-support regions eliminated.
     pub consolidated_supports: usize,
     /// Overlap components for which the configured objective was optimized.
@@ -173,7 +175,7 @@ impl<'a> RegionBoundaryIndex<'a> {
                 normals.clear();
                 for &id in ids {
                     if let Some((normal, _)) =
-                        carrier.signed_constraint(self.evidence.positions[id])
+                        carrier.signed_constraint(self.evidence.source.positions[id])
                     {
                         if !normal.norm_squared().is_finite()
                             || normals.iter().any(|&other| {
@@ -275,11 +277,11 @@ impl<'a> RegionBoundaryIndex<'a> {
         let contacts = self.partition_contacts(&region_by_polygon)?;
         let consolidated_supports = count - carriers.iter().flatten().count();
         Ok(SurfaceRegionPartition {
-            selected_proposals: Vec::new(),
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            selected_proposals: Vec::new().into(),
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components: 0,
             limited_components: 0,
@@ -374,7 +376,7 @@ impl<'a> RegionBoundaryIndex<'a> {
         for &support in supports {
             for &polygon in &self.evidence.planar_supports[support].source_face_indices {
                 for &vertex in self.evidence.source_polygon_vertices(polygon)? {
-                    let point = *self.evidence.positions.get(vertex)?;
+                    let point = *self.evidence.source.positions.get(vertex)?;
                     let residual = carrier.measure_segment(point, point)?.witnessed_max;
                     if residual > vertex_tolerance {
                         return None;
@@ -602,11 +604,11 @@ impl<'a> RegionBoundaryIndex<'a> {
             .collect::<Vec<_>>();
         let contacts = self.partition_contacts(&region_by_polygon)?;
         Ok(SurfaceRegionPartition {
-            selected_proposals: selected,
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            selected_proposals: selected.into(),
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components,
             limited_components,
@@ -618,9 +620,12 @@ impl<'a> RegionBoundaryIndex<'a> {
 // Refinement must never alter source geometry or mix independently observed
 // planar parents.
 fn planar_parents(evidence: &MeshEvidence, baseline: &MeshEvidence) -> Option<Vec<usize>> {
-    if evidence.positions != baseline.positions
-        || evidence.source_polygon_vertex_offsets != baseline.source_polygon_vertex_offsets
-        || evidence.source_polygon_vertex_indices != baseline.source_polygon_vertex_indices
+    if !std::sync::Arc::ptr_eq(&evidence.source, &baseline.source)
+        && (evidence.source.positions != baseline.source.positions
+            || evidence.source.source_polygon_vertex_offsets
+                != baseline.source.source_polygon_vertex_offsets
+            || evidence.source.source_polygon_vertex_indices
+                != baseline.source.source_polygon_vertex_indices)
     {
         return None;
     }
@@ -1074,13 +1079,16 @@ mod tests {
         let evidence = super::super::tests::two_faces()?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        assert_eq!(partition.region_by_polygon, evidence.source_planar_support);
+        assert_eq!(
+            partition.region_by_polygon.as_slice(),
+            evidence.source_planar_support.as_slice()
+        );
         assert_eq!(partition.consolidated_supports, 0);
         assert_eq!(
-            partition.contacts,
+            *partition.contacts,
             index.partition_contacts(&evidence.source_planar_support)?
         );
-        assert_eq!(partition.selected_proposals, [] as [usize; 0]);
+        assert!(partition.selected_proposals.is_empty());
         Ok(())
     }
 }

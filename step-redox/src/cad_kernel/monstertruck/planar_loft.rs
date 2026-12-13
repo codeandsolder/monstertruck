@@ -13,6 +13,7 @@ use monstertruck_modeling::{
     Curve, Face, GeometryTransform, Invertible, Line, Matrix4, ParametricSurface3D, Processor,
     RevolutionSurface, Surface, Vector3, Vertex,
 };
+use monstertruck_planar::curved::{AnalyticEdge, analytic_area_twice};
 use std::{collections::HashMap, f64::consts::TAU};
 
 const JOIN: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.cad_profile_join_mm;
@@ -285,32 +286,28 @@ const fn origin(s: &LoftSection) -> Vector3 {
     )
 }
 
-/// Signed area in the section chart, including the exact circular segment
+/// Twice the signed area in the section chart, including the exact circular segment
 /// area rather than a chord-only winding approximation.
-fn signed_area(ring: &ProfileLoop) -> Result<f64> {
-    let first = curve_start_point(ring.curves.first().context("empty loft ring")?)?;
-    ring.curves
-        .iter()
-        .map(|curve| {
-            let a = curve_start_point(curve)?;
-            let b = curve_end_point(curve)?;
-            let [ax, ay] = [a[0] - first[0], a[1] - first[1]];
-            let [bx, by] = [b[0] - first[0], b[1] - first[1]];
-            let segment = match curve {
-                Curve2d::CircleArc {
-                    radius_mm,
-                    start_angle_rad,
-                    end_angle_rad,
-                    ..
-                } => {
-                    let sweep = end_angle_rad - start_angle_rad;
-                    radius_mm.powi(2) * (sweep - sweep.sin())
-                }
-                _ => 0.,
-            };
-            Ok(ax.mul_add(by, -ay * bx) + segment)
-        })
-        .sum::<Result<f64>>()
+fn signed_area_twice(ring: &ProfileLoop) -> Result<f64> {
+    let edges = ring.curves.iter().map(|curve| match curve {
+        Curve2d::Line { start_mm, end_mm } => Some(AnalyticEdge::Line {
+            start: *start_mm,
+            end: *end_mm,
+        }),
+        Curve2d::CircleArc {
+            center_mm,
+            radius_mm,
+            start_angle_rad,
+            end_angle_rad,
+        } => Some(AnalyticEdge::Circle {
+            center: *center_mm,
+            radius: *radius_mm,
+            start_angle: *start_angle_rad,
+            end_angle: *end_angle_rad,
+        }),
+        _ => None,
+    });
+    analytic_area_twice(edges).context("invalid or unsupported analytic loft ring")
 }
 
 fn reverse_ring(ring: &mut ProfileLoop) {
@@ -335,7 +332,12 @@ fn orient_profiles(sections: &[LoftSection], profiles: &mut [Vec<ProfileLoop>]) 
     let forward = axis.dot(&progression) > 0.;
     let areas = profiles
         .iter()
-        .map(|rings| rings.iter().map(signed_area).collect::<Result<Vec<_>>>())
+        .map(|rings| {
+            rings
+                .iter()
+                .map(signed_area_twice)
+                .collect::<Result<Vec<_>>>()
+        })
         .collect::<Result<Vec<_>>>()?;
     let first = areas
         .iter()

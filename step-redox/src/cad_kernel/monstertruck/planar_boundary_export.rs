@@ -144,10 +144,10 @@ pub(super) fn certified_planar_boundary_step_guide(
     }
     let increasing = end > start;
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
-    let param_tol = (policy.trim_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-        lo.abs().max(hi.abs()),
-        policy.parameter_projection * (hi - lo).abs(),
-    );
+    let param_tol = monstertruck_core::tolerance::parameter_interval_slack(
+        (lo, hi),
+        policy.parameter_projection,
+    )?;
     if !positions.windows(2).all(|pair| {
         let delta = if increasing {
             pair[1] - pair[0]

@@ -1,11 +1,14 @@
-use crate::math3::{dot, mul, norm, sub};
+use crate::math3::{
+    closest_point_on_unit_line_to_origin, dot, norm, normalize, point_to_unit_line_distance, sub,
+};
 use crate::numeric::{quantize_vec3, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, direction_components as direction, nth_entity_ref as nth_ref, number,
     vertex_point,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, rewrite_entity_refs,
+    simple_record,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
@@ -147,12 +150,12 @@ fn support_key(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<SupportKey> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     match record.name.as_str() {
         "PLANE" => {
             let axis = nth_ref(&record.parameter, 1)?;
             let (origin, z, _x) = axis3(axis, entities, index)?;
-            let n = unit(z)?;
+            let n = normalize(z, f64::EPSILON)?;
             let d = dot(n, space.position(origin)?);
             Some(SupportKey::Plane {
                 normal: quantize_vec3(n, DIR_TOL)?,
@@ -162,7 +165,7 @@ fn support_key(
         "LINE" => {
             let (p, d, _magnitude) = line_geometry(id, entities, index, space)?;
             // Closest point on the infinite line to the global origin.
-            let c = sub(p, mul(d, dot(d, p)));
+            let c = closest_point_on_unit_line_to_origin(p, d);
             Some(SupportKey::Line {
                 direction: quantize_vec3(d, DIR_TOL)?,
                 closest: quantize_vec3(c, POS_TOL_MM)?,
@@ -172,9 +175,9 @@ fn support_key(
             let axis = nth_ref(&record.parameter, 1)?;
             let radius = space.length(nth_number(&record.parameter, 2)?)?;
             let (origin, z, _x) = axis3(axis, entities, index)?;
-            let d = unit(z)?;
+            let d = normalize(z, f64::EPSILON)?;
             let origin = space.position(origin)?;
-            let c = sub(origin, mul(d, dot(d, origin)));
+            let c = closest_point_on_unit_line_to_origin(origin, d);
             Some(SupportKey::Cylinder {
                 direction: quantize_vec3(d, DIR_TOL)?,
                 closest: quantize_vec3(c, POS_TOL_MM)?,
@@ -214,10 +217,7 @@ fn line_alias_is_safe(
     };
 
     for &edge_id in parents {
-        let Some(&edge_idx) = index.get(&edge_id) else {
-            return false;
-        };
-        let Some(record) = simple_record(&entities[edge_idx]) else {
+        let Some(record) = indexed_entity(edge_id, entities, index).and_then(simple_record) else {
             return false;
         };
         if record.name != "EDGE_CURVE" {
@@ -237,7 +237,9 @@ fn line_alias_is_safe(
             else {
                 return false;
             };
-            if point_line_distance(point, canonical_origin, canonical_direction) > POS_TOL_MM {
+            if point_to_unit_line_distance(point, canonical_origin, canonical_direction)
+                > POS_TOL_MM
+            {
                 return false;
             }
             endpoints[slot] = point;
@@ -261,29 +263,23 @@ fn line_geometry(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<([f64; 3], [f64; 3], f64)> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     if record.name != "LINE" {
         return None;
     }
     let point_id = nth_ref(&record.parameter, 1)?;
     let vector_id = nth_ref(&record.parameter, 2)?;
     let origin = space.position(cartesian_point(point_id, entities, index)?)?;
-    let vector = simple_record(&entities[*index.get(&vector_id)?])?;
+    let vector = simple_record(indexed_entity(vector_id, entities, index)?)?;
     if vector.name != "VECTOR" {
         return None;
     }
     let direction_id = nth_ref(&vector.parameter, 1)?;
-    let direction = unit(direction(direction_id, entities, index)?)?;
+    let direction = normalize(direction(direction_id, entities, index)?, f64::EPSILON)?;
     let magnitude = space.length(nth_number(&vector.parameter, 2)?)?;
     magnitude
         .is_finite()
         .then_some((origin, direction, magnitude))
-}
-
-fn point_line_distance(point: [f64; 3], origin: [f64; 3], direction: [f64; 3]) -> f64 {
-    let delta = sub(point, origin);
-    let axial = dot(direction, delta);
-    norm(sub(delta, mul(direction, axial)))
 }
 
 fn axis3(
@@ -291,7 +287,7 @@ fn axis3(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
+    let record = simple_record(indexed_entity(id, entities, index)?)?;
     if record.name != "AXIS2_PLACEMENT_3D" {
         return None;
     }
@@ -306,14 +302,6 @@ fn nth_number(parameter: &Parameter, idx: usize) -> Option<f64> {
         return None;
     };
     number(params.get(idx)?)
-}
-
-fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = dot(v, v).sqrt();
-    if !n.is_finite() || n <= f64::EPSILON {
-        return None;
-    }
-    Some([v[0] / n, v[1] / n, v[2] / n])
 }
 
 #[cfg(test)]

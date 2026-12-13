@@ -7,7 +7,7 @@
 use super::{BandContext, BandPlan, Ring, copy_rings, parameter_circle};
 use crate::mesh_recovery::{OrientedTrim, SharedTrimGeometry, SurfaceCarrier};
 use crate::{BoundedCurve, Edge, NurbsCurve, ParametricCurve, Point3};
-use monstertruck_core::scalar::lift_periodic_parameter;
+use monstertruck_core::scalar::{lift_periodic_parameter, signed_periodic_delta};
 use monstertruck_geometry::analytic_curve_incidence::{
     CircularArcFrame, certify_circular_arc_coverage,
 };
@@ -92,7 +92,7 @@ struct RimInputs {
     tensor_spans: Option<Vec<(RimPath, Point3)>>,
 }
 
-fn signed_delta(a: f64, b: f64) -> f64 { (b - a + PI).rem_euclid(TAU) - PI }
+fn signed_delta(a: f64, b: f64) -> f64 { signed_periodic_delta(a, b, TAU) }
 
 // For the symmetric positive-weight quadratic unit-circle arc of signed
 // sweep d, angular speed is 2*sin(d/2)/w(t), with w(t) ranging between

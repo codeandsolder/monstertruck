@@ -105,7 +105,7 @@ struct CircleSearch<'a> {
 
 impl<'a> CircleSearch<'a> {
     fn new(evidence: &'a MeshEvidence, options: CircleAxisOptions) -> Option<Self> {
-        let mut neighbors = vec![Vec::new(); evidence.positions.len()];
+        let mut neighbors = vec![Vec::new(); evidence.source.positions.len()];
         // A circular source path can cross a locally coplanar tangent
         // join. Feature-edge suppression is useful for normal tracks, but
         // it must not erase the source geometry used to observe circles.
@@ -132,7 +132,7 @@ impl<'a> CircleSearch<'a> {
             options,
             neighbors,
             circles: Vec::new(),
-            circles_by_vertex: vec![Vec::new(); evidence.positions.len()],
+            circles_by_vertex: vec![Vec::new(); evidence.source.positions.len()],
             seeds: HashSet::default(),
         })
     }
@@ -175,7 +175,7 @@ impl<'a> CircleSearch<'a> {
     }
 
     fn measure(&mut self, seed: [usize; 3]) {
-        let Some(seed_fit) = fit_circle_carrier(&self.evidence.positions, &seed) else {
+        let Some(seed_fit) = fit_circle_carrier(&self.evidence.source.positions, &seed) else {
             return;
         };
         if !valid_fit(seed_fit, self.options) {
@@ -190,7 +190,7 @@ impl<'a> CircleSearch<'a> {
             for &other in &self.neighbors[id] {
                 if tested.insert(other)
                     && sample_matches(
-                        self.evidence.positions[other],
+                        self.evidence.source.positions[other],
                         seed_fit,
                         self.options.vertex_tolerance,
                     )
@@ -211,7 +211,7 @@ impl<'a> CircleSearch<'a> {
         {
             return;
         }
-        let Some(fit) = fit_circle_carrier(&self.evidence.positions, &vertices) else {
+        let Some(fit) = fit_circle_carrier(&self.evidence.source.positions, &vertices) else {
             return;
         };
         if !valid_fit(fit, self.options) {
@@ -282,7 +282,7 @@ fn group_axes(
     circles: &[SourceCircleObservation],
     options: CircleAxisOptions,
 ) -> Vec<CircleAxisEvidence> {
-    let Some(&reference) = evidence.positions.first() else {
+    let Some(&reference) = evidence.source.positions.first() else {
         return Vec::new();
     };
     let mut order = (0..circles.len()).collect::<Vec<_>>();

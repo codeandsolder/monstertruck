@@ -123,6 +123,15 @@ pub(super) fn split_source_t_junctions<'a>(
     positions: &[Point3],
     polygons: impl IntoIterator<Item = &'a mut InputPolygon>,
 ) {
+    split_source_t_junctions_preserving(positions, polygons, |_, _| {});
+}
+
+/// Preserve original vertex lists only for polygons actually subdivided.
+pub(super) fn split_source_t_junctions_preserving<'a>(
+    positions: &[Point3],
+    polygons: impl IntoIterator<Item = &'a mut InputPolygon>,
+    mut original: impl FnMut(usize, Vec<usize>),
+) {
     let polygons = polygons.into_iter().collect::<Vec<_>>();
     let mut used = vec![false; positions.len()];
     let mut spokes = vec![Vec::new(); positions.len()];
@@ -154,7 +163,7 @@ pub(super) fn split_source_t_junctions<'a>(
         indices
     });
 
-    for polygon in polygons {
+    for (index, polygon) in polygons.into_iter().enumerate() {
         let mut split = Vec::with_capacity(polygon.vertices.len());
         for i in 0..polygon.vertices.len() {
             let a = polygon.vertices[i];
@@ -197,7 +206,9 @@ pub(super) fn split_source_t_junctions<'a>(
             inner.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             split.extend(inner.into_iter().map(|(_, id)| id));
         }
-        polygon.vertices = split;
+        if split.len() != polygon.vertices.len() {
+            original(index, std::mem::replace(&mut polygon.vertices, split));
+        }
     }
 }
 
@@ -310,6 +321,20 @@ fn revoke_nonstraight_chains(
     }
 }
 
+/// Exact source subdivision of each nontrivially simplified seam.
+///
+/// Keys and chains have canonical direction. Unchanged edges need no entry.
+#[derive(Default)]
+pub(super) struct SeamChains(HashMap<EdgeKey, Vec<EdgeKey>>);
+
+impl SeamChains {
+    pub(super) fn source_edges<'a>(&'a self, edge: &'a EdgeKey) -> &'a [EdgeKey] {
+        self.0
+            .get(edge)
+            .map_or_else(|| std::slice::from_ref(edge), Vec::as_slice)
+    }
+}
+
 /// One globally agreed set of removable seam vertices is applied to *every*
 /// face loop. Source-position indices remain stable for evidence and diagnostics.
 pub(super) fn simplify_shared_seams(
@@ -317,16 +342,64 @@ pub(super) fn simplify_shared_seams(
     positions: &[Point3],
     incidence: &EdgeIncidence,
     membership: &[usize],
-) -> Result<(), MeshRecoveryError> {
+) -> Result<SeamChains, MeshRecoveryError> {
     let mut removable = removable_boundary_vertices(patches, positions, incidence, membership);
     revoke_nonstraight_chains(patches, positions, &mut removable);
+    let mut chains = SeamChains::default();
+    if removable.is_empty() {
+        return Ok(chains);
+    }
     for (patch_id, patch) in patches.iter_mut().enumerate() {
         for loop_ in &mut patch.boundary_loops {
+            let Some(first) = loop_.iter().position(|v| !removable.contains(v)) else {
+                return Err(MeshRecoveryError::InvalidPatchBoundary(patch_id));
+            };
+            // Walk once between consecutive retained vertices, keeping only
+            // actual subdivisions. Shared seams are seen from both sides;
+            // both must report the same canonical source chain.
+            let mut start = first;
+            let mut chain = Vec::new();
+            for offset in 1..=loop_.len() {
+                let previous = (first + offset - 1) % loop_.len();
+                let next = (first + offset) % loop_.len();
+                let skip = removable.contains(&loop_[next]);
+                if skip || !chain.is_empty() {
+                    chain.push(edge_key(loop_[previous], loop_[next]).0);
+                }
+                if skip {
+                    continue;
+                }
+                if !chain.is_empty() {
+                    let (key, forward) = edge_key(loop_[start], loop_[next]);
+                    // An unrelated internal triangulation edge with the
+                    // same endpoints is not a competing boundary seam.
+                    if incidence.get(&key).is_some_and(|uses| {
+                        uses.len() != 2 || membership[uses[0].0] != membership[uses[1].0]
+                    }) {
+                        return Err(MeshRecoveryError::InvalidPatchBoundary(patch_id));
+                    }
+                    if !forward {
+                        chain.reverse();
+                    }
+                    match chains.0.entry(key) {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(std::mem::take(&mut chain));
+                        }
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            if entry.get() != &chain {
+                                return Err(MeshRecoveryError::InvalidPatchBoundary(patch_id));
+                            }
+                        }
+                    }
+                }
+                chain.clear();
+                start = next;
+            }
             loop_.retain(|v| !removable.contains(v));
             if loop_.len() < 3 {
                 return Err(MeshRecoveryError::InvalidPatchBoundary(patch_id));
             }
         }
     }
-    Ok(())
+    Ok(chains)
 }

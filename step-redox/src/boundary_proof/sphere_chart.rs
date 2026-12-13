@@ -388,7 +388,8 @@ fn apply_chart(
             entity_ref(reference),
         ],
     );
-    let record = simple_record_mut(&mut entities[index[&change.surface_id]])
+    let record = crate::step_graph::indexed_entity_mut(change.surface_id, entities, index)
+        .and_then(simple_record_mut)
         .context("sphere record changed")?;
     let Parameter::List(params) = &mut record.parameter else {
         anyhow::bail!("sphere parameters changed");

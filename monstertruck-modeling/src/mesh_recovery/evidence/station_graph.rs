@@ -165,7 +165,7 @@ impl StationSourceIndex {
     pub(in crate::mesh_recovery) fn new(evidence: &MeshEvidence) -> Option<Self> {
         Some(Self {
             by_vertex: PackedRows::from_pairs(
-                evidence.positions.len(),
+                evidence.source.positions.len(),
                 evidence
                     .planar_supports
                     .iter()
@@ -436,7 +436,10 @@ impl<'a> MeridianStationGraph<'a> {
                     .zip(vertices.iter().cycle().skip(1))
                     .all(|(&a, &b)| {
                         carrier
-                            .measure_segment(self.evidence.positions[a], self.evidence.positions[b])
+                            .measure_segment(
+                                self.evidence.source.positions[a],
+                                self.evidence.source.positions[b],
+                            )
                             .is_some_and(|r| r.upper_bound <= tolerance)
                     })
                 {
@@ -1061,7 +1064,7 @@ fn transverse_span(
     if members.len() <= 1 {
         return 0.0;
     }
-    let first = evidence.positions[members[0]] - origin;
+    let first = evidence.source.positions[members[0]] - origin;
     let transverse = first - axis * first.dot(&axis);
     let length = transverse.norm();
     if !length.is_finite() || length <= 0.0 {
@@ -1069,7 +1072,7 @@ fn transverse_span(
     }
     let direction = transverse / length;
     members.iter().fold(0.0_f64, |span, &vertex| {
-        let delta = evidence.positions[vertex] - origin;
+        let delta = evidence.source.positions[vertex] - origin;
         span.max((delta - axis * delta.dot(&axis)).cross(&direction).norm())
     })
 }
@@ -1088,6 +1091,7 @@ fn project_samples(
     axis: Vector3,
 ) -> Option<Vec<(f64, f64)>> {
     let samples = evidence
+        .source
         .positions
         .iter()
         .map(|&point| {
@@ -1151,7 +1155,7 @@ fn index_stations(
     clusters: &MeridianClusters,
     resolution: f64,
 ) -> (Vec<usize>, Vec<bool>) {
-    let mut by_vertex = vec![usize::MAX; evidence.positions.len()];
+    let mut by_vertex = vec![usize::MAX; evidence.source.positions.len()];
     let sampled = clusters
         .ranges()
         .enumerate()
@@ -1284,7 +1288,7 @@ fn polygon_orientation(
 ) -> Option<OrientationEvidence> {
     let mut centroid = Vector3::new(0.0, 0.0, 0.0);
     for &id in vertices {
-        centroid += evidence.positions[id] - center;
+        centroid += evidence.source.positions[id] - center;
     }
     centroid /= crate::usize_to_f64(vertices.len());
     let expected = profile.normal(centroid, axis)?;
@@ -1295,7 +1299,7 @@ fn polygon_orientation(
     let deviation = expected.cross(&normal).norm().atan2(dot.abs());
     let mut span = 0.0_f64;
     for &id in vertices {
-        if let Some(vertex_normal) = profile.normal(evidence.positions[id] - center, axis) {
+        if let Some(vertex_normal) = profile.normal(evidence.source.positions[id] - center, axis) {
             span = span.max(
                 expected
                     .cross(&vertex_normal)

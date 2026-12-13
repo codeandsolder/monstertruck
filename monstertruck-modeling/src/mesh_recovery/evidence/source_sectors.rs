@@ -293,13 +293,18 @@ mod tests {
                 &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
             )?;
             let evidence = &recovered.evidence;
-            assert_eq!(evidence.non_manifold_edge_count, 0);
-            assert_eq!(evidence.inconsistent_winding_edge_count, 0);
-            assert_eq!(evidence.provenance.separated_vertices.len(), 4);
+            assert_eq!(evidence.source.non_manifold_edge_count, 0);
+            assert_eq!(evidence.source.inconsistent_winding_edge_count, 0);
+            assert_eq!(evidence.source.provenance.separated_vertices.len(), 4);
             // Four perimeter edges and one coincident triangulation diagonal,
             // each with two globally certified pairings.
-            assert_eq!(evidence.provenance.sector_pairs.len(), 0);
-            let [certificate] = evidence.provenance.multiplicity_resolutions.as_slice() else {
+            assert_eq!(evidence.source.provenance.sector_pairs.len(), 0);
+            let [certificate] = evidence
+                .source
+                .provenance
+                .multiplicity_resolutions
+                .as_slice()
+            else {
                 return Err("complete contact partition certificate".into());
             };
             assert_eq!(certificate.pairs.len(), 10);
@@ -309,8 +314,8 @@ mod tests {
                     .iter()
                     .all(|p| p.polygons[0] / 12 == p.polygons[1] / 12)
             );
-            assert!(evidence.provenance.canceled_sheets.is_empty());
-            assert_eq!(evidence.provenance.original_polygon_ids.len(), 24);
+            assert!(evidence.source.provenance.canceled_sheets.is_empty());
+            assert_eq!(evidence.source.provenance.original_polygon_ids.len(), 24);
             let expected_volume = if positive { 2.0 } else { -2.0 };
             assert!(
                 (evidence.closed_source_volume().ok_or("closed source")? - expected_volume).abs()
@@ -344,11 +349,11 @@ mod tests {
         )?;
         let evidence =
             analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
-        assert_eq!(evidence.non_manifold_edge_count, 3);
-        assert_eq!(evidence.inconsistent_winding_edge_count, 3);
-        assert_eq!(evidence.provenance.multiplicity_resolutions.len(), 0);
-        assert_eq!(evidence.provenance.sector_pairs.len(), 0);
-        assert_eq!(evidence.provenance.separated_vertices.len(), 0);
+        assert_eq!(evidence.source.non_manifold_edge_count, 3);
+        assert_eq!(evidence.source.inconsistent_winding_edge_count, 3);
+        assert_eq!(evidence.source.provenance.multiplicity_resolutions.len(), 0);
+        assert_eq!(evidence.source.provenance.sector_pairs.len(), 0);
+        assert_eq!(evidence.source.provenance.separated_vertices.len(), 0);
         Ok(())
     }
 }

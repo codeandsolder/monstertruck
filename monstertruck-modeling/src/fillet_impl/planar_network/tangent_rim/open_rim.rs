@@ -8,7 +8,7 @@ use super::{
     tangent_junction, trim_generators,
 };
 use monstertruck_geometry::analytic_torus_plane_section::TorusPlaneSection;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 struct Terminal {
     face: usize,
@@ -207,7 +207,7 @@ fn terminal(
     let endpoints = [cap_vertex.point(), side_vertex.point()];
     let (start, branch) = chart.angle_and_branch(endpoints[0])?;
     let (end, other_branch) = chart.angle_and_branch(endpoints[1])?;
-    let sweep = (end - start + PI).rem_euclid(TAU) - PI;
+    let sweep = monstertruck_core::scalar::signed_periodic_delta(start, end, TAU);
     if branch != other_branch || (sweep.abs() - std::f64::consts::FRAC_PI_2).abs() > ANGULAR {
         return None;
     }

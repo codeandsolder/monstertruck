@@ -27,6 +27,7 @@ use crate::planar_features::{
 use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::source::{EntityOverlay, EntityRecords};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -245,7 +246,7 @@ struct LocalRecoveryTargets {
 impl LocalRecoveryTargets {
     fn from_solids(
         solid_ids: &BTreeSet<u64>,
-        entities: &[EntityInstance],
+        entities: &(impl EntityRecords + ?Sized),
         index: &HashMap<u64, usize>,
     ) -> Result<Self> {
         let mut shell_to_solid = BTreeMap::new();
@@ -288,39 +289,20 @@ enum LocalReductionStep {
     BoundaryFeature(RecoveredBoundaryFeatureFamily),
 }
 
-/// Parser-only semantic peel journal. The original Part 21 graph remains immutable;
-/// a sequence of proven deletion plans projects a temporary entity view for the
-/// existing recognizers, and is never mistaken for a separately owned B-rep.
-/// The kernel path does not construct this journal.
+/// Parser-only semantic replay journal. The corresponding entity overlay is
+/// edited transactionally before replay is recorded; the authored DATA section
+/// remains immutable.
 #[derive(Debug, Default)]
 struct ParserPeelJournal {
-    plans: Vec<BoundaryFeaturePeelPlan>,
     replay: BTreeMap<u64, Vec<LocalReductionStep>>,
 }
 
 impl ParserPeelJournal {
-    fn view<'a>(
-        &self,
-        source: &'a [EntityInstance],
-        index: &HashMap<u64, usize>,
-    ) -> Result<Cow<'a, [EntityInstance]>> {
-        if self.plans.is_empty() {
-            return Ok(Cow::Borrowed(source));
-        }
-        Ok(Cow::Owned(
-            crate::planar_features::materialize_boundary_feature_peel_plans(
-                source,
-                index,
-                &self.plans,
-            )?,
-        ))
-    }
-
     fn commit(
         &mut self,
         steps: Vec<(u64, LocalReductionStep)>,
-        plan: BoundaryFeaturePeelPlan,
-        current: &[EntityInstance],
+        plan: &BoundaryFeaturePeelPlan,
+        current: &mut (impl EntityRecords + std::ops::IndexMut<usize> + ?Sized),
         index: &HashMap<u64, usize>,
     ) -> Result<bool> {
         if steps.is_empty() {
@@ -334,15 +316,7 @@ impl ParserPeelJournal {
             );
         }
         plan.require_progress()?;
-        // Prove that the next projection is actually materializable before
-        // committing either topology removals or semantic replay. A failed
-        // transaction leaves the journal (and original input) unchanged.
-        let _ = crate::planar_features::materialize_boundary_feature_peel_plans(
-            current,
-            index,
-            std::slice::from_ref(&plan),
-        )?;
-        self.plans.push(plan);
+        crate::planar_features::apply_boundary_feature_peel_plan(current, index, plan)?;
         for (solid_id, step) in steps {
             self.replay.entry(solid_id).or_default().push(step);
         }
@@ -994,7 +968,7 @@ fn recover_kernel_boundary_feature_fragment<
         .data
         .get(source.data_section)
         .ok_or_else(|| anyhow::anyhow!("kernel peel lost its source DATA section"))?;
-    let mut projected_entities = section.entities.clone();
+    let mut projected_entities = EntityOverlay::new(&section.entities);
     // Only shell membership and host FACE_BOUND references are ever changed
     // in this semantic projection; the original entity index stays valid.
     let original_outer_faces =
@@ -1063,7 +1037,7 @@ struct NativeBoundaryPass {
 
 fn prepare_native_boundary_pass(
     source: SourceEntity,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     provenance: &KernelTopologyProvenance,
     pass_index: usize,
@@ -1117,7 +1091,7 @@ fn prepare_native_boundary_pass(
 fn validate_native_peel_projection(
     source: SourceEntity,
     original_outer_faces: &[u64],
-    projected_entities: &[EntityInstance],
+    projected_entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     provenance: &KernelTopologyProvenance,
     boundary_shells: usize,
@@ -1927,15 +1901,14 @@ fn recover_local_reductions_to_fixed_point(
     mutation_mode: ReducedBrepMutationMode,
 ) -> Result<BTreeMap<u64, CadFragment>> {
     let mut recovered = BTreeMap::new();
+    let mut view = EntityOverlay::new(source);
     loop {
-        let view = journal.view(source, index)?;
-        if !recover_boundary_feature_pass(journal, view.as_ref(), index, active_targets)? {
+        if !recover_boundary_feature_pass(journal, &mut view, index, active_targets)? {
             return Ok(recovered);
         }
-        let healed = journal.view(source, index)?;
         for fragment in recover_replayed_boundary_hosts(
             journal,
-            healed.as_ref(),
+            &view,
             index,
             &active_targets.solid_ids,
             mutation_mode,
@@ -1951,7 +1924,7 @@ fn recover_local_reductions_to_fixed_point(
 
 fn recover_replayed_boundary_hosts(
     journal: &ParserPeelJournal,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     target_solid_ids: &BTreeSet<u64>,
     mutation_mode: ReducedBrepMutationMode,
@@ -1992,7 +1965,7 @@ fn instantiate_boundary_feature_fragment(
     fragment: &CadFragment,
     source_identity: &crate::shape_identity::SolidIdentity,
     target_identity: &crate::shape_identity::SolidIdentity,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,
 ) -> Result<Option<CadFragment>> {
@@ -2077,7 +2050,7 @@ fn relative_quarter_translation(
 
 fn recover_boundary_feature_pass(
     journal: &mut ParserPeelJournal,
-    current: &[EntityInstance],
+    current: &mut (impl EntityRecords + std::ops::IndexMut<usize> + ?Sized),
     index: &HashMap<u64, usize>,
     targets: &LocalRecoveryTargets,
 ) -> Result<bool> {
@@ -2116,20 +2089,20 @@ fn recover_boundary_feature_pass(
         &report,
         &prepared.family_indices,
     )?;
-    journal.commit(prepared.steps, plan, current, index)
+    journal.commit(prepared.steps, &plan, current, index)
 }
 
 fn prepare_boundary_feature_reduction(
-    source_entities: &[EntityInstance],
+    source_entities: &(impl EntityRecords + ?Sized),
     source_index: &HashMap<u64, usize>,
     targets: &LocalRecoveryTargets,
     report: &crate::planar_features::BoundaryFeatureDiagnostics,
     target_family_indices: &[usize],
     pass_index: usize,
 ) -> Result<PreparedBoundaryReduction> {
-    // This clone is the disposable proof-only tool materialization. The source
-    // is immutable, and neither consumer receives a mutable topology owner.
-    let mut tool_entities = source_entities.to_vec();
+    // Borrow original geometry and own only generated tools and the amended
+    // representation records. The projection is never a native topology owner.
+    let mut tool_entities = EntityOverlay::new(source_entities);
     let materialized = crate::planar_features::materialize_boundary_feature_tools_from_report(
         &mut tool_entities,
         source_index,
@@ -2261,7 +2234,7 @@ fn validate_boundary_feature_tool(
     tool: &CadFragment,
     family: &crate::planar_features::BoundaryFeatureFamilyEvidence,
     source_solid_id: u64,
-    source_entities: &[EntityInstance],
+    source_entities: &(impl EntityRecords + ?Sized),
     source_index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,
 ) -> bool {
@@ -2281,7 +2254,7 @@ fn validate_boundary_feature_tool(
 }
 
 fn recover_constructive_fragments_from_entities_with_index(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<CadFragment>> {
     let units = SourceLengthUnits::new(entities, index);
@@ -2329,7 +2302,7 @@ pub(crate) fn recover_typed_solid_fragments(
 }
 
 fn recover_constructive_fragments_with_units(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,
     solid_ids: &[u64],
@@ -2342,7 +2315,7 @@ fn recover_constructive_fragments_with_units(
 }
 
 fn recover_reduced_brep_fragments(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     target_solid_ids: Option<&BTreeSet<u64>>,
     mutation_mode: ReducedBrepMutationMode,
@@ -2926,10 +2899,9 @@ fn scan_source_solids(section: &RecoverySection<'_>, solid_ids: &[u64]) -> Vec<S
         let mut faces = 0usize;
         let mut edges = 0usize;
         for id in &closure {
-            let Some(&entity_index) = section.index.get(id) else {
-                continue;
-            };
-            let Some(child) = crate::step_graph::simple_record(&section.entities[entity_index])
+            let Some(child) =
+                crate::step_graph::indexed_entity(*id, section.entities, &section.index)
+                    .and_then(crate::step_graph::simple_record)
             else {
                 continue;
             };
@@ -3415,13 +3387,14 @@ mod tests {
         // Include both authored and newly materialized bodies, preserving the
         // original representation contexts and every geometry reference.
         let bytes = include_bytes!("../validation/fixtures/native_relief_blind_636f2bd5.step");
-        let mut parsed = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
-        let entities = &mut parsed.data[0].entities;
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &parsed.data[0].entities;
         let original_index = crate::step_graph::build_index(entities);
         let original_ids = crate::brep::manifold_solid_ids(entities);
         let report = crate::planar_features::diagnose_boundary_features(entities);
+        let mut overlay = EntityOverlay::new(entities);
         let tools = crate::planar_features::materialize_boundary_feature_tools_from_report(
-            entities,
+            &mut overlay,
             &original_index,
             &report,
             1,
@@ -3429,16 +3402,34 @@ mod tests {
         let tool_ids = tools.iter().map(|tool| tool.solid_id).collect::<Vec<_>>();
         assert_ne!(tool_ids.len(), 0);
         assert!(tool_ids.iter().all(|id| !original_ids.contains(id)));
-        let index = crate::step_graph::build_index(entities);
-        let units = SourceLengthUnits::new(entities, &index);
+        let mut materialized = entities.clone();
+        crate::planar_features::materialize_boundary_feature_tools_from_report(
+            &mut materialized,
+            &original_index,
+            &report,
+            1,
+        )?;
+        // The sparse projection must match the dense emitter's actual records,
+        // order, units and recognized solid candidates. Unedited original
+        // records remain the original allocation, not equivalent copies.
+        assert!(overlay.iter().eq(materialized.iter()));
+        for (original, projected) in entities.iter().zip(overlay.iter()) {
+            if original == projected {
+                assert!(std::ptr::eq(original, projected));
+            }
+        }
+        let index = crate::step_graph::build_index(&overlay);
+        assert_eq!(index, crate::step_graph::build_index(&materialized));
+        let units = SourceLengthUnits::new(&overlay, &index);
+        let dense_units = SourceLengthUnits::new(&materialized, &index);
         let full = recover_constructive_fragments_with_units(
-            entities,
+            &materialized,
             &index,
-            &units,
-            &crate::brep::manifold_solid_ids(entities),
+            &dense_units,
+            &crate::brep::manifold_solid_ids(&materialized),
         )?;
         let scoped =
-            recover_constructive_fragments_with_units(entities, &index, &units, &tool_ids)?;
+            recover_constructive_fragments_with_units(&overlay, &index, &units, &tool_ids)?;
         let expected = full
             .into_iter()
             .filter(|fragment| tool_ids.contains(&source_solid_id(&fragment.source)))
@@ -3446,7 +3437,7 @@ mod tests {
         assert_ne!(expected.len(), 0);
         assert_eq!(scoped, expected);
         assert_eq!(
-            recover_constructive_fragments_with_units(entities, &index, &units, &[])?.len(),
+            recover_constructive_fragments_with_units(&overlay, &index, &units, &[])?.len(),
             0
         );
         Ok(())
@@ -4021,40 +4012,68 @@ mod tests {
         assert_eq!(plan.stats.interface_bounds_healed, 1);
 
         let mut journal = ParserPeelJournal::default();
-        assert!(matches!(journal.view(entities, &index)?, Cow::Borrowed(_)));
-        assert!(!journal.commit(Vec::new(), plan.clone(), entities, &index)?);
+        let mut projected = EntityOverlay::new(entities);
+        assert!(!journal.commit(Vec::new(), &plan, &mut projected, &index)?);
 
         let mut invalid = plan.clone();
         invalid.host_bound_removals[0].bound_ids.push(u64::MAX);
         assert!(
             journal
-                .commit(vec![boundary_reduction_step(7)?], invalid, entities, &index)
+                .commit(
+                    vec![boundary_reduction_step(7)?],
+                    &invalid,
+                    &mut projected,
+                    &index
+                )
                 .is_err()
         );
-        assert_eq!(journal.plans.len(), 0);
+        assert!(
+            projected
+                .iter()
+                .zip(entities)
+                .all(|(a, b)| std::ptr::eq(a, b))
+        );
+        let mut stale_index = index.clone();
+        stale_index.insert(
+            plan.host_bound_removals[0].host_face_id,
+            index[&plan.shell_face_removals[0].shell_id],
+        );
+        assert!(
+            journal
+                .commit(
+                    vec![boundary_reduction_step(7)?],
+                    &plan,
+                    &mut projected,
+                    &stale_index
+                )
+                .is_err()
+        );
+        assert!(
+            projected
+                .iter()
+                .zip(entities)
+                .all(|(a, b)| std::ptr::eq(a, b))
+        );
         assert_eq!(journal.replay.len(), 0);
 
         assert!(journal.commit(
             vec![boundary_reduction_step(7)?],
-            plan.clone(),
-            entities,
+            &plan,
+            &mut projected,
             &index
         )?);
         assert_eq!(journal.boundary_features(7).len(), 1);
         assert_eq!(journal.next_boundary_pass_index(), 1);
-        let projected = journal.view(entities, &index)?;
-        assert!(matches!(projected, Cow::Owned(_)));
         assert_eq!(entities, &original);
         let shell = plan.shell_face_removals[0].shell_id;
         let host = plan.host_bound_removals[0].host_face_id;
-        let refs = crate::brep::ref_list_param;
-        let original_shell = refs(shell, 1, entities, &index)
+        let original_shell = crate::brep::ref_list_param(shell, 1, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("source shell unreadable"))?;
-        let projected_shell = refs(shell, 1, projected.as_ref(), &index)
+        let projected_shell = crate::brep::ref_list_param(shell, 1, &projected, &index)
             .ok_or_else(|| anyhow::anyhow!("projected shell unreadable"))?;
-        let original_host = refs(host, 1, entities, &index)
+        let original_host = crate::brep::ref_list_param(host, 1, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("source host unreadable"))?;
-        let projected_host = refs(host, 1, projected.as_ref(), &index)
+        let projected_host = crate::brep::ref_list_param(host, 1, &projected, &index)
             .ok_or_else(|| anyhow::anyhow!("projected host unreadable"))?;
         assert_eq!(original_shell.len(), projected_shell.len() + 5);
         assert_eq!(original_host.len(), projected_host.len() + 1);
@@ -4062,13 +4081,13 @@ mod tests {
             journal
                 .commit(
                     vec![boundary_reduction_step(7)?],
-                    plan,
-                    projected.as_ref(),
+                    &plan,
+                    &mut projected,
                     &index
                 )
                 .is_err()
         );
-        assert_eq!(journal.plans.len(), 1);
+
         assert_eq!(journal.boundary_features(7).len(), 1);
         Ok(())
     }

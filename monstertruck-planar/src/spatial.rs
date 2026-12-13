@@ -40,6 +40,45 @@ impl Bounds {
     }
 }
 
+/// Recognize four unordered axis-aligned rectangle corners in a finite chart.
+///
+/// Each axis must exceed the caller's minimum extent. Match each point to
+/// its nearest bounding-box corner, then require exactly one point per
+/// corner. The caller supplies its coordinate comparison policy (e.g.
+/// source uncertainty or a strict replay tolerance). This only recognizes
+/// corner geometry; it does not certify the topology or order of a loop.
+#[must_use = "Use only recognized rectangular bounds."]
+pub fn axis_aligned_rectangle_bounds(
+    points: &[[f64; 2]],
+    min_extent: f64,
+    mut coordinate_matches: impl FnMut(f64, f64) -> bool,
+) -> Option<([f64; 2], [f64; 2])> {
+    if !min_extent.is_finite() || min_extent < 0.0 {
+        return None;
+    }
+    let points: [[f64; 2]; 4] = points.try_into().ok()?;
+    let Bounds { min, max } = Bounds::from_points(points)?;
+    if (0..2).any(|axis| {
+        let extent = max[axis] - min[axis];
+        !extent.is_finite() || extent <= min_extent
+    }) {
+        return None;
+    }
+    let mut matched = [false; 4];
+    for point in points {
+        let high = [0, 1].map(|axis| max[axis] - point[axis] < point[axis] - min[axis]);
+        let corner = [0, 1].map(|axis| if high[axis] { max[axis] } else { min[axis] });
+        if !(0..2).all(|axis| coordinate_matches(point[axis], corner[axis])) {
+            return None;
+        }
+        let index = usize::from(high[0]) + 2 * usize::from(high[1]);
+        if std::mem::replace(&mut matched[index], true) {
+            return None;
+        }
+    }
+    Some((min, max))
+}
+
 #[derive(Clone, Copy, Debug)]
 /// A spatially indexed value with its complete closed bounds.
 pub struct Entry<T> {
@@ -131,5 +170,48 @@ impl<T: Copy + Ord> Node<T> {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod rectangle_tests {
+    use super::*;
+
+    #[test]
+    fn rectangle_corners_are_order_independent_and_allow_explicit_coordinate_error() {
+        let points = [[10.0, 4.0], [0.0, 0.0], [0.001, 4.001], [10.001, 0.001]];
+        let expected = Some(([0.0, 0.0], [10.001, 4.001]));
+        for shift in 0..4 {
+            let mut corners = points;
+            corners.rotate_left(shift);
+            assert_eq!(
+                axis_aligned_rectangle_bounds(&corners, 0.01, |a, b| (a - b).abs() <= 0.002),
+                expected
+            );
+            corners.reverse();
+            assert_eq!(
+                axis_aligned_rectangle_bounds(&corners, 0.01, |a, b| (a - b).abs() <= 0.002),
+                expected
+            );
+        }
+        assert!(
+            axis_aligned_rectangle_bounds(&points, 0.01, |a, b| (a - b).abs() <= 0.0001).is_none()
+        );
+    }
+
+    #[test]
+    fn rectangle_rejects_missing_corners_even_with_overlapping_tolerance() {
+        let duplicate = [[0.0, 0.0], [0.0, 0.0], [0.1, 0.1], [0.1, 0.1]];
+        assert!(
+            axis_aligned_rectangle_bounds(&duplicate, 0.01, |a, b| (a - b).abs() <= 1.0).is_none()
+        );
+        let trapezoid = [[0.0, 0.0], [2.0, 0.0], [1.5, 1.0], [0.5, 1.0]];
+        assert!(
+            axis_aligned_rectangle_bounds(&trapezoid, 0.01, |a, b| (a - b).abs() <= 0.1).is_none()
+        );
+        let narrow = [[0.0, 0.0], [0.1, 0.0], [0.1, 2.0], [0.0, 2.0]];
+        assert!(axis_aligned_rectangle_bounds(&narrow, 0.2, |_, _| true).is_none());
+        let nonfinite = [[0.0, 0.0], [f64::NAN, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert!(axis_aligned_rectangle_bounds(&nonfinite, 0.01, |_, _| true).is_none());
     }
 }

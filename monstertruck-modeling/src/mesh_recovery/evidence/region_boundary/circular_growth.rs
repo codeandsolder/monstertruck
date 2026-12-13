@@ -29,7 +29,7 @@ fn orientation(
     let mut sign = None;
     for &polygon in &support.source_face_indices {
         let ids = evidence.source_polygon_vertices(polygon)?;
-        let first = *evidence.positions.get(*ids.first()?)?;
+        let first = *evidence.source.positions.get(*ids.first()?)?;
         let mut center = Vector3::new(0.0, 0.0, 0.0);
         let mut normals = Vec::with_capacity(ids.len());
         let mut meridian_span = 0.0_f64;
@@ -41,7 +41,7 @@ fn orientation(
         };
         let reference = meridian(first);
         for &vertex in ids {
-            let point = *evidence.positions.get(vertex)?;
+            let point = *evidence.source.positions.get(vertex)?;
             let (normal, residual) = carrier.signed_constraint(point)?;
             if residual.abs() > budget.vertex {
                 return None;

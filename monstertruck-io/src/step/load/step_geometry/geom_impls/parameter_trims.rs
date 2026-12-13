@@ -143,10 +143,12 @@ fn clamp_near_range(value: f64, (min, max): (f64, f64)) -> f64 {
         return value;
     }
     let policy = DEFAULT_NUMERICAL_TOLERANCES;
-    let slack = (policy.step_trim_knot_parameter_roundoff_ulps * f64::EPSILON).mul_add(
-        min.abs().max(max.abs()),
-        policy.step_trim_knot_parameter_relative * span,
-    );
+    let Some(slack) = monstertruck_core::tolerance::parameter_interval_slack(
+        (min, max),
+        policy.native_parameter_relative,
+    ) else {
+        return value;
+    };
     if value < min && min - value <= slack {
         min
     } else if value > max && value - max <= slack {

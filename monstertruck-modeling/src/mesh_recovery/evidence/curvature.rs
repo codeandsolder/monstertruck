@@ -5,7 +5,7 @@
 //! stage, not a CAD surface or material certification.
 
 use super::super::MeshRecoveryError;
-use super::{MeshEvidence, canonical_unit};
+use super::MeshEvidence;
 use crate::Vector3;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -141,7 +141,7 @@ fn local_steps(evidence: &MeshEvidence, options: CurvatureTrackOptions) -> Vec<R
                 steps.push(RotationStep {
                     supports,
                     interfaces,
-                    axis: canonical_unit(axis),
+                    axis,
                 });
             }
         }

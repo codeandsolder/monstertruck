@@ -5,10 +5,11 @@
 
 use super::sample_fit::fit_circle;
 use super::{
-    InputPolygon, MeshRecoveryError, PlanarPatch, PlanarRecoveryOptions, positions_and_polygons,
-    positive_source_volume, recover_planar_mesh,
+    InputPolygon, MeshRecoveryError, PlanarPatch, PlanarRecoveryOptions, PreparedPlanarMesh,
+    RecoveredPlanarMesh, positive_source_volume, prepare_planar_mesh,
 };
 use crate::{Face, Point3, Shell, Solid, Vector3, builder};
+use monstertruck_geometry::meridian_carrier::LinearMeridian;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
 use std::collections::HashSet;
@@ -19,7 +20,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 pub struct CylinderRecoveryOptions {
     /// Planar recovery options for locating both cap boundaries.
     pub planar: PlanarRecoveryOptions,
-    /// Maximum sample radius deviation from one common cylinder axis.
+    /// Maximum radius deviation of resolved feature-boundary samples.
     pub max_radial_residual: f64,
     /// Upper bound on facet-to-cylinder deviation including chord sagitta.
     pub max_surface_deviation: f64,
@@ -38,11 +39,261 @@ impl Default for CylinderRecoveryOptions {
     }
 }
 
-/// Fitted native cylinder and quantitative source evidence.
+impl CylinderRecoveryOptions {
+    fn prepare(self, mesh: &PolygonMesh) -> Result<Option<PreparedPlanarMesh>, MeshRecoveryError> {
+        if !self.max_radial_residual.is_finite()
+            || self.max_radial_residual < 0.0
+            || !self.max_surface_deviation.is_finite()
+            || self.max_surface_deviation < 0.0
+            || self.min_ring_vertices < 6
+        {
+            return Err(MeshRecoveryError::InvalidCylinderOptions);
+        }
+        let source = prepare_planar_mesh(mesh, self.planar)?;
+        Ok(
+            (source.planar.shell.shell_condition() == ShellCondition::Closed
+                && source.planar.shell.is_connected())
+            .then_some(source),
+        )
+    }
+}
+
+/// Topological role of a two-cap cylindrical feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CylinderFeature {
+    /// The entire solid consists of a cylindrical wall and two disk caps.
+    Solid,
+    /// An inward cylindrical wall connects two annular cap faces.
+    ThroughHole,
+}
+
+impl CylinderFeature {
+    const fn ring(self) -> usize {
+        match self {
+            Self::Solid => 0,
+            Self::ThroughHole => 1,
+        }
+    }
+}
+
+/// Common two-ring carrier evidence, independent of solid/void topology.
+pub(super) struct CylinderFit {
+    pub(super) patch_indices: [usize; 2],
+    pub(super) centers: [Point3; 2],
+    pub(super) axis: Vector3,
+    pub(super) radius: f64,
+    pub(super) height: f64,
+    pub(super) max_ring_residual: f64,
+    pub(super) max_ring_step: f64,
+    pub(super) radial_start: Vector3,
+}
+
+impl CylinderFit {
+    fn fit(
+        mesh: &RecoveredPlanarMesh,
+        feature: CylinderFeature,
+        options: CylinderRecoveryOptions,
+    ) -> Option<Self> {
+        let ring = feature.ring();
+        let mut caps = mesh.patches.iter().enumerate().filter(|(_, patch)| {
+            patch.boundary_loops.len() == ring + 1
+                && patch.boundary_loops[ring].len() >= options.min_ring_vertices
+        });
+        let (first, a) = caps.next()?;
+        let (second, b) = caps.next()?;
+        if caps.next().is_some() {
+            return None;
+        }
+        let axis = -a.normal;
+        let angle = axis.cross(&b.normal).norm().atan2(axis.dot(&b.normal));
+        if !angle.is_finite() || angle > options.planar.angular_tolerance_radians {
+            return None;
+        }
+        let positions = &mesh.canonical_positions;
+        let cycles = [&a.boundary_loops[ring], &b.boundary_loops[ring]];
+        let (lower_center, radius0) = fit_circle(positions, cycles[0], axis)?;
+        let (upper_center, radius1) = fit_circle(positions, cycles[1], axis)?;
+        let span = upper_center - lower_center;
+        let height = span.dot(&axis);
+        let offset = (span - axis * height).norm();
+        if !height.is_finite()
+            || height <= 0.0
+            || !offset.is_finite()
+            || offset > options.max_radial_residual
+        {
+            return None;
+        }
+        let radius = f64::midpoint(radius0, radius1);
+        let mut max_ring_residual = 0.0_f64;
+        let mut max_ring_step = 0.0_f64;
+        let cap_centers = [lower_center, upper_center];
+        for (cycle, center) in cycles.into_iter().zip(cap_centers) {
+            max_ring_step = max_ring_step.max(ring_max_step(positions, cycle, center, axis)?);
+            for &id in cycle {
+                let delta = positions[id] - lower_center;
+                let radial = delta - axis * delta.dot(&axis);
+                let residual = (radial.norm() - radius).abs();
+                if !residual.is_finite() || residual > options.max_radial_residual {
+                    return None;
+                }
+                max_ring_residual = max_ring_residual.max(residual);
+            }
+        }
+        let delta = positions[cycles[0][0]] - lower_center;
+        let radial = delta - axis * delta.dot(&axis);
+        let length = radial.norm();
+        if !length.is_finite() || length <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            patch_indices: [first, second],
+            centers: cap_centers,
+            axis,
+            radius,
+            height,
+            max_ring_residual,
+            max_ring_step,
+            radial_start: radial / length,
+        })
+    }
+
+    pub(super) fn cap_offset(&self) -> f64 {
+        (self.centers[1] - self.centers[0] - self.axis * self.height).norm()
+    }
+
+    /// Bound missing circular cap arcs separately from filled wall facets.
+    pub(super) fn ring_deviation(&self) -> f64 {
+        // Stable even for small angular steps. Both cap rings contribute.
+        self.radius.mul_add(
+            2.0 * (self.max_ring_step * 0.25).sin().powi(2),
+            self.max_ring_residual,
+        )
+    }
+
+    const fn meridian(&self) -> LinearMeridian {
+        LinearMeridian {
+            origin: self.centers[0],
+            axis: self.axis,
+            radius: self.radius,
+            slope: 0.0,
+        }
+    }
+
+    /// Certify every point in a filled source facet, including subdivisions
+    /// that lie inside the faceted wall rather than on the fitted cylinder.
+    fn facet_deviation(
+        &self,
+        positions: &[Point3],
+        polygon: &InputPolygon,
+        axial_tolerance: f64,
+        outward: bool,
+    ) -> Option<f64> {
+        let profile = self.meridian();
+        let mut centroid = Vector3::new(0.0, 0.0, 0.0);
+        let mut axial_excess = 0.0_f64;
+        let mut points = Vec::with_capacity(polygon.vertices.len());
+        for &id in &polygon.vertices {
+            let point = *positions.get(id)?;
+            let (axial, radial) = profile.sample(point);
+            if !axial.is_finite() {
+                return None;
+            }
+            let excess = (-axial).max(axial - self.height).max(0.0);
+            if excess > axial_tolerance {
+                return None;
+            }
+            axial_excess = axial_excess.max(excess);
+            centroid += radial;
+            points.push(point);
+        }
+        let facing = polygon.normal.dot(&centroid);
+        if !facing.is_finite() || facing == 0.0 || facing.is_sign_positive() != outward {
+            return None;
+        }
+        Some(profile.absolute_polygon_bound(&points)?.hypot(axial_excess))
+    }
+
+    /// The simplified boundary describes the resolved feature geometry;
+    /// arbitrary interior triangulation points are not independent samples
+    /// of the cylinder. All original filled facets still need a certificate.
+    fn patch_evidence(
+        &self,
+        source: &PreparedPlanarMesh,
+        patch: &PlanarPatch,
+        options: CylinderRecoveryOptions,
+        outward: bool,
+    ) -> Option<(f64, f64)> {
+        let positions = &source.planar.canonical_positions;
+        let profile = self.meridian();
+        let mut max_radial = 0.0_f64;
+        for &id in patch.boundary_loops.iter().flatten() {
+            let (_, radial) = profile.sample(*positions.get(id)?);
+            let residual = (radial.norm() - self.radius).abs();
+            if !residual.is_finite() || residual > options.max_radial_residual {
+                return None;
+            }
+            max_radial = max_radial.max(residual);
+        }
+        let mut max_deviation = 0.0_f64;
+        for &id in &patch.source_face_indices {
+            let deviation = self.facet_deviation(
+                positions,
+                source.polygons.get(id)?,
+                options.max_radial_residual,
+                outward,
+            )?;
+            if !deviation.is_finite() || deviation > options.max_surface_deviation {
+                return None;
+            }
+            max_deviation = max_deviation.max(deviation);
+        }
+        Some((max_radial, max_deviation))
+    }
+
+    pub(super) fn select_wall(
+        &self,
+        source: &PreparedPlanarMesh,
+        options: CylinderRecoveryOptions,
+        feature: CylinderFeature,
+    ) -> Option<WallSelection> {
+        let outward = feature == CylinderFeature::Solid;
+        let mut wall = WallSelection {
+            faces: Vec::new(),
+            patches: HashSet::new(),
+            max_radial_residual: self.max_ring_residual,
+            max_deviation: 0.0,
+        };
+        for (index, patch) in source.planar.patches.iter().enumerate() {
+            if self.patch_indices.contains(&index) {
+                continue;
+            }
+            let Some((radial, deviation)) = self.patch_evidence(source, patch, options, outward)
+            else {
+                if outward {
+                    return None;
+                }
+                continue;
+            };
+            wall.faces.extend_from_slice(&patch.source_face_indices);
+            wall.patches.insert(index);
+            wall.max_radial_residual = wall.max_radial_residual.max(radial);
+            wall.max_deviation = wall.max_deviation.max(deviation);
+        }
+        if wall.faces.is_empty() {
+            return None;
+        }
+        wall.faces.sort_unstable();
+        Some(wall)
+    }
+}
+
+/// Native cylindrical feature and quantitative source evidence.
 #[derive(Debug)]
 pub struct RecoveredCylinder {
-    /// Two planar caps and two analytical revolution faces.
+    /// Closed solid containing the reconstructed cylindrical feature.
     pub solid: Solid,
+    /// Whether the feature is material or a void.
+    pub feature: CylinderFeature,
     /// Fitted end cap centers in axial order.
     pub cap_centers: [Point3; 2],
     /// Unit axis running from the first cap to the second.
@@ -54,18 +305,18 @@ pub struct RecoveredCylinder {
     /// Source polyhedral signed material volume before analytical fitting.
     /// Positive sign is checked, but does not prove source self-intersection-free.
     pub source_signed_volume: f64,
-    /// Maximum sample radial fit error.
+    /// Maximum radial fit error at resolved feature-boundary samples.
     pub max_radial_residual: f64,
     /// Bound on deviation from original faceted source surface.
     pub max_surface_deviation: f64,
     /// Original polygon indices for the two end caps.
     pub cap_source_face_indices: [Vec<usize>; 2],
-    /// Original polygon indices for the lateral triangulation.
-    pub lateral_source_face_indices: Vec<usize>,
+    /// Original polygon indices for the faceted cylindrical wall.
+    pub wall_source_face_indices: Vec<usize>,
 }
 
 /// Require a one-turn ordered circumference with no angular reversal.
-pub(super) fn ring_max_step(
+fn ring_max_step(
     positions: &[Point3],
     ids: &[usize],
     center: Point3,
@@ -137,246 +388,139 @@ fn build_cylinder_solid(
     Solid::new(vec![shell]).map_err(MeshRecoveryError::Topology)
 }
 
-/// Shared geometry and acceptance constraints for checking a complete source
-/// mesh. Keeping cap and lateral checks in one place prevents them from using
-/// inconsistent cylinder axis, radius, or error budgets.
-struct CylindricalSource<'a> {
-    positions: &'a [Point3],
-    caps: [&'a PlanarPatch; 2],
-    centers: [Point3; 2],
-    axis: Vector3,
-    radius: f64,
-    height: f64,
-    options: CylinderRecoveryOptions,
+/// Complete planar patch ownership with original face provenance and
+/// independently measured feature and filled-facet error budgets.
+pub(super) struct WallSelection {
+    pub(super) faces: Vec<usize>,
+    pub(super) patches: HashSet<usize>,
+    pub(super) max_radial_residual: f64,
+    pub(super) max_deviation: f64,
 }
 
-impl CylindricalSource<'_> {
-    fn radial_distance(&self, position: Point3) -> f64 {
-        let delta = position - self.centers[0];
-        (delta - self.axis * delta.dot(&self.axis)).norm()
+/// Disk caps must cover the whole circular cross section without protrusions.
+fn disk_cap_deviation(
+    source: &PreparedPlanarMesh,
+    fit: &CylinderFit,
+    options: CylinderRecoveryOptions,
+) -> Option<f64> {
+    let [bottom, upper] = fit
+        .patch_indices
+        .map(|i| &source.planar.patches[i].boundary_loops[0]);
+    let lower_set: HashSet<usize> = bottom.iter().copied().collect();
+    if upper.iter().any(|id| lower_set.contains(id)) {
+        return None;
     }
-
-    /// Validate source facet geometry and provide original face provenance,
-    /// maximum sample error, and conservative faceting error bound.
-    fn validate(
-        &self,
-        polygons: &[InputPolygon],
-        mut widest_angle: f64,
-    ) -> Option<(Vec<usize>, f64, f64)> {
-        let [bottom, upper] = self.caps.map(|cap| &cap.boundary_loops[0]);
-        let lower_set: HashSet<usize> = bottom.iter().copied().collect();
-        let upper_set: HashSet<usize> = upper.iter().copied().collect();
-        if !lower_set.is_disjoint(&upper_set) {
-            return None;
-        }
-        let mut max_residual = bottom
-            .iter()
-            .chain(upper.iter())
-            .map(|&v| (self.radial_distance(self.positions[v]) - self.radius).abs())
-            .fold(0.0_f64, f64::max);
-        if !max_residual.is_finite() || max_residual > self.options.max_radial_residual {
-            return None;
-        }
-        // Cap samples inside a polygonal disk remain inside the reconstructed
-        // circle; explicit axial/radial bounds prevent lost protrusions.
-        let mut cap_deviation = 0.0_f64;
-        for (cap, center) in self.caps.iter().zip(self.centers) {
-            for &face_id in &cap.source_face_indices {
-                for &vertex in &polygons[face_id].vertices {
-                    let delta = self.positions[vertex] - center;
-                    let axial = delta.dot(&self.axis).abs();
-                    let transverse = (delta - self.axis * delta.dot(&self.axis)).norm();
-                    let overhang = (transverse - self.radius).max(0.0);
-                    if axial > self.options.planar.distance_tolerance
-                        || overhang > self.options.max_radial_residual
-                    {
-                        return None;
-                    }
-                    cap_deviation = cap_deviation.max(axial + overhang);
-                }
-            }
-        }
-        let cap_faces: HashSet<usize> = self
-            .caps
-            .iter()
-            .flat_map(|cap| cap.source_face_indices.iter().copied())
-            .collect();
-        let mut lateral = Vec::new();
-        for (face_id, polygon) in polygons.iter().enumerate() {
-            if cap_faces.contains(&face_id) {
-                continue;
-            }
-            // Intermediate axial rings are legal, but every lateral vertex
-            // must lie between caps and within the same common radial fit.
-            for &v in &polygon.vertices {
-                let delta = self.positions[v] - self.centers[0];
-                let axial = delta.dot(&self.axis);
-                if axial < -self.options.max_radial_residual
-                    || axial > self.height + self.options.max_radial_residual
+    let mut cap_deviation = 0.0_f64;
+    for (index, center) in fit.patch_indices.into_iter().zip(fit.centers) {
+        for &face_id in &source.planar.patches[index].source_face_indices {
+            for &vertex in &source.polygons[face_id].vertices {
+                let delta = source.planar.canonical_positions[vertex] - center;
+                let axial = delta.dot(&fit.axis).abs();
+                let transverse = (delta - fit.axis * delta.dot(&fit.axis)).norm();
+                let overhang = (transverse - fit.radius).max(0.0);
+                if !axial.is_finite()
+                    || !overhang.is_finite()
+                    || axial > options.planar.distance_tolerance
+                    || overhang > options.max_radial_residual
                 {
                     return None;
                 }
-                max_residual =
-                    max_residual.max((self.radial_distance(self.positions[v]) - self.radius).abs());
+                cap_deviation = cap_deviation.max(axial + overhang);
             }
-            if max_residual > self.options.max_radial_residual {
-                return None;
-            }
-            let centroid = polygon
-                .vertices
-                .iter()
-                .map(|&v| self.positions[v] - self.centers[0])
-                .fold(Vector3::new(0.0, 0.0, 0.0), |a, p| a + p)
-                / crate::usize_to_f64(polygon.vertices.len());
-            let outward = centroid - self.axis * centroid.dot(&self.axis);
-            if polygon.normal.dot(&outward) <= 0.0 {
-                return None;
-            }
-            for i in 0..polygon.vertices.len() {
-                let a = self.positions[polygon.vertices[i]] - self.centers[0];
-                let b = self.positions[polygon.vertices[(i + 1) % polygon.vertices.len()]]
-                    - self.centers[0];
-                let ra = a - self.axis * a.dot(&self.axis);
-                let rb = b - self.axis * b.dot(&self.axis);
-                let angle = self.axis.dot(&ra.cross(&rb)).atan2(ra.dot(&rb)).abs();
-                if !angle.is_finite() || angle >= FRAC_PI_2 {
-                    return None;
-                }
-                widest_angle = widest_angle.max(angle);
-            }
-            lateral.push(face_id);
         }
-        if lateral.is_empty() {
-            return None;
-        }
-        // Facet chord sagitta bounds wall and omitted cap ring arcs. Additional
-        // cap offset terms cover tilt, off-axis caps and disk overhang.
-        let sagitta = self.radius * (1.0 - (widest_angle * 0.5).cos());
-        let centers_delta = self.centers[1] - self.centers[0];
-        let lateral_deviation = max_residual + sagitta;
-        let cap_deviation =
-            cap_deviation + sagitta + (centers_delta - self.axis * self.height).norm();
-        Some((lateral, max_residual, lateral_deviation.max(cap_deviation)))
     }
+    Some(cap_deviation + fit.ring_deviation() + fit.cap_offset())
 }
 
-/// Hypothesize a smooth right circular cylinder from an oriented, closed,
-/// two-ring mesh, retaining quantitative approximation evidence.
+// A topology-specific reconstruction, after the common carrier fit.
+pub(super) struct CylinderWallRecovery {
+    pub(super) solid: Solid,
+    pub(super) source_faces: Vec<usize>,
+    pub(super) max_radial_residual: f64,
+    pub(super) max_surface_deviation: f64,
+}
+
+fn recover_solid(
+    source: &PreparedPlanarMesh,
+    fit: &CylinderFit,
+    options: CylinderRecoveryOptions,
+) -> Result<Option<CylinderWallRecovery>, MeshRecoveryError> {
+    let Some(wall) = fit.select_wall(source, options, CylinderFeature::Solid) else {
+        return Ok(None);
+    };
+    let Some(cap_deviation) = disk_cap_deviation(source, fit, options) else {
+        return Ok(None);
+    };
+    let max_surface_deviation = wall.max_deviation.max(cap_deviation);
+    if !max_surface_deviation.is_finite() || max_surface_deviation > options.max_surface_deviation {
+        return Ok(None);
+    }
+    let solid = build_cylinder_solid(
+        fit.centers[0],
+        fit.axis,
+        fit.radial_start,
+        fit.radius,
+        fit.height,
+    )?;
+    Ok(Some(CylinderWallRecovery {
+        solid,
+        source_faces: wall.faces,
+        max_radial_residual: wall.max_radial_residual,
+        max_surface_deviation,
+    }))
+}
+
+/// Recover a two-cap cylindrical material or void feature from a polygon mesh.
 ///
-/// Both disk caps must be coplanar patches; all side facets must lie between
-/// their planes on the recovered radial carrier, including intermediate rings. A sufficiently circular, closed
-/// mesh is only *consistent with* a cylinder; no STL can prove its author's
-/// original intended surface. The chord error bound makes the inferred
-/// smooth-surface replacement an explicit geometric choice.
+/// The source must be closed, connected and positively oriented. Disk caps
+/// require all remaining facets to fit the cylinder; an annular through-hole
+/// instead requires a connected inward wall with exactly the two cap-ring
+/// boundaries, preserving all other planar patches. Intermediate axial rings
+/// are supported. The fitted native geometry is a bounded approximation, not
+/// proof of the original author's intended surface or global solid embedding.
 ///
-/// Returns `Ok(None)` if the valid mesh does not meet the supplied constraints.
+/// Returns `Ok(None)` for a valid mesh that does not fit the requested feature.
 ///
 /// # Errors
-/// Rejects invalid tolerances, malformed input geometry, or native topology
-/// construction failure.
-pub fn recover_cylindrical_solid(
+/// Invalid recovery policy, invalid mesh geometry, or failed native topology
+/// construction.
+pub fn recover_cylindrical_feature(
     mesh: &PolygonMesh,
     options: CylinderRecoveryOptions,
+    feature: CylinderFeature,
 ) -> Result<Option<RecoveredCylinder>, MeshRecoveryError> {
-    if !options.max_radial_residual.is_finite()
-        || options.max_radial_residual < 0.0
-        || !options.max_surface_deviation.is_finite()
-        || options.max_surface_deviation < 0.0
-        || options.min_ring_vertices < 6
-    {
-        return Err(MeshRecoveryError::InvalidCylinderOptions);
-    }
-    let planar = recover_planar_mesh(mesh, options.planar)?;
-    if planar.shell.shell_condition() != ShellCondition::Closed || !planar.shell.is_connected() {
-        return Ok(None);
-    }
-    let caps = planar
-        .patches
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| {
-            p.boundary_loops.len() == 1 && p.boundary_loops[0].len() >= options.min_ring_vertices
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let [first, second] = caps.as_slice() else {
+    let Some(source) = options.prepare(mesh)? else {
         return Ok(None);
     };
-    let first_cap = &planar.patches[*first];
-    let second_cap = &planar.patches[*second];
-    let axis = -first_cap.normal;
-    if second_cap.normal.dot(&axis) < 1.0 - 1.0e-8 {
-        return Ok(None);
-    }
-    let positions = &planar.canonical_positions;
-    let bottom = &first_cap.boundary_loops[0];
-    let upper = &second_cap.boundary_loops[0];
-    let Some((center0, radius0)) = fit_circle(positions, bottom, axis) else {
+    let Some(fit) = CylinderFit::fit(&source.planar, feature, options) else {
         return Ok(None);
     };
-    let Some((center1, radius1)) = fit_circle(positions, upper, axis) else {
-        return Ok(None);
-    };
-    let span = center1 - center0;
-    let height = span.dot(&axis);
-    if !height.is_finite()
-        || height <= 0.0
-        || (span - axis * height).norm() > options.max_radial_residual
-    {
-        return Ok(None);
-    }
-
-    let radius = f64::midpoint(radius0, radius1);
-    let Some(lower_step) = ring_max_step(positions, bottom, center0, axis) else {
-        return Ok(None);
-    };
-    let Some(upper_step) = ring_max_step(positions, upper, center1, axis) else {
-        return Ok(None);
-    };
-    let (original_positions, polygons) =
-        positions_and_polygons(mesh, options.planar.distance_tolerance)?;
-    debug_assert_eq!(original_positions, *positions);
-    let Some(source_signed_volume) = positive_source_volume(positions, &polygons) else {
-        return Ok(None);
-    };
-    let source = CylindricalSource {
-        positions,
-        caps: [first_cap, second_cap],
-        centers: [center0, center1],
-        axis,
-        radius,
-        height,
-        options,
-    };
-    let Some((lateral, max_residual, deviation)) =
-        source.validate(&polygons, lower_step.max(upper_step))
+    let Some(source_signed_volume) =
+        positive_source_volume(&source.planar.canonical_positions, &source.polygons)
     else {
         return Ok(None);
     };
-    if deviation > options.max_surface_deviation {
+    let recovered = match feature {
+        CylinderFeature::Solid => recover_solid(&source, &fit, options)?,
+        CylinderFeature::ThroughHole => super::through_hole::recover_hole(&source, &fit, options)?,
+    };
+    let Some(recovered) = recovered else {
         return Ok(None);
-    }
-    let radial_start = positions[bottom[0]] - center0;
-    let radial_start = radial_start - axis * radial_start.dot(&axis);
-    let radial_length = radial_start.norm();
-    if radial_length == 0.0 || !radial_length.is_finite() {
-        return Ok(None);
-    }
-    let solid = build_cylinder_solid(center0, axis, radial_start / radial_length, radius, height)?;
+    };
     Ok(Some(RecoveredCylinder {
-        solid,
-        cap_centers: [center0, center1],
-        axis,
-        radius,
-        height,
+        solid: recovered.solid,
+        feature,
+        cap_centers: fit.centers,
+        axis: fit.axis,
+        radius: fit.radius,
+        height: fit.height,
         source_signed_volume,
-        max_radial_residual: max_residual,
-        max_surface_deviation: deviation,
-        cap_source_face_indices: [
-            first_cap.source_face_indices.clone(),
-            second_cap.source_face_indices.clone(),
-        ],
-        lateral_source_face_indices: lateral,
+        max_radial_residual: recovered.max_radial_residual,
+        max_surface_deviation: recovered.max_surface_deviation,
+        cap_source_face_indices: fit
+            .patch_indices
+            .map(|i| source.planar.patches[i].source_face_indices.clone()),
+        wall_source_face_indices: recovered.source_faces,
     }))
 }
 

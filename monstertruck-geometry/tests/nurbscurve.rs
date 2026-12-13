@@ -151,8 +151,12 @@ fn rational_linear_bezier_derivatives_match_closed_form_above_polynomial_degree(
     ));
     for t in [0.0_f64, 0.125, 0.5, 0.875, 1.0] {
         let derivatives = curve.derivatives(7, t);
+        let (point, tangent) = curve.evaluate_with_first_derivative(t);
+        let (point2, tangent2, curvature) = curve.evaluate_with_second_derivatives(t);
         let x = 2.0 * t / (1.0 + t);
         assert_near!(curve.evaluate(t), Point2::new(x, 2.0 * x));
+        assert_near!(point, Point2::new(x, 2.0 * x));
+        assert_near!(point2, Point2::new(x, 2.0 * x));
         assert_near!(derivatives[0], Vector2::new(x, 2.0 * x));
         let mut factorial = 1.0;
         for n in 1..=7_i32 {
@@ -160,14 +164,17 @@ fn rational_linear_bezier_derivatives_match_closed_form_above_polynomial_degree(
             let dx = 2.0 * factorial * (-1.0_f64).powi(n + 1) / (1.0 + t).powi(n + 1);
             let expected = Vector2::new(dx, 2.0 * dx);
             assert!(
-                (derivatives[usize::try_from(n).expect("positive rank")] - expected).magnitude()
-                    < 1e-10 * expected.magnitude().max(1.0)
+                (derivatives[usize::try_from(n).expect("positive rank")] - expected).norm()
+                    < 1e-10 * expected.norm().max(1.0)
             );
             if n == 1 {
                 assert_near!(curve.derivative(t), expected);
+                assert_near!(tangent, expected);
+                assert_near!(tangent2, expected);
             }
             if n == 2 {
                 assert_near!(curve.derivative_2(t), expected);
+                assert_near!(curvature, expected);
             }
         }
     }

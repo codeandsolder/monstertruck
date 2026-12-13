@@ -1,7 +1,7 @@
 //! Geometric sample fitting shared across mesh-recovery hypothesis generators.
 
-use super::evidence::canonical_unit;
 use crate::{Point3, Vector3};
+use monstertruck_geometry::analytic_carrier::canonical_direction;
 
 /// Least-squares circle in a known plane. The relative frame avoids
 /// cancellation for large world offsets.
@@ -97,7 +97,12 @@ fn source_plane(points: &[Point3], ids: &[usize]) -> Option<(Vector3, f64, usize
     if !strength.is_finite() || strength <= 64.0 * f64::EPSILON {
         return None;
     }
-    Some((canonical_unit(cross), strength, second, span_squared.sqrt()))
+    Some((
+        canonical_direction(cross, 0.0)?,
+        strength,
+        second,
+        span_squared.sqrt(),
+    ))
 }
 
 pub(super) fn fit_circle_carrier(points: &[Point3], ids: &[usize]) -> Option<CircleCarrierFit> {

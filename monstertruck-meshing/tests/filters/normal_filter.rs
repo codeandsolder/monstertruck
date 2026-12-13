@@ -106,6 +106,87 @@ fn add_naive_normals_test() {
 }
 
 #[test]
+fn naive_normals_append_and_overwrite_mixed_polygons() -> anyhow::Result<()> {
+    let mut mesh = PolygonMesh::new(
+        StandardAttributes {
+            positions: vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+                Point3::new(2.0, 1.0, 0.0),
+                Point3::new(1.0, 2.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            normals: vec![Vector3::x()],
+            uv_coords: vec![Vector2::new(0.25, 0.75)],
+        },
+        Faces::from_iter([
+            vec![(0, Some(0), Some(0)), (1, None, None), (2, None, None)],
+            vec![
+                (0, None, Some(0)),
+                (4, None, Some(0)),
+                (3, None, Some(0)),
+                (2, None, Some(0)),
+            ],
+            (0..5).map(|pos| (pos, None, None)).collect(),
+            vec![(0, None, None); 3],
+        ]),
+    )?;
+    let original = mesh.clone();
+    mesh.add_naive_normals(false);
+    assert_eq!(mesh.normals(), &[Vector3::x(), Vector3::z(), Vector3::z()]);
+    assert_eq!(
+        mesh.tri_faces()[0].map(|v| v.nor),
+        [Some(0), Some(1), Some(1)]
+    );
+    assert_eq!(mesh.tri_faces()[1].map(|v| v.nor), [None; 3]);
+    assert_eq!(mesh.quad_faces()[0].map(|v| v.nor), [Some(0); 4]);
+    assert!(mesh.other_faces()[0].iter().all(|v| v.nor == Some(2)));
+    mesh.add_naive_normals(true);
+    assert_eq!(mesh.normals(), &[Vector3::z(), -Vector3::z(), Vector3::z()]);
+    assert_eq!(mesh.tri_faces()[0].map(|v| v.nor), [Some(0); 3]);
+    assert_eq!(mesh.tri_faces()[1].map(|v| v.nor), [None; 3]);
+    assert_eq!(mesh.quad_faces()[0].map(|v| v.nor), [Some(1); 4]);
+    assert!(mesh.other_faces()[0].iter().all(|v| v.nor == Some(2)));
+    assert_eq!(mesh.positions(), original.positions());
+    assert_eq!(mesh.uv_coords(), original.uv_coords());
+    for (actual, original) in mesh
+        .face_iter()
+        .flatten()
+        .zip(original.face_iter().flatten())
+    {
+        assert_eq!((actual.pos, actual.uv), (original.pos, original.uv));
+    }
+    Ok(())
+}
+
+#[test]
+fn naive_normals_overwrite_is_atomic_with_retained_invalid_reference() -> anyhow::Result<()> {
+    let mut mesh = PolygonMesh::new(
+        StandardAttributes {
+            positions: vec![
+                Point3::origin(),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            normals: vec![Vector3::x(), Vector3::y()],
+            ..Default::default()
+        },
+        Faces::from_iter([
+            [(0, None, None), (1, None, None), (2, None, None)],
+            [(0, None, Some(1)); 3],
+        ]),
+    )?;
+    let before = mesh.clone();
+    mesh.add_naive_normals(true);
+    assert_eq!(mesh, before);
+    mesh.add_naive_normals(false);
+    assert_eq!(mesh.normals(), &[Vector3::x(), Vector3::y(), Vector3::z()]);
+    assert_eq!(mesh.tri_faces()[0].map(|v| v.nor), [Some(2); 3]);
+    assert_eq!(mesh.tri_faces()[1].map(|v| v.nor), [Some(1); 3]);
+    Ok(())
+}
+
+#[test]
 fn add_smooth_normals() -> anyhow::Result<()> {
     let mut sphere = common::shapes::sphere(Point3::origin(), 1.0, 20, 10)?;
     sphere

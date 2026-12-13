@@ -7,7 +7,8 @@ use crate::step_entities::{
 };
 pub use crate::step_graph::visit_entity_refs;
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
+    indexed_entity_ordinal, simple_record, simple_record_mut,
 };
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
@@ -114,16 +115,18 @@ fn plan_z90_representation(
     initial_index: &HashMap<u64, usize>,
     styles_by_target: &HashMap<u64, Vec<StyleRef>>,
 ) -> Option<Z90RepresentationPlan> {
-    let &rep_idx = initial_index.get(&representation_id)?;
-    let (item_ids, context_id) = representation_items_and_context(&entities[rep_idx])?;
+    let (item_ids, context_id) = representation_items_and_context(indexed_entity(
+        representation_id,
+        entities,
+        initial_index,
+    )?)?;
 
     let solid_ids: Vec<u64> = item_ids
         .iter()
         .copied()
         .filter(|id| {
-            initial_index
-                .get(id)
-                .and_then(|&idx| simple_record(&entities[idx]))
+            indexed_entity(*id, entities, initial_index)
+                .and_then(simple_record)
                 .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
         })
         .collect();
@@ -522,7 +525,8 @@ fn apply_z90_instances(entities: &mut Vec<EntityInstance>, plan: Z90InstancePlan
         groups,
     } in representations
     {
-        let Some(&rep_idx) = initial_index.get(&representation_id) else {
+        let Some(rep_idx) = indexed_entity_ordinal(representation_id, entities, &initial_index)
+        else {
             continue;
         };
         for group in groups {
@@ -807,10 +811,9 @@ fn mapped_items_have_unique_top_owner(
 ) -> bool {
     let mut ownership = HashMap::<u64, usize>::new();
     for &rep in top_reps {
-        let Some(&entity_index) = index.get(&rep) else {
-            return false;
-        };
-        let Some((items, _)) = representation_items_and_context(&entities[entity_index]) else {
+        let Some((items, _)) =
+            indexed_entity(rep, entities, index).and_then(representation_items_and_context)
+        else {
             return false;
         };
         for item in items {
@@ -839,7 +842,7 @@ impl AssemblyDiscovery<'_> {
     fn top_plan(&self, top_rep: u64) -> Option<AssemblyTopPlan> {
         let entities = self.entities;
         let index = self.index;
-        let &top_rep_index = index.get(&top_rep)?;
+        let top_rep_index = indexed_entity_ordinal(top_rep, entities, index)?;
         let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
         let local_mapped = top_items
             .iter()
@@ -900,17 +903,15 @@ fn discover_assembly_product_context(
         .flatten()
         .copied()
         .filter(|id| {
-            index
-                .get(id)
-                .and_then(|idx| simple_record(&entities[*idx]))
+            indexed_entity(*id, entities, index)
+                .and_then(simple_record)
                 .is_some_and(|record| record.name == "SHAPE_DEFINITION_REPRESENTATION")
         })
         .collect::<Vec<_>>();
     let [root_sdr] = sdr_candidates.as_slice() else {
         return None;
     };
-    let &root_sdr_index = index.get(root_sdr)?;
-
+    let root_sdr_index = indexed_entity_ordinal(*root_sdr, entities, index)?;
     let root_sdr_record = simple_record(&entities[root_sdr_index])?;
     let Parameter::List(root_sdr_params) = &root_sdr_record.parameter else {
         return None;
@@ -964,15 +965,14 @@ impl AssemblyDiscovery<'_> {
         let entities = self.entities;
         let index = self.index;
         let styles_by_target = self.styles_by_target;
-        let &source_index = index.get(&source_rep)?;
-        let (source_items, _) = representation_items_and_context(&entities[source_index])?;
+        let (source_items, _) =
+            representation_items_and_context(indexed_entity(source_rep, entities, index)?)?;
         let source_solids = source_items
             .iter()
             .copied()
             .filter(|id| {
-                index
-                    .get(id)
-                    .and_then(|idx| simple_record(&entities[*idx]))
+                indexed_entity(*id, entities, index)
+                    .and_then(simple_record)
                     .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
             })
             .collect::<Vec<_>>();
@@ -998,7 +998,7 @@ impl AssemblyDiscovery<'_> {
         if let Some(root_styles) = styles_by_target.get(canonical_solid) {
             canonical_style_indices.reserve(root_styles.len());
             for style in root_styles {
-                let &style_index = index.get(&style.id)?;
+                let style_index = indexed_entity_ordinal(style.id, entities, index)?;
                 let record = simple_record(&entities[style_index])?;
                 let Parameter::List(params) = &record.parameter else {
                     return None;
@@ -1324,12 +1324,10 @@ fn referenced_of_type(
     index: &HashMap<u64, usize>,
     names: &[&str],
 ) -> Option<u64> {
-    let entity = entities.get(*index.get(&id)?)?;
+    let entity = indexed_entity(id, entities, index)?;
     let mut found = Vec::new();
     visit_entity_refs(entity, &mut |child| {
-        if let Some(record) = index
-            .get(&child)
-            .and_then(|idx| simple_record(&entities[*idx]))
+        if let Some(record) = indexed_entity(child, entities, index).and_then(simple_record)
             && names.iter().any(|name| *name == record.name)
         {
             found.push(child);

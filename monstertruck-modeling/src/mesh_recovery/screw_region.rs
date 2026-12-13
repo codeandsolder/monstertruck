@@ -162,7 +162,7 @@ impl Sample {
 }
 
 fn unwrap_near(theta: f64, reference: f64) -> f64 {
-    reference + ((theta - reference + PI).rem_euclid(TAU) - PI)
+    reference + monstertruck_core::scalar::signed_periodic_delta(reference, theta, TAU)
 }
 
 #[derive(Clone, Copy)]
@@ -606,6 +606,7 @@ pub fn discover_screw_regions(
     }
     let (reference, transverse) = normal_basis(axis);
     let samples = evidence
+        .source
         .positions
         .iter()
         .map(|&point| {
@@ -695,7 +696,7 @@ fn ranked_contact_seeds(recovery: &super::RecoveredAnalyticMesh) -> Vec<(usize, 
     for (support, &region) in evidence
         .planar_supports
         .iter()
-        .zip(&partition.region_by_support)
+        .zip(partition.region_by_support.iter())
     {
         weights[region] += support.source_face_indices.len();
     }
@@ -768,10 +769,11 @@ pub fn discover_contact_screw_regions(
     // Place the anchor using the strongest existing rotational region.
     // Axis equivalence is measured over the physical source extent, so
     // nearly parallel anchors may not drift apart across a long component.
-    let Some(&reference) = evidence.positions.first() else {
+    let Some(&reference) = evidence.source.positions.first() else {
         return ScrewRegionDiscovery::default();
     };
     let extent = evidence
+        .source
         .positions
         .iter()
         .map(|&point| (point - reference).norm())
@@ -915,7 +917,8 @@ mod tests {
             assert_eq!(region.pinched_vertices, Vec::<usize>::new());
             for &(id, [theta, radius]) in &region.vertex_chart {
                 assert!(
-                    (region.carrier.point(theta, radius) - evidence.positions[id]).norm() < 1.0e-10
+                    (region.carrier.point(theta, radius) - evidence.source.positions[id]).norm()
+                        < 1.0e-10
                 );
             }
             for &support in &region.supports {
@@ -966,6 +969,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let samples = evidence
+            .source
             .positions
             .iter()
             .map(|p| Sample {

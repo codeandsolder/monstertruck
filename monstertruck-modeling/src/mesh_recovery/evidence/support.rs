@@ -4,10 +4,7 @@
 //! observed local supports, not an asserted analytic CAD trim. A curved chord
 //! patch can yield the same topology as a designed planar region.
 
-use super::{
-    super::{EdgeIncidence, InputPolygon},
-    canonical_unit,
-};
+use super::super::{EdgeIncidence, InputPolygon};
 use crate::{Point3, Vector3};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
@@ -81,7 +78,10 @@ fn source_interface_component(
             .then_with(|| b.edge.cmp(&a.edge))
     })?;
     let seed_origin = positions[longest.edge[0]];
-    let seed_direction = canonical_unit(positions[longest.edge[1]] - positions[longest.edge[0]]);
+    let seed_direction = monstertruck_geometry::analytic_carrier::canonical_direction(
+        positions[longest.edge[1]] - positions[longest.edge[0]],
+        0.0,
+    )?;
     let mut max_seed_line_offset = 0.0_f64;
     let mut max_seed_direction_spread_radians = 0.0_f64;
     for contact in contacts {

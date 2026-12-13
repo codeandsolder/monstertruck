@@ -40,7 +40,7 @@ pub(super) fn native_boundary_slack((lo, hi): (f64, f64), relative: f64) -> Opti
     {
         return None;
     }
-    parameter_slack(span, lo.abs().max(hi.abs()), relative)
+    monstertruck_core::tolerance::parameter_interval_slack((lo, hi), relative)
 }
 
 /// Period-relative parameter slack plus the representational ulps of its
@@ -57,19 +57,13 @@ fn periodic_parameter_slack(period: f64, coordinates: &[f64], relative: f64) -> 
     let coordinate_scale = coordinates
         .iter()
         .fold(period, |maximum, coordinate| maximum.max(coordinate.abs()));
-    parameter_slack(period, coordinate_scale, relative)
-}
-
-fn parameter_slack(span: f64, coordinate_scale: f64, relative: f64) -> Option<f64> {
-    let slack = (DEFAULT_NUMERICAL_TOLERANCES.mesh_boundary_roundoff_ulps * f64::EPSILON)
-        .mul_add(coordinate_scale, relative * span);
-    slack.is_finite().then_some(slack)
+    monstertruck_core::tolerance::parameter_span_slack(period, coordinate_scale, relative)
 }
 
 pub(super) fn normalize_range(curve: &mut Vec<SurfacePoint>, compidx: usize, (u0, u1): (f64, f64)) {
     let Some(slack) = native_boundary_slack(
         (u0, u1),
-        DEFAULT_NUMERICAL_TOLERANCES.mesh_boundary_wrap_relative,
+        DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative,
     ) else {
         return;
     };
@@ -321,7 +315,7 @@ fn periodic_seam_bounds(
     let Some(slack) = periodic_parameter_slack(
         period,
         &[lower, upper, seam_lower],
-        DEFAULT_NUMERICAL_TOLERANCES.mesh_boundary_wrap_relative,
+        DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative,
     ) else {
         return (lower, upper);
     };

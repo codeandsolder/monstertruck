@@ -45,7 +45,7 @@ fn sweep<T: Sweep<LinearMapping, Connection, Connection, Res>, Res>(elem: &T) ->
 }
 
 fn multi_sweep<T: MultiSweep<LinearMapping, Connection, Connection, Res>, Res>(elem: &T) -> Res {
-    elem.multi_sweep(LinearMapping, Connection, Connection, 2)
+    elem.multi_sweep(LinearMapping, Connection, Connection, 2, SweepClosure::Open)
 }
 
 fn consistent_line(edge: &Edge<Point3, Line>) -> bool {
@@ -513,10 +513,16 @@ impl GeometricMapping<Surface> for CircleMapping {
     }
 }
 
-fn closed_sweep<T: ClosedSweep<CircleMapping, Connection, Connection, Swept>, Swept>(
+fn closed_sweep<T: MultiSweep<CircleMapping, Connection, Connection, Swept>, Swept>(
     elem: &T,
 ) -> Swept {
-    elem.closed_sweep(CircleMapping, Connection, Connection, 4)
+    elem.multi_sweep(
+        CircleMapping,
+        Connection,
+        Connection,
+        4,
+        SweepClosure::Closed,
+    )
 }
 
 #[test]

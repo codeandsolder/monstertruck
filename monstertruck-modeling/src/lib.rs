@@ -46,11 +46,11 @@ pub mod topology {
 }
 pub use topology::*;
 
-/// topological utility: [`Mapped`], [`Sweep`], and [`ClosedSweep`].
+/// topological utility: [`Mapped`], [`Sweep`], and [`MultiSweep`].
 ///
 /// [`Mapped`]: ./topo_traits/trait.Mapped.html
 /// [`Sweep`]: ./topo_traits/trait.Sweep.html
-/// [`ClosedSweep`]: ./topo_traits/trait.ClosedSweep.html
+/// [`MultiSweep`]: ./topo_traits/trait.MultiSweep.html
 pub mod topo_traits {
     /// Creates closure for transformation
     pub trait GeometricMapping<T>: Copy {
@@ -80,27 +80,25 @@ pub mod topo_traits {
         fn sweep(&self, trans: T, point_connector: Pc, curve_connector: Cc) -> Swept;
     }
 
-    /// Abstract multi sweeping, builds a circle-arc, a prism, a half torus, and so on.
+    /// Terminal topology of a multi-layer sweep.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SweepClosure {
+        /// End at a newly mapped layer, retaining caps for swept faces.
+        Open,
+        /// Join the final layer to the original topology without caps.
+        Closed,
+    }
+
+    /// Abstract multi sweeping, builds open prisms and closed tori.
     pub trait MultiSweep<T, Pc, Cc, Swept> {
-        /// Transform topologies and connect vertices and edges in boundaries.
+        /// Transform layers and connect their boundaries with the requested closure.
         fn multi_sweep(
             &self,
             trans: T,
             point_connector: Pc,
             curve_connector: Cc,
             division: usize,
-        ) -> Swept;
-    }
-
-    /// closed sweep, builds a closed torus, and so on.
-    pub trait ClosedSweep<T, Pc, Cc, Swept>: MultiSweep<T, Pc, Cc, Swept> {
-        /// Transform topologies and connect vertices and edges in boundaries.
-        fn closed_sweep(
-            &self,
-            trans: T,
-            point_connector: Pc,
-            curve_connector: Cc,
-            division: usize,
+            closure: SweepClosure,
         ) -> Swept;
     }
 }
@@ -113,7 +111,6 @@ pub type Result<T> = std::result::Result<T, errors::Error>;
 pub mod bounding;
 /// the building model utility API
 pub mod builder;
-mod closed_sweep;
 /// declare errors
 pub mod errors;
 mod geom_impls;

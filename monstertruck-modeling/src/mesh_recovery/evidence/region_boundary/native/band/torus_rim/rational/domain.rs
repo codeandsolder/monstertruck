@@ -517,6 +517,7 @@ pub(in super::super::super::super) fn missing_source_vertex(
     vertices.retain(|&id| {
         context
             .evidence
+            .source
             .positions
             .get(id)
             .is_some_and(|&point| !boundary_points.contains(&key(point)))
@@ -537,6 +538,7 @@ pub(in super::super::super::super) fn missing_source_vertex(
     vertices.into_iter().find(|&id| {
         context
             .evidence
+            .source
             .positions
             .get(id)
             .is_some_and(|&point| domains.iter().all(|domain| domain.excludes(point)))

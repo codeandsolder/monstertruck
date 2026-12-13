@@ -3,8 +3,8 @@
 //! Recover the meridian center from a plane and coaxial revolution, and
 //! its radius from the independently witnessed transverse tube.
 use super::{
-    JointFitCandidate, JointFitRejection, Neighborhood, SurfaceCarrier, SurfaceRegionPartition,
-    satisfies,
+    FittedPositions, JointFitCandidate, JointFitRejection, Neighborhood, PositionEdits,
+    SurfaceCarrier, SurfaceRegionPartition, satisfies,
 };
 use crate::{KERNEL_EPSILON, Point3, Vector3};
 
@@ -321,8 +321,8 @@ fn candidate_positions(
     neighborhood: &Neighborhood<'_>,
     region: usize,
     torus: Torus,
-    prior: &[Point3],
-) -> Result<(Vec<Point3>, Vec<f64>, f64), JointFitRejection> {
+    prior: &std::sync::Arc<Vec<Point3>>,
+) -> Result<FittedPositions, JointFitRejection> {
     let carrier = |id| {
         if id == region {
             Some(torus.carrier())
@@ -339,11 +339,11 @@ fn candidate_positions(
             contacts.insert(id, circle);
         }
     }
-    let mut positions = prior.to_vec();
-    let mut allowances = vec![0.0; prior.len()];
+    let mut positions = PositionEdits::new(prior);
+    let mut allowances = std::collections::BTreeMap::new();
     let mut maximum = 0.0_f64;
     for sample in &neighborhood.samples {
-        let source = neighborhood.evidence.positions[sample.id];
+        let source = neighborhood.evidence.source.positions[sample.id];
         let rejection = JointFitRejection::Sample {
             vertex: sample.id,
             allowance: sample.allowance,
@@ -354,7 +354,7 @@ fn candidate_positions(
             .map(|&id| carrier(id))
             .collect::<Option<Vec<_>>>()
             .ok_or(rejection)?;
-        allowances[sample.id] = sample.allowance;
+        allowances.insert(sample.id, sample.allowance);
         if !sample.boundary {
             if !satisfies(source, &local, sample.allowance) {
                 return Err(rejection);
@@ -376,22 +376,18 @@ fn candidate_positions(
         )
         .ok_or(rejection)?;
         maximum = maximum.max((point - source).norm());
-        positions[sample.id] = point;
+        positions.set(sample.id, point);
     }
-    if !super::preserves_polygon_orientation(
-        neighborhood.evidence,
-        &positions,
-        &neighborhood.supports,
-    ) {
+    if !positions.preserves_orientation(neighborhood.evidence, &neighborhood.supports) {
         return Err(JointFitRejection::Orientation);
     }
-    Ok((positions, allowances, maximum))
+    Ok((positions.finish(), allowances, maximum))
 }
 
 pub(super) fn fit(
     neighborhood: &Neighborhood<'_>,
     region: usize,
-    prior: &[Point3],
+    prior: &std::sync::Arc<Vec<Point3>>,
 ) -> Result<JointFitCandidate, JointFitRejection> {
     let original = Torus::from_carrier(
         neighborhood.partition.carriers[region].ok_or(JointFitRejection::Neighborhood)?,
@@ -405,7 +401,7 @@ pub(super) fn fit(
     let extent = neighborhood
         .samples
         .iter()
-        .map(|s| (neighborhood.evidence.positions[s.id] - original.center).norm())
+        .map(|s| (neighborhood.evidence.source.positions[s.id] - original.center).norm())
         .fold(0.0_f64, f64::max);
     let budget = neighborhood
         .samples
@@ -430,7 +426,7 @@ pub(super) fn fit(
         match candidate_positions(neighborhood, region, torus, prior) {
             Ok((positions, allowances, maximum_displacement)) => {
                 let mut partition = neighborhood.partition.clone();
-                partition.carriers[region] = Some(torus.carrier());
+                std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(torus.carrier());
                 return Ok(JointFitCandidate {
                     partition,
                     positions,
@@ -602,22 +598,21 @@ mod tests {
             Faces::from_iter(faces),
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
-        let support_labels = evidence
-            .planar_supports
-            .iter()
-            .map(|support| {
-                let first = *support.source_face_indices.first().ok_or("empty support")?;
-                let label = labels[evidence.provenance.original_polygon_ids[first]];
-                if !support
-                    .source_face_indices
-                    .iter()
-                    .all(|&id| labels[evidence.provenance.original_polygon_ids[id]] == label)
-                {
-                    return Err("support crosses fixture carrier labels");
-                }
-                Ok(label)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let support_labels =
+            evidence
+                .planar_supports
+                .iter()
+                .map(|support| {
+                    let first = *support.source_face_indices.first().ok_or("empty support")?;
+                    let label = labels[evidence.source.provenance.original_polygon_ids[first]];
+                    if !support.source_face_indices.iter().all(|&id| {
+                        labels[evidence.source.provenance.original_polygon_ids[id]] == label
+                    }) {
+                        return Err("support crosses fixture carrier labels");
+                    }
+                    Ok(label)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
         Ok((evidence, support_labels))
     }
 
@@ -661,12 +656,12 @@ mod tests {
         assert!(context.anchored_fillet_possible(&partition, torus));
         let neighborhood =
             Neighborhood::new(&evidence, &partition, &[torus], &context).ok_or("neighborhood")?;
-        let candidate = fit(&neighborhood, torus, &evidence.positions)?;
+        let candidate = fit(&neighborhood, torus, &evidence.source.positions)?;
         assert_eq!(candidate.refitted_regions, 1);
         assert!(candidate.maximum_displacement <= policy.declared_uncertainty);
         assert!(candidate.max_additional_carrier_residual < 1e-6);
         for sample in &neighborhood.samples {
-            let source = evidence.positions[sample.id];
+            let source = evidence.source.positions[sample.id];
             let p = candidate.positions[sample.id];
             assert!((p - source).norm() <= sample.allowance);
             if sample.boundary {

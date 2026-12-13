@@ -85,10 +85,8 @@ fn verify_scope(
         if !visited.insert(id) {
             continue;
         }
-        if let Some(record) = index
-            .get(&id)
-            .and_then(|&i| source.entities.get(i))
-            .and_then(simple_record)
+        if let Some(record) =
+            crate::step_graph::indexed_entity(id, &source.entities, index).and_then(simple_record)
         {
             let outside = match record.name.as_str() {
                 "ADVANCED_FACE" | "FACE_SURFACE" => {

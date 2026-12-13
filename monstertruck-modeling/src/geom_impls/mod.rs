@@ -5,7 +5,7 @@ use crate::{
     Transformed, TrimmedCurve, UnitCircle, Vector3, Zero,
 };
 use itertools::Itertools;
-use monstertruck_core::circumcenter;
+use monstertruck_geometry::analytic_conic::{arc_through_three_points, circle_arc_transform};
 use std::f64::consts::PI;
 
 pub fn circle_arc_by_three_points(
@@ -13,34 +13,9 @@ pub fn circle_arc_by_three_points(
     point1: Point3,
     transit: Point3,
 ) -> std::result::Result<Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4>, Error> {
-    let finite = |point: Point3| point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-    if !finite(point0) || !finite(point1) || !finite(transit) {
-        return Err(Error::DegenerateCircularArcPoints);
-    }
-
-    let (vec0, vec1) = (point0 - transit, point1 - transit);
-    let axis_raw = vec1.cross(&vec0);
-    let lengths_squared = vec0.norm_squared() * vec1.norm_squared();
-    // Absolute cross-product thresholds scale as radius^4 and reject
-    // perfectly valid small circles. Bound the dimensionless sin^2 of
-    // the angle between the defining chords instead.
-    if !lengths_squared.is_finite()
-        || lengths_squared <= 0.0
-        || !axis_raw.norm_squared().is_finite()
-        || axis_raw.norm_squared() <= f64::EPSILON * lengths_squared
-    {
-        return Err(Error::DegenerateCircularArcPoints);
-    }
-    let origin = circumcenter(point0, point1, transit);
-    if !finite(origin) {
-        return Err(Error::DegenerateCircularArcPoints);
-    }
-    let axis = axis_raw.normalize();
-    let angle = PI - monstertruck_core::angle_between(vec0, vec1);
-    if !angle.is_finite() {
-        return Err(Error::DegenerateCircularArcPoints);
-    }
-    Ok(circle_arc(point0, origin, axis, angle * 2.0))
+    let arc = arc_through_three_points(point0, point1, transit)
+        .ok_or(Error::DegenerateCircularArcPoints)?;
+    Ok(circle_arc(point0, arc.center, arc.axis, arc.sweep))
 }
 
 /// Constructs the unique circular arc that starts at `point0` with the
@@ -85,22 +60,16 @@ pub fn circle_arc(
     axis: Vector3,
     angle: f64,
 ) -> Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4> {
-    let origin = origin + (axis.dot(&(point - origin))) * axis;
-    let diag = point - origin;
-    let axis_trsf = Matrix4::from_columns(&[
-        diag.push(0.0),
-        axis.cross(&diag).push(0.0),
-        axis.push(0.0),
-        origin.to_homogeneous(),
-    ]);
+    let axis_trsf = circle_arc_transform(point, origin, axis);
     let unit_arc = TrimmedCurve::new(UnitCircle::new(), (0.0, angle));
     Processor::with_transform(unit_arc, axis_trsf)
 }
 
 fn closed_polyline_orientation<'a>(pts: impl IntoIterator<Item = &'a Vec<Point3>>) -> bool {
     pts.into_iter()
-        .flat_map(|vec| vec.iter().circular_tuple_windows())
-        .map(|(p0, p1)| (p1[0] + p0[0]) * (p1[1] - p0[1]))
+        .map(|polygon| {
+            monstertruck_planar::domain::polygon_area_twice(polygon.iter().map(|p| [p.x, p.y]))
+        })
         .sum::<f64>()
         >= 0.0
 }

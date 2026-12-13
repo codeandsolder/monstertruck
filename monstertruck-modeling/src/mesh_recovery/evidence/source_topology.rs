@@ -587,20 +587,21 @@ mod tests {
             )?;
             let evidence =
                 analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
-            assert_eq!(evidence.non_manifold_edge_count, 0);
-            assert_eq!(evidence.inconsistent_winding_edge_count, 0);
+            assert_eq!(evidence.source.non_manifold_edge_count, 0);
+            assert_eq!(evidence.source.inconsistent_winding_edge_count, 0);
             assert_eq!(
-                evidence.provenance.separated_vertices.len(),
+                evidence.source.provenance.separated_vertices.len(),
                 if partial { 1 } else { 2 }
             );
-            for copy in &evidence.provenance.separated_vertices {
+            for copy in &evidence.source.provenance.separated_vertices {
                 assert_eq!(
-                    evidence.positions[copy.source_vertex],
-                    evidence.positions[copy.separated_vertex]
+                    evidence.source.positions[copy.source_vertex],
+                    evidence.source.positions[copy.separated_vertex]
                 );
             }
             assert!(
                 evidence
+                    .source
                     .source_polygon_vertex_offsets
                     .windows(2)
                     .all(|p| p[1] - p[0] == 3)
@@ -613,7 +614,14 @@ mod tests {
             assert_eq!(shell.shell_condition(), ShellCondition::Closed);
             assert_eq!(shell.connected_components().len(), 2);
             assert_eq!(shell.len(), 8);
-            assert!(recovered.evidence.provenance.canceled_sheets.is_empty());
+            assert!(
+                recovered
+                    .evidence
+                    .source
+                    .provenance
+                    .canceled_sheets
+                    .is_empty()
+            );
         }
         Ok(())
     }

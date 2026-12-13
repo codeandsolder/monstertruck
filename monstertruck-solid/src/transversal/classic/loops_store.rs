@@ -19,6 +19,7 @@ use super::{
     intersection_curve,
     tolerance::BooleanTolerance,
 };
+use monstertruck_topology::GeometryAccess;
 mod planar;
 mod ruled;
 pub(super) use ruled::{
@@ -26,6 +27,7 @@ pub(super) use ruled::{
 };
 
 use monstertruck_core::{
+    bounding_box::Bounded,
     math::{AffinePoint, MetricSpace, Point2, Point3, Vector2, Vector3},
     tolerance::DEFAULT_NUMERICAL_TOLERANCES,
 };
@@ -214,11 +216,27 @@ impl ParameterKind {
         if !t.is_finite() || !t0.is_finite() || !t1.is_finite() || t0 >= t1 {
             return None;
         }
+        Self::from_evaluated(t, curve.evaluate(t), curve, tolerances)
+    }
+
+    fn from_evaluated<C>(
+        t: f64,
+        point: C::Point,
+        curve: &C,
+        tolerances: BooleanTolerance,
+    ) -> Option<Self>
+    where
+        C: BoundedCurve,
+        C::Point: MetricSpace<Metric = f64> + Clone,
+    {
+        let (t0, t1) = curve.range_tuple();
+        if !t.is_finite() || !t0.is_finite() || !t1.is_finite() || t0 >= t1 {
+            return None;
+        }
         // An inverse solver can return a parameter just outside an endpoint.
         // Allow an endpoint ONLY if the extrapolated *model-space point* is
         // within the requested numerical length of that endpoint. A parameter
         // epsilon would be meaningless on curves with arbitrary domains.
-        let point = curve.evaluate(t);
         let front_distance = point.clone().distance(curve.evaluate(t0));
         let back_distance = point.distance(curve.evaluate(t1));
         if !front_distance.is_finite() || !back_distance.is_finite() {
@@ -247,6 +265,67 @@ impl ParameterKind {
     }
 }
 
+/// A certified trim enclosure may reject an inverse query, but a missing or
+/// nonfinite certificate cannot. Extrapolated endpoint hits can be up to one
+/// additional modeling tolerance beyond the bounded curve.
+fn possibly_on_trim<C>(
+    curve: &C,
+    point: <C as ParametricCurve>::Point,
+    residual_limit: f64,
+    tolerances: BooleanTolerance,
+) -> bool
+where
+    C: BoundedCurve,
+    C::Point: Bounded<Scalar = f64>,
+{
+    let Some(bounds) = curve.certified_spatial_bounds() else {
+        return true;
+    };
+    let lo = bounds.min();
+    let hi = bounds.max();
+    let pad = residual_limit + tolerances.length;
+    if !pad.is_finite()
+        || pad < 0.0
+        || !(0..point.dimension()).all(|axis| {
+            lo[axis].is_finite()
+                && hi[axis].is_finite()
+                && lo[axis] <= hi[axis]
+                && point[axis].is_finite()
+        })
+    {
+        return true;
+    }
+    !(0..point.dimension()).any(|axis| {
+        let lower = lo[axis];
+        let upper = hi[axis];
+        let coordinate = point[axis];
+        let slack = 8.0 * f64::EPSILON * lower.abs().max(upper.abs()).max(coordinate.abs());
+        coordinate < lower - (pad + slack) || coordinate > upper + (pad + slack)
+    })
+}
+
+/// Shared exact inverse admission used by imprinting and boundary lookup.
+/// Borrow the original curve; classify the already evaluated model-space hit.
+fn exact_trim_hit<C>(
+    curve: &C,
+    point: <C as ParametricCurve>::Point,
+    tolerances: BooleanTolerance,
+) -> Option<ParameterKind>
+where
+    C: BoundedCurve + SearchParameter<CurveParameter, Point = <C as ParametricCurve>::Point>,
+    <C as ParametricCurve>::Point: Bounded<Scalar = f64>,
+{
+    if !possibly_on_trim(curve, point, tolerances.length, tolerances) {
+        return None;
+    }
+    let parameter = curve.search_parameter(point, None, 1)?;
+    let evaluated = curve.evaluate(parameter);
+    if evaluated.distance(point) > tolerances.length {
+        return None;
+    }
+    ParameterKind::from_evaluated(parameter, evaluated, curve, tolerances)
+}
+
 impl<P: Copy, C: Clone> Loops<P, C> {
     /// An exact trim hit must satisfy the caller's *spatial* budget even when
     /// the individual inverse solver uses a looser global search epsilon.
@@ -256,19 +335,15 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         tolerances: BooleanTolerance,
     ) -> Option<(usize, usize, ParameterKind)>
     where
-        P: MetricSpace<Metric = f64>,
+        P: Bounded<Scalar = f64>,
         C: BoundedCurve<Point = P> + SearchParameter<CurveParameter, Point = P>,
     {
         self.iter()
             .enumerate()
             .flat_map(|(i, wire)| wire.iter().enumerate().map(move |(j, edge)| (i, j, edge)))
             .find_map(|(i, j, edge)| {
-                let curve = edge.curve();
-                let t = curve.search_parameter(point, None, 1)?;
-                if curve.evaluate(t).distance(point) > tolerances.length {
-                    return None;
-                }
-                Some((i, j, ParameterKind::try_new(t, &curve, tolerances)?))
+                edge.with_geometry(|curve| exact_trim_hit(curve, point, tolerances))
+                    .map(|kind| (i, j, kind))
             })
     }
 
@@ -976,11 +1051,7 @@ impl<C> LoopsStore<Point3, C> {
         let exact: Vec<_> = edges
             .par_iter()
             .map(|(_, _, edge)| {
-                let curve = edge.curve();
-                let parameter = curve.search_parameter(point, None, 1)?;
-                (curve.evaluate(parameter).distance(point) <= tolerances.length)
-                    .then(|| ParameterKind::try_new(parameter, &curve, tolerances))
-                    .flatten()
+                edge.with_geometry(|curve| exact_trim_hit(curve, point, tolerances))
             })
             .collect();
         let mut found_exact = false;
@@ -1005,19 +1076,24 @@ impl<C> LoopsStore<Point3, C> {
         let nearest: Vec<_> = edges
             .par_iter()
             .map(|(_, _, edge)| {
-                let curve = edge.curve();
-                let parameter = curve.search_nearest_parameter(point, None, 10)?;
-                let projected = curve.evaluate(parameter);
-                if projected.distance(point) > nearest_tolerance {
-                    return None;
-                }
-                let kind = ParameterKind::try_new(parameter, &curve, tolerances)?;
-                let canonical_point = match kind {
-                    ParameterKind::Front => edge.absolute_front().point(),
-                    ParameterKind::Back => edge.absolute_back().point(),
-                    ParameterKind::Inner(_) => projected,
-                };
-                Some((kind, canonical_point))
+                edge.with_geometry(|curve| {
+                    if !possibly_on_trim(curve, point, nearest_tolerance, tolerances) {
+                        return None;
+                    }
+                    let parameter = curve.search_nearest_parameter(point, None, 10)?;
+                    let projected = curve.evaluate(parameter);
+                    if projected.distance(point) > nearest_tolerance {
+                        return None;
+                    }
+                    let kind =
+                        ParameterKind::from_evaluated(parameter, projected, curve, tolerances)?;
+                    let canonical_point = match kind {
+                        ParameterKind::Front => edge.absolute_front().point(),
+                        ParameterKind::Back => edge.absolute_back().point(),
+                        ParameterKind::Inner(_) => projected,
+                    };
+                    Some((kind, canonical_point))
+                })
             })
             .collect();
         for ((wi, ei, edge), result) in edges.iter().zip(nearest) {
@@ -1051,18 +1127,9 @@ impl<C> LoopsStore<Point3, C> {
 
         for wire in self[loops_index].iter() {
             for edge in wire.iter() {
-                let curve = edge.curve();
-                let Some(parameter) = curve.search_parameter(point, None, 1) else {
-                    continue;
-                };
-                // As with exact boundary inverse search, the curve's own
-                // SearchParameter tolerance is not authoritative. Two trims
-                // separated by less than the global epsilon must not be
-                // imprinted onto each other at a tighter operation tolerance.
-                if curve.evaluate(parameter).distance(point) > tolerances.length {
-                    continue;
-                }
-                let Some(kind) = ParameterKind::try_new(parameter, &curve, tolerances) else {
+                let Some(kind) =
+                    edge.with_geometry(|curve| exact_trim_hit(curve, point, tolerances))
+                else {
                     continue;
                 };
                 match kind {
@@ -2062,9 +2129,11 @@ struct FacePairSupports {
 fn certified_planar_trim_bounds<C, S>(face: &Face<Point3, C, S>) -> Option<(Point3, Point3)>
 where C: BoundedCurve<Point = Point3> {
     let mut edges = face.edge_iter();
-    let mut bounds = edges.next()?.curve().certified_spatial_bounds()?;
+    let mut bounds = edges
+        .next()?
+        .with_geometry(BoundedCurve::certified_spatial_bounds)?;
     for edge in edges {
-        bounds += edge.curve().certified_spatial_bounds()?;
+        bounds += edge.with_geometry(BoundedCurve::certified_spatial_bounds)?;
     }
     Some((bounds.min(), bounds.max()))
 }
@@ -2626,6 +2695,23 @@ mod projection_tests {
         assert_eq!(loops[0].len(), 2);
         assert!(loops[0].iter().all(|edge| edge.front() != edge.back()));
         assert!(loops[0].vertex_iter().all(|vertex| vertex != v1));
+    }
+
+    #[test]
+    fn exact_trim_admission_preserves_endpoint_tolerance_and_interior_hits() {
+        use monstertruck_modeling::geometry::Curve;
+        let curve = Curve::Line(Line(Point3::origin(), Point3::new(1.0, 0.0, 0.0)));
+        let tolerance = BooleanTolerance::new(1e-6);
+        assert_eq!(
+            exact_trim_hit(&curve, Point3::new(0.5, 0.0, 0.0), tolerance),
+            Some(ParameterKind::Inner(0.5))
+        );
+        assert_eq!(
+            exact_trim_hit(&curve, Point3::new(-0.5e-6, 0.0, 0.0), tolerance),
+            Some(ParameterKind::Front)
+        );
+        assert!(exact_trim_hit(&curve, Point3::new(-3e-6, 0.0, 0.0), tolerance).is_none());
+        assert!(exact_trim_hit(&curve, Point3::new(0.5, 3e-6, 0.0), tolerance).is_none());
     }
 
     #[test]

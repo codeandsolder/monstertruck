@@ -85,7 +85,7 @@ fn nonconforming_stl_cube_recovers_analytic_step_solid() {
 #[test]
 fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
     use monstertruck_modeling::mesh_recovery::{
-        CylinderRecoveryOptions, recover_cylindrical_solid,
+        CylinderFeature, CylinderRecoveryOptions, recover_cylindrical_feature,
     };
     use monstertruck_modeling::{ParametricSurface, Vector3};
     let sides = 32_u16;
@@ -120,13 +120,17 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
     let mut encoded = Vec::new();
     stl::write(facets, &mut encoded, StlType::Binary).unwrap();
     let source = stl::read(encoded.as_slice(), StlType::Automatic).unwrap();
-    let recovered = recover_cylindrical_solid(&source, CylinderRecoveryOptions::default())
-        .unwrap()
-        .expect("STL cylinder should fit with bounded chord deviation");
+    let recovered = recover_cylindrical_feature(
+        &source,
+        CylinderRecoveryOptions::default(),
+        CylinderFeature::Solid,
+    )
+    .unwrap()
+    .expect("STL cylinder should fit with bounded chord deviation");
     assert!((recovered.radius - 2.0).abs() < 1.0e-5);
     assert!((recovered.height - 3.0).abs() < 1.0e-5);
     assert!(recovered.max_surface_deviation < 0.05);
-    assert_eq!(recovered.lateral_source_face_indices.len(), 64);
+    assert_eq!(recovered.wall_source_face_indices.len(), 64);
     let compressed = recovered.solid.compress_with_parameter_curves(1.0e-6);
     let step = CompleteStepDisplay::new(
         StepModel::from(&compressed),
@@ -170,7 +174,7 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
 #[test]
 fn faceted_through_hole_stl_roundtrips_as_mixed_planar_cylindrical_step() {
     use monstertruck_modeling::mesh_recovery::{
-        CylinderRecoveryOptions, recover_cylindrical_through_hole,
+        CylinderFeature, CylinderRecoveryOptions, recover_cylindrical_feature,
     };
     // A checked-in binary STL fixture is used here rather than generating
     // the mesh from the recovery code under test or linking synthetic CAD.
@@ -181,13 +185,17 @@ fn faceted_through_hole_stl_roundtrips_as_mixed_planar_cylindrical_step() {
         StlType::Automatic,
     )
     .unwrap();
-    let recovered = recover_cylindrical_through_hole(&source, CylinderRecoveryOptions::default())
-        .unwrap()
-        .expect("circular STL hole must recover a true analytic through-hole");
+    let recovered = recover_cylindrical_feature(
+        &source,
+        CylinderRecoveryOptions::default(),
+        CylinderFeature::ThroughHole,
+    )
+    .unwrap()
+    .expect("circular STL hole must recover a true analytic through-hole");
     assert!((recovered.radius - 1.0).abs() < 1.0e-5);
     assert!((recovered.height - 4.0).abs() < 1.0e-5);
     assert!(recovered.max_surface_deviation < 0.05);
-    assert_eq!(recovered.cylindrical_source_face_indices.len(), 64);
+    assert_eq!(recovered.wall_source_face_indices.len(), 64);
     assert!(recovered.solid.is_geometric_consistent());
     assert_eq!(
         recovered.solid.boundaries()[0].shell_condition(),
@@ -300,7 +308,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let partition = boundary.select_surface_partition(&[proposal], &evidence, 100)?;
     let graph = boundary.assemble_shared_trims(
         &partition,
-        &evidence.positions,
+        &evidence.source.positions,
         SharedTrimOptions {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
@@ -311,7 +319,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let native = boundary.construct_native_trims(
         &partition,
         &graph,
-        &evidence.positions,
+        &evidence.source.positions,
         NativeTrimOptions {
             max_vertex_displacement: 1.0e-8,
             intersection_tolerance: 1.0e-10,

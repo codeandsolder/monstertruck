@@ -10,6 +10,7 @@ use super::{
 use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// Explicit policy for changing the source geometry. Independent trim-fit
 /// tolerances remain separate and are never inflated by this budget.
@@ -38,13 +39,13 @@ pub struct ReconciledPlane {
     pub max_plane_residual: f64,
 }
 
-/// A reconciled partition with a separate vertex table; source IDs unchanged.
+/// A reconciled partition sharing unmodified source coordinates; source IDs unchanged.
 #[derive(Debug)]
 pub struct ReconciledPartition {
     /// Selected carriers and regenerated exact source contact graph.
     pub partition: SurfaceRegionPartition,
     /// Reconciled source vertices indexed by original canonical ID.
-    pub positions: Vec<Point3>,
+    pub positions: Arc<Vec<Point3>>,
     /// Accepted planar consolidations.
     pub planes: Vec<ReconciledPlane>,
     /// Maximum source-to-reconciled point distance.
@@ -63,7 +64,7 @@ struct PlaneSeed {
 impl RegionBoundaryIndex<'_> {
     /// Reconcile planar fallback regions using circular constraints from
     /// independently recovered neighboring carriers. All source ownership
-    /// and winding are preserved. The result has its own position table.
+    /// and winding are preserved. The result shares source positions until displacement is required.
     ///
     /// # Errors
     /// Invalid budgets or inconsistent partition data return an error.
@@ -83,12 +84,12 @@ impl RegionBoundaryIndex<'_> {
             || !options.intersection_tolerance.is_finite()
             || options.intersection_tolerance <= 0.0
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
-            || partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
+            || *partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
             || self
                 .evidence
                 .source_planar_support
                 .iter()
-                .zip(&partition.region_by_polygon)
+                .zip(partition.region_by_polygon.iter())
                 .any(|(&support, &region)| {
                     partition.region_by_support.get(support) != Some(&region)
                 })
@@ -98,7 +99,7 @@ impl RegionBoundaryIndex<'_> {
         let seeds = self.plane_seeds(&partition, trim_options, options);
         let mut result = ReconciledPartition {
             partition,
-            positions: self.evidence.positions.clone(),
+            positions: self.evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,
@@ -124,6 +125,11 @@ impl RegionBoundaryIndex<'_> {
             )? {
                 result.rejected += 1;
             }
+        }
+        if !Arc::ptr_eq(&result.positions, &self.evidence.source.positions)
+            && result.positions == self.evidence.source.positions
+        {
+            result.positions = self.evidence.source.positions.clone();
         }
         Ok(result)
     }
@@ -163,11 +169,11 @@ impl RegionBoundaryIndex<'_> {
             };
             // A source-supported circle, rather than an arbitrary plane
             // passing through the endpoints, anchors this candidate.
-            let Some(mut fit) = measure_path_curves(&self.evidence.positions, &ids) else {
+            let Some(mut fit) = measure_path_curves(&self.evidence.source.positions, &ids) else {
                 continue;
             };
             for circle in supplied_circles(
-                &self.evidence.positions,
+                &self.evidence.source.positions,
                 &ids,
                 &[curved, plane],
                 trim.absolute_tolerance,
@@ -206,7 +212,7 @@ impl RegionBoundaryIndex<'_> {
     }
 
     fn vertex_supports(&self) -> Result<Vec<Vec<usize>>, RegionBoundaryError> {
-        let mut result = vec![Vec::new(); self.evidence.positions.len()];
+        let mut result = vec![Vec::new(); self.evidence.source.positions.len()];
         for (id, support) in self.evidence.planar_supports.iter().enumerate() {
             for &polygon in &support.source_face_indices {
                 for &vertex in self
@@ -278,7 +284,7 @@ impl RegionBoundaryIndex<'_> {
                 for &polygon in &support.source_face_indices {
                     for &v in self.evidence.source_polygon_vertices(polygon)? {
                         residual = residual.max(
-                            (self.evidence.positions[v] - seed.origin)
+                            (self.evidence.source.positions[v] - seed.origin)
                                 .dot(&seed.normal)
                                 .abs(),
                         );
@@ -352,7 +358,7 @@ impl RegionBoundaryIndex<'_> {
             }
             for edge in &path.edges {
                 for v in edge.vertices {
-                    if (self.evidence.positions[v] - seed.origin)
+                    if (self.evidence.source.positions[v] - seed.origin)
                         .dot(&seed.normal)
                         .abs()
                         <= tolerance
@@ -362,7 +368,7 @@ impl RegionBoundaryIndex<'_> {
                 }
             }
         }
-        noncollinear(&self.evidence.positions, &anchors, tolerance)
+        noncollinear(&self.evidence.source.positions, &anchors, tolerance)
     }
 
     fn apply_plane(
@@ -380,8 +386,90 @@ impl RegionBoundaryIndex<'_> {
             .iter()
             .map(|&id| result.partition.region_by_support[id])
             .collect::<BTreeSet<_>>();
+        let constraints =
+            self.plane_constraints(result, &proposal.supports, &old_regions, incidence)?;
+        let Some(placement) = place_plane(seed, &constraints, options) else {
+            return Ok(false);
+        };
+        let carrier = placement.carrier;
+        let mut changes = placement.changes;
+        proposal.normal_shift = placement.shift;
+        proposal.max_plane_residual = constraints
+            .iter()
+            .map(|c| {
+                carrier
+                    .measure_segment(c.source, c.source)
+                    .map_or(f64::INFINITY, |r| r.witnessed_max)
+            })
+            .fold(0.0_f64, f64::max);
+        let mut touched = BTreeSet::new();
+        let mut affected_supports = BTreeSet::new();
+        for &(v, _, displacement) in &changes {
+            if displacement > options.intersection_tolerance {
+                touched.insert(v);
+                affected_supports.extend(incidence[v].iter().copied());
+            }
+        }
+        changes.retain(|(vertex, point, _)| result.positions[*vertex] != *point);
+        let (partition, new_quality) = {
+            let trial = PositionTrial::new(&mut result.positions, &mut changes);
+            let positions = trial.positions();
+            if !preserves_polygon_orientation(self.evidence, positions, &affected_supports) {
+                return Ok(false);
+            }
+            let partition = self.consolidate_plane_partition(
+                &result.partition,
+                &proposal,
+                &old_regions,
+                carrier,
+            )?;
+            let quality = contact_quality(
+                &partition,
+                positions,
+                &self.evidence.source.positions,
+                &BTreeSet::from([region]),
+                &touched,
+                trim,
+            );
+            (partition, quality)
+        };
+        let old_quality = contact_quality(
+            &result.partition,
+            &result.positions,
+            &self.evidence.source.positions,
+            &old_regions,
+            &touched,
+            trim,
+        );
+        if !new_quality.improves(&old_quality) {
+            return Ok(false);
+        }
+        if !changes.is_empty() {
+            let positions = Arc::make_mut(&mut result.positions);
+            for (vertex, point, _) in changes {
+                positions[vertex] = point;
+            }
+        }
+        result.partition = partition;
+        result.max_displacement = result
+            .positions
+            .iter()
+            .zip(self.evidence.source.positions.iter())
+            .map(|(p, q)| (*p - *q).norm())
+            .fold(0.0_f64, f64::max);
+        result.planes.push(proposal);
+        Ok(true)
+    }
+
+    fn plane_constraints(
+        &self,
+        result: &ReconciledPartition,
+        supports: &[usize],
+        old_regions: &BTreeSet<usize>,
+        incidence: &[Vec<usize>],
+    ) -> Result<Vec<VertexConstraints>, RegionBoundaryError> {
         let mut vertices = BTreeSet::new();
-        for &id in &proposal.supports {
+        for &id in supports {
             for &polygon in &self.evidence.planar_supports[id].source_face_indices {
                 vertices.extend(
                     self.evidence
@@ -399,94 +487,77 @@ impl RegionBoundaryIndex<'_> {
                 .map(|&id| result.partition.region_by_support[id])
                 .collect::<BTreeSet<_>>();
             let other = neighbors
-                .difference(&old_regions)
+                .difference(old_regions)
                 .map(|id| {
                     result.partition.carriers[*id].ok_or(RegionBoundaryError::InvalidPartition)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             constraints.push(VertexConstraints {
                 vertex: v,
-                source: self.evidence.positions[v],
+                source: self.evidence.source.positions[v],
                 others: other,
             });
         }
-        let Some(placement) = place_plane(seed, &constraints, options) else {
-            return Ok(false);
-        };
-        let carrier = placement.carrier;
-        let changes = placement.changes;
-        proposal.normal_shift = placement.shift;
-        proposal.max_plane_residual = constraints
+        Ok(constraints)
+    }
+
+    fn consolidate_plane_partition(
+        &self,
+        before: &SurfaceRegionPartition,
+        proposal: &ReconciledPlane,
+        old_regions: &BTreeSet<usize>,
+        carrier: SurfaceCarrier,
+    ) -> Result<SurfaceRegionPartition, RegionBoundaryError> {
+        let mut carriers = before.carriers.as_ref().clone();
+        for &old in old_regions {
+            carriers[old] = None;
+        }
+        carriers[proposal.region] = Some(carrier);
+        let mut region_by_support = before.region_by_support.as_ref().clone();
+        for &support in &proposal.supports {
+            region_by_support[support] = proposal.region;
+        }
+        let region_by_polygon = self
+            .evidence
+            .source_planar_support
             .iter()
-            .map(|c| {
-                carrier
-                    .measure_segment(c.source, c.source)
-                    .map_or(f64::INFINITY, |r| r.witnessed_max)
-            })
-            .fold(0.0_f64, f64::max);
-        let mut positions = result.positions.clone();
-        let mut touched = BTreeSet::new();
-        let mut affected_supports = BTreeSet::new();
-        for (v, point, displacement) in changes {
-            positions[v] = point;
-            if displacement > options.intersection_tolerance {
-                touched.insert(v);
-                affected_supports.extend(incidence[v].iter().copied());
-            }
-        }
-        if !preserves_polygon_orientation(self.evidence, &positions, &affected_supports) {
-            return Ok(false);
-        }
-        let mut partition = result.partition.clone();
-        for &old in &old_regions {
-            partition.carriers[old] = None;
-        }
-        partition.carriers[region] = Some(carrier);
-        for &id in &proposal.supports {
-            partition.region_by_support[id] = region;
-        }
-        for (polygon, &support) in self.evidence.source_planar_support.iter().enumerate() {
-            partition.region_by_polygon[polygon] = partition.region_by_support[support];
-        }
-        partition.contacts = self.partition_contacts(&partition.region_by_polygon)?;
-        partition.consolidated_supports =
-            partition.carriers.len() - partition.carriers.iter().flatten().count();
-        if !preserves_contact_geometry(
-            result,
-            (&partition, &positions),
-            &self.evidence.positions,
-            &old_regions,
-            &touched,
-            region,
-            trim,
-        ) {
-            return Ok(false);
-        }
-        result.partition = partition;
-        result.positions = positions;
-        result.max_displacement = result
-            .positions
-            .iter()
-            .zip(&self.evidence.positions)
-            .map(|(p, q)| (*p - *q).norm())
-            .fold(0.0_f64, f64::max);
-        result.planes.push(proposal);
-        Ok(true)
+            .map(|&support| region_by_support[support])
+            .collect::<Vec<_>>();
+        let contacts = self.partition_contacts(&region_by_polygon)?;
+        let consolidated_supports = carriers.len() - carriers.iter().flatten().count();
+        Ok(SurfaceRegionPartition {
+            selected_proposals: before.selected_proposals.clone(),
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
+            consolidated_supports,
+            exact_components: before.exact_components,
+            limited_components: before.limited_components,
+        })
     }
 }
 
-fn polygon_area(points: &[Point3], ids: &[usize]) -> Vector3 {
-    let origin = points[ids[0]];
+fn polygon_area(point: impl Fn(usize) -> Point3, ids: &[usize]) -> Vector3 {
+    let origin = point(ids[0]);
     ids.iter()
         .zip(ids.iter().cycle().skip(1))
         .fold(Vector3::new(0.0, 0.0, 0.0), |area, (&a, &b)| {
-            area + (points[a] - origin).cross(&(points[b] - origin))
+            area + (point(a) - origin).cross(&point(b) - origin)
         })
 }
 
 pub(super) fn preserves_polygon_orientation(
     evidence: &super::MeshEvidence,
     positions: &[Point3],
+    supports: &BTreeSet<usize>,
+) -> bool {
+    preserves_polygon_orientation_with(evidence, |id| positions[id], supports)
+}
+
+pub(super) fn preserves_polygon_orientation_with(
+    evidence: &super::MeshEvidence,
+    point: impl Fn(usize) -> Point3,
     supports: &BTreeSet<usize>,
 ) -> bool {
     supports.iter().all(|&support| {
@@ -497,13 +568,13 @@ pub(super) fn preserves_polygon_orientation(
                 let Some(ids) = evidence.source_polygon_vertices(polygon) else {
                     return false;
                 };
-                let old = polygon_area(&evidence.positions, ids);
-                let new = polygon_area(positions, ids);
+                let old = polygon_area(|id| evidence.source.positions[id], ids);
+                let new = polygon_area(&point, ids);
                 new.dot(&old) > 0.0
                     && ids
                         .iter()
                         .zip(ids.iter().cycle().skip(1))
-                        .all(|(&a, &b)| positions[a] != positions[b])
+                        .all(|(&a, &b)| point(a) != point(b))
             })
     })
 }
@@ -562,40 +633,52 @@ fn contact_quality(
     quality
 }
 
-fn preserves_contact_geometry(
-    before: &ReconciledPartition,
-    after: (&SurfaceRegionPartition, &[Point3]),
-    source: &[Point3],
-    regions: &BTreeSet<usize>,
-    vertices: &BTreeSet<usize>,
-    new_region: usize,
-    trim: SharedTrimOptions,
-) -> bool {
-    let old = contact_quality(
-        &before.partition,
-        &before.positions,
-        source,
-        regions,
-        vertices,
-        trim,
-    );
-    let new = contact_quality(
-        after.0,
-        after.1,
-        source,
-        &BTreeSet::from([new_region]),
-        vertices,
-        trim,
-    );
-    // Independently circle-anchored, displacement-bounded planar repair
-    // may replace an already valid noncircular trim by a simpler circular
-    // ring (needed by periodic charts). Never introduce unresolved edges.
-    // When unresolved coverage is unchanged, require a strict reduction
-    // of noncircular edges without introducing new noncircular seams.
-    new.unresolved.is_subset(&old.unresolved)
-        && (new.unresolved.len() < old.unresolved.len()
-            || (new.noncircular.is_subset(&old.noncircular)
-                && new.noncircular.len() < old.noncircular.len()))
+impl ContactQuality {
+    fn improves(&self, before: &Self) -> bool {
+        // Independently circle-anchored, displacement-bounded planar repair
+        // may replace an already valid noncircular trim by a simpler circular
+        // ring (needed by periodic charts). Never introduce unresolved edges.
+        // When unresolved coverage is unchanged, require a strict reduction
+        // of noncircular edges without introducing new noncircular seams.
+        self.unresolved.is_subset(&before.unresolved)
+            && (self.unresolved.len() < before.unresolved.len()
+                || (self.noncircular.is_subset(&before.noncircular)
+                    && self.noncircular.len() < before.noncircular.len()))
+    }
+}
+
+/// Temporarily apply the proposed coordinates by swapping them with the
+/// current coordinates. The existing proposal buffer is also the undo log.
+/// Both the current position table and proposal are restored on drop,
+/// including early rejection or failure while validating the trial.
+struct PositionTrial<'a> {
+    positions: &'a mut Arc<Vec<Point3>>,
+    changes: &'a mut [(usize, Point3, f64)],
+}
+
+impl<'a> PositionTrial<'a> {
+    fn new(positions: &'a mut Arc<Vec<Point3>>, changes: &'a mut [(usize, Point3, f64)]) -> Self {
+        if !changes.is_empty() {
+            let buffer = Arc::make_mut(positions);
+            for (vertex, point, _) in &mut *changes {
+                std::mem::swap(&mut buffer[*vertex], point);
+            }
+        }
+        Self { positions, changes }
+    }
+
+    fn positions(&self) -> &[Point3] { self.positions.as_slice() }
+}
+
+impl Drop for PositionTrial<'_> {
+    fn drop(&mut self) {
+        if !self.changes.is_empty() {
+            let buffer = Arc::make_mut(self.positions);
+            for (vertex, point, _) in self.changes.iter_mut().rev() {
+                std::mem::swap(&mut buffer[*vertex], point);
+            }
+        }
+    }
 }
 
 struct VertexConstraints {
@@ -865,6 +948,72 @@ mod tests {
             parallel_angle_tolerance: 1.0e-8,
             intersection_tolerance: 1.0e-9,
         }
+    }
+
+    #[test]
+    fn rejected_planar_candidate_preserves_prior_reconciliation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::{EvidenceOptions, analyze_mesh_evidence};
+        use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
+
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 0.0, 0.0),
+                    Point3::new(0.0, 1.0, 0.0),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0usize, 1, 2]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let index = RegionBoundaryIndex::new(&evidence)?;
+        let carrier = SurfaceCarrier::Plane {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::z(),
+        };
+        let partition = index.repartition_connected(&[0], |_| Some(carrier))?;
+        let mut positions = evidence.source.positions.clone();
+        Arc::make_mut(&mut positions)[0].z = 0.001;
+        let mut result = ReconciledPartition {
+            partition,
+            positions: positions.clone(),
+            planes: Vec::new(),
+            max_displacement: 0.001,
+            rejected: 0,
+        };
+        let contacts = result.partition.contacts.clone();
+        let seed = PlaneSeed {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::z(),
+            region: 0,
+        };
+        let proposal = ReconciledPlane {
+            region: 0,
+            supports: vec![0],
+            normal_shift: 0.0,
+            max_plane_residual: 0.0,
+        };
+        assert!(!index.apply_plane(
+            &mut result,
+            proposal,
+            seed,
+            &index.vertex_supports()?,
+            SharedTrimOptions {
+                absolute_tolerance: 0.01,
+                relative_tolerance: 0.0,
+                max_interval_edges: 32,
+                source_chord_budget: None,
+            },
+            options(),
+        )?);
+        assert_eq!(result.positions, positions);
+        assert_eq!(result.partition.contacts, contacts);
+        assert_eq!(result.partition.region_by_support.as_slice(), &[0]);
+        assert!(result.planes.is_empty());
+        assert!((result.max_displacement - 0.001).abs() < 1.0e-12);
+        Ok(())
     }
 
     #[test]

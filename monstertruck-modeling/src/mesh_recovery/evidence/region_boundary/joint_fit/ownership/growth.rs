@@ -18,7 +18,7 @@ fn polygon_points(evidence: &MeshEvidence, polygon: usize) -> Option<Vec<Point3>
     evidence
         .source_polygon_vertices(polygon)?
         .iter()
-        .map(|&id| evidence.positions.get(id).copied())
+        .map(|&id| evidence.source.positions.get(id).copied())
         .collect()
 }
 

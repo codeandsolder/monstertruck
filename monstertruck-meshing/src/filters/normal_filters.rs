@@ -232,20 +232,7 @@ impl NormalFilters for PolygonMesh {
         self
     }
     fn add_naive_normals(&mut self, overwrite: bool) -> &mut Self {
-        let _ = self.update_normals(overwrite, |positions, faces, edit| {
-            for (face_id, face) in faces.face_iter().enumerate() {
-                let Some(normal) = face_normal(positions, face) else {
-                    continue;
-                };
-                let mut added = None;
-                for corner in 0..face.len() {
-                    if edit.face_indices(face_id)[corner].is_none() || overwrite {
-                        let index = *added.get_or_insert_with(|| edit.push(normal));
-                        edit.face_indices_mut(face_id)[corner] = Some(index);
-                    }
-                }
-            }
-        });
+        let _ = self.assign_face_normals(overwrite, face_normal);
         self
     }
     fn add_smooth_normals(&mut self, tol_ang: f64, overwrite: bool) -> &mut Self {

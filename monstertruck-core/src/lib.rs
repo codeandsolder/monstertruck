@@ -27,6 +27,8 @@ pub mod content_hash;
 pub mod derivatives;
 /// Differential geometry and rational control-point operations
 pub mod differential;
+/// Shared dense and sparse disjoint sets.
+pub mod disjoint_set;
 /// Utility
 pub mod entry_map;
 /// Generic point/vector/matrix aliases parameterized over scalar type.
@@ -46,6 +48,8 @@ pub mod interval;
 pub mod newton;
 /// Small dense numerical problems implemented by nalgebra.
 pub mod numerical;
+/// Signed polyhedral surface integrals.
+pub mod polyhedral_volume;
 /// Scalar trait hierarchy for scalar-generic kernel infrastructure.
 pub mod scalar;
 /// Setting Tolerance

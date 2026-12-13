@@ -90,7 +90,7 @@ pub(super) fn expand(
         linear_chord_fraction: options.max_linear_relative_chord_error,
         circular_chord_fraction: options.max_circular_relative_chord_error,
     };
-    let mut labels = original.region_by_support.clone();
+    let mut labels = original.region_by_support.as_ref().clone();
     let mut targets = regions.clone();
     let mut added = 0;
     for support in failed_planar_supports(evidence, assembly) {
@@ -113,7 +113,7 @@ pub(super) fn expand(
     partition.limited_components = original.limited_components;
     let regions = labels
         .iter()
-        .zip(&partition.region_by_support)
+        .zip(partition.region_by_support.iter())
         .filter_map(|(old, &new)| targets.contains(old).then_some(new))
         .collect();
     Ok(Some((partition, regions, added)))

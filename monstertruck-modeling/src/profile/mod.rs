@@ -36,11 +36,8 @@ where C: ParametricCurve3D + BoundedCurve + Clone {
 /// Signed area of a 2D polyline treated as a closed polygon (shoelace formula).
 /// Positive means counter-clockwise, negative means clockwise.
 fn signed_area_2d(pts: &[Point2]) -> f64 {
-    pts.iter()
-        .circular_tuple_windows()
-        .map(|(p, q)| (q.x + p.x) * (q.y - p.y))
-        .sum::<f64>()
-        / 2.0
+    monstertruck_planar::domain::polygon_area_twice(pts.iter().map(|point| [point.x, point.y]))
+        * 0.5
 }
 
 /// Centroid of 2D sample points.
@@ -52,35 +49,14 @@ fn centroid_2d(pts: &[Point2]) -> Point2 {
     Point2::from(sum / n)
 }
 
-/// Point-in-polygon test via ray casting (winding number).
+/// Positive-winding containment with the same boundary distance as polyline domains.
 fn point_in_polygon(pts: &[Point2], point: Point2) -> bool {
-    let angle = 2.0 * std::f64::consts::PI * HashGen::hash1(point);
-    let ray = Vector2::new(f64::cos(angle), f64::sin(angle));
-    pts.iter()
-        .circular_tuple_windows()
-        .try_fold(0_i32, |counter, (start, end)| {
-            if (*start - point).so_small() {
-                return None;
-            }
-            let start_delta = start - point;
-            let end_delta = end - point;
-            let start_side = ray.y.mul_add(-start_delta.x, ray.x * start_delta.y);
-            let end_side = ray.y.mul_add(-end_delta.x, ray.x * end_delta.y);
-            let segment_cross = start_delta
-                .y
-                .mul_add(-end_delta.x, start_delta.x * end_delta.y);
-            let intersection_scale = segment_cross / (end_side - start_side);
-            if intersection_scale.so_small() && start_side * end_side < 0.0 {
-                None
-            } else if intersection_scale > 0.0 && start_side <= 0.0 && end_side > 0.0 {
-                Some(counter + 1)
-            } else if intersection_scale > 0.0 && start_side >= 0.0 && end_side < 0.0 {
-                Some(counter - 1)
-            } else {
-                Some(counter)
-            }
-        })
-        .is_none_or(|counter| counter > 0)
+    monstertruck_planar::domain::polygon_winding(
+        pts.iter().map(|vertex| [vertex.x, vertex.y]),
+        [point.x, point.y],
+        monstertruck_core::tolerance::KERNEL_EPSILON,
+    )
+    .is_some_and(|result| result.on_boundary || result.crossings > 0)
 }
 
 /// Computes the average normal of a set of wires by accumulating cross products
