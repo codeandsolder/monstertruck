@@ -1141,6 +1141,7 @@ dependencies = [
  "monstertruck-io",
  "num-traits",
  "rayon",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2",
