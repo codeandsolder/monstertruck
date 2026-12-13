@@ -1,6 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use js_sys::{Array, Function};
+    use js_sys::Array;
     use monstertruck_inspection_model::browser::{
         InspectionView, VirtualRows, install_file_drop, listener::Listener, worker::WorkerClient,
     };
@@ -8,8 +8,8 @@ mod browser {
         BudgetPlot, LodBudgetCatalogue, LodBudgetCurve, PolicyEditor, demo_asset,
     };
     use monstertruck_recovery_preview::browser::{
-        Dom, Result, callback, callback2, decode, encode, error, error_text, get, log, num,
-        precise, precise_number, renderer_call, set, strval, text_file,
+        BrowserApp, Dom, Result, callback2, decode, encode, error, error_text, get, num, precise,
+        precise_number, renderer_call, set, strval, text_file,
     };
     use serde_json::{Value, json};
     use std::{
@@ -18,7 +18,7 @@ mod browser {
     };
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
-    use web_sys::{Element, Event, File, HtmlDetailsElement, HtmlElement};
+    use web_sys::{Element, File, HtmlDetailsElement, HtmlElement};
 
     thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) }; }
     fn array(v: &Value) -> &[Value] { v.as_array().map_or(&[], Vec::as_slice) }
@@ -81,12 +81,12 @@ mod browser {
         projection_timer: Cell<Option<i32>>,
         projection_callback: OnceCell<Closure<dyn FnMut()>>,
     }
+    impl BrowserApp for App {
+        fn dom(&self) -> &Dom { &self.dom }
+        fn view_slot(&self) -> &OnceCell<InspectionView> { &self.view }
+        fn listeners(&self) -> &RefCell<Vec<Listener>> { &self.listeners }
+    }
     impl App {
-        fn view(&self) -> Result<&InspectionView> {
-            self.view
-                .get()
-                .ok_or_else(|| error("Viewport not initialized"))
-        }
         fn editor(&self) -> Result<&PolicyEditor> {
             self.editor
                 .get()
@@ -101,42 +101,6 @@ mod browser {
             self.rows
                 .get()
                 .ok_or_else(|| error("Instance list not initialized"))
-        }
-        fn activity(&self, message: &str) {
-            if let Err(cause) = self.dom.text("activity", message) {
-                log(cause);
-            }
-        }
-        fn fail(&self, cause: JsValue) {
-            self.activity(&error_text(&cause));
-            log(cause);
-        }
-        fn action(self: &Rc<Self>, f: impl Fn(&Rc<Self>, JsValue) -> Result + 'static) -> Function {
-            let weak = Rc::downgrade(self);
-            callback(move |value| {
-                if let Some(app) = weak.upgrade()
-                    && let Err(cause) = f(&app, value)
-                {
-                    app.fail(cause);
-                }
-            })
-        }
-        fn listen(
-            self: &Rc<Self>,
-            id: &str,
-            name: &'static str,
-            f: impl Fn(&Rc<Self>, Event) -> Result + 'static,
-        ) -> Result {
-            let weak = Rc::downgrade(self);
-            let listener = Listener::bind(self.dom.node(id)?.as_ref(), name, move |event| {
-                if let Some(app) = weak.upgrade()
-                    && let Err(cause) = f(&app, event)
-                {
-                    app.fail(cause);
-                }
-            })?;
-            self.listeners.borrow_mut().push(listener);
-            Ok(())
         }
         fn live(&self) -> Result<bool> { Ok(self.dom.value("mode")? == "live") }
         fn extent(&self) -> Result<f64> {
@@ -1409,4 +1373,6 @@ fn main() {
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn main() {}
+fn main() {
+    eprintln!("This entrypoint requires a browser WebAssembly target.");
+}

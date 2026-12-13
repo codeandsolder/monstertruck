@@ -61,11 +61,13 @@ jobs:
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Install Yarugc compiler
         uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Setup mandatory sccache
         uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@65d1c3141a3e46dbd0c50eaabea0de59eca580bc # main
         with:

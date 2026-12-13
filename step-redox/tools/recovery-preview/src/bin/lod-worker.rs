@@ -104,4 +104,6 @@ fn main() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn main() {}
+fn main() {
+    eprintln!("This entrypoint requires a browser WebAssembly target.");
+}

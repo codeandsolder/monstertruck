@@ -11,7 +11,7 @@ use monstertruck_inspection_model::{
     wasm::{AssemblyModel, DiagnosticsModel},
 };
 use monstertruck_recovery_preview::browser::{
-    Dom, Result, callback, callback2, decode, encode, error, error_text, get, log, num, precise,
+    BrowserApp, Dom, Result, callback2, decode, encode, error, error_text, get, num, precise,
     renderer_call, set, strval,
 };
 use serde_json::{Value, json};
@@ -260,48 +260,12 @@ struct App {
     diagnostic_view: OnceCell<VirtualRows>,
     listeners: RefCell<Vec<Listener>>,
 }
+impl BrowserApp for App {
+    fn dom(&self) -> &Dom { &self.dom }
+    fn view_slot(&self) -> &OnceCell<InspectionView> { &self.view }
+    fn listeners(&self) -> &RefCell<Vec<Listener>> { &self.listeners }
+}
 impl App {
-    fn view(&self) -> Result<&InspectionView> {
-        self.view
-            .get()
-            .ok_or_else(|| error("Viewport not initialized"))
-    }
-    fn activity(&self, message: &str) {
-        if let Err(cause) = self.dom.text("activity", message) {
-            log(cause);
-        }
-    }
-    fn fail(&self, cause: JsValue) {
-        self.activity(&error_text(&cause));
-        log(cause);
-    }
-    fn action(self: &Rc<Self>, f: impl Fn(&Rc<Self>, JsValue) -> Result + 'static) -> Function {
-        let weak = Rc::downgrade(self);
-        callback(move |value| {
-            if let Some(app) = weak.upgrade()
-                && let Err(cause) = f(&app, value)
-            {
-                app.fail(cause);
-            }
-        })
-    }
-    fn listen(
-        self: &Rc<Self>,
-        id: &str,
-        name: &'static str,
-        f: impl Fn(&Rc<Self>, Event) -> Result + 'static,
-    ) -> Result {
-        let weak = Rc::downgrade(self);
-        let listener = Listener::bind(self.dom.node(id)?.as_ref(), name, move |event| {
-            if let Some(app) = weak.upgrade()
-                && let Err(cause) = f(&app, event)
-            {
-                app.fail(cause);
-            }
-        })?;
-        self.listeners.borrow_mut().push(listener);
-        Ok(())
-    }
     fn row_callback(
         self: &Rc<Self>,
         render: impl Fn(&Self, Value) -> Result<Element> + 'static,

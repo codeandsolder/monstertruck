@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
-use monstertruck_modeling::{InnerSpace, Quaternion, Rad, Rotation, Rotation3, Vector3};
+use monstertruck_modeling::{InnerSpace, Matrix3, Rad, Vector3};
 use monstertruck_wasm::{PolygonMesh, Solid, builder, step_in::Table};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -93,9 +93,9 @@ impl Camera {
         let axis = self.up * (dx * 0.01) - right * (dy * 0.01);
         let angle = axis.magnitude();
         if angle > 0.0 && angle.is_finite() {
-            let rotation = Quaternion::from_axis_angle(axis / angle, Rad(-angle));
-            self.direction = rotation.rotate_vector(self.direction);
-            self.up = rotation.rotate_vector(self.up);
+            let rotation = Matrix3::from_axis_angle(axis / angle, Rad(-angle));
+            self.direction = rotation * self.direction;
+            self.up = rotation * self.up;
         }
     }
 
@@ -344,39 +344,43 @@ pub(super) fn start() -> Result<(), JsValue> {
         let viewer = Rc::clone(&viewer);
         let status = status.clone();
         let input = input.clone();
-        listen(&element(&document, "file")?, "change", move |_: Event| {
-            let Some(file) = input.files().and_then(|files| files.get(0)) else {
-                return;
-            };
-            let generation = {
-                let mut viewer = viewer.borrow_mut();
-                viewer.generation += 1;
-                viewer.generation
-            };
-            let viewer = Rc::clone(&viewer);
-            let status = status.clone();
-            status.set_text_content(Some("Reading model…"));
-            spawn_local(async move {
-                let result = async {
-                    let bytes =
-                        Uint8Array::new(&JsFuture::from(file.array_buffer()).await?).to_vec();
-                    if viewer.borrow().generation != generation {
-                        return Ok(());
+        listen(
+            element(&document, "file")?.as_ref(),
+            "change",
+            move |_: Event| {
+                let Some(file) = input.files().and_then(|files| files.get(0)) else {
+                    return;
+                };
+                let generation = {
+                    let mut viewer = viewer.borrow_mut();
+                    viewer.generation += 1;
+                    viewer.generation
+                };
+                let viewer = Rc::clone(&viewer);
+                let status = status.clone();
+                status.set_text_content(Some("Reading model…"));
+                spawn_local(async move {
+                    let result = async {
+                        let bytes =
+                            Uint8Array::new(&JsFuture::from(file.array_buffer()).await?).to_vec();
+                        if viewer.borrow().generation != generation {
+                            return Ok(());
+                        }
+                        let mesh = read_mesh(&file.name(), &bytes)?;
+                        viewer.borrow_mut().replace(mesh)
                     }
-                    let mesh = read_mesh(&file.name(), &bytes)?;
-                    viewer.borrow_mut().replace(mesh)
-                }
-                .await;
-                if viewer.borrow().generation == generation {
-                    status.set_text_content(Some(
-                        &result.map_or_else(|e| format!("{e:?}"), |()| file.name()),
-                    ));
-                }
-            });
-        })?;
+                    .await;
+                    if viewer.borrow().generation == generation {
+                        status.set_text_content(Some(
+                            &result.map_or_else(|e| format!("{e:?}"), |()| file.name()),
+                        ));
+                    }
+                });
+            },
+        )?;
     }
     listen(
-        &element(&document, "download-mesh")?,
+        element(&document, "download-mesh")?.as_ref(),
         "click",
         move |_: Event| {
             let result = (|| {

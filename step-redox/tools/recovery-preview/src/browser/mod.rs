@@ -1,9 +1,12 @@
 //! Shared browser application primitives. No embedded or handwritten JS.
 use js_sys::{Array, Function, Object, Reflect};
+use monstertruck_inspection_model::browser::listener::Listener;
 use monstertruck_inspection_model::browser::{InspectionView, element};
 use serde::Serialize;
 use serde_json::Value;
+use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use web_sys::Event;
 use web_sys::{
     Blob, BlobPropertyBag, Document, Element, File, HtmlAnchorElement, HtmlElement,
     HtmlInputElement, HtmlSelectElement, Url, Window,
@@ -254,4 +257,54 @@ pub fn precise_number(n: f64) -> String {
 }
 pub fn text_file(name: &str, text: &str) -> Result<File> {
     File::new_with_str_sequence(&Array::of1(&JsValue::from_str(text)), name)
+}
+
+/// Common lifecycle, event subscription, and error handling for both inspection pages.
+pub trait BrowserApp: Sized + 'static {
+    fn dom(&self) -> &Dom;
+    fn view_slot(&self) -> &std::cell::OnceCell<InspectionView>;
+    fn listeners(
+        &self,
+    ) -> &std::cell::RefCell<Vec<monstertruck_inspection_model::browser::listener::Listener>>;
+    fn view(&self) -> Result<&InspectionView> {
+        self.view_slot()
+            .get()
+            .ok_or_else(|| error("Viewport not initialized"))
+    }
+    fn activity(&self, message: &str) {
+        if let Err(cause) = self.dom().text("activity", message) {
+            log(cause);
+        }
+    }
+    fn fail(&self, cause: JsValue) {
+        self.activity(&error_text(&cause));
+        log(cause);
+    }
+    fn action(self: &Rc<Self>, f: impl Fn(&Rc<Self>, JsValue) -> Result + 'static) -> Function {
+        let weak = Rc::downgrade(self);
+        callback(move |value| {
+            if let Some(app) = weak.upgrade()
+                && let Err(cause) = f(&app, value)
+            {
+                app.fail(cause);
+            }
+        })
+    }
+    fn listen(
+        self: &Rc<Self>,
+        id: &str,
+        name: &'static str,
+        f: impl Fn(&Rc<Self>, Event) -> Result + 'static,
+    ) -> Result {
+        let weak = Rc::downgrade(self);
+        let listener = Listener::bind(self.dom().node(id)?.as_ref(), name, move |event| {
+            if let Some(app) = weak.upgrade()
+                && let Err(cause) = f(&app, event)
+            {
+                app.fail(cause);
+            }
+        })?;
+        self.listeners().borrow_mut().push(listener);
+        Ok(())
+    }
 }
