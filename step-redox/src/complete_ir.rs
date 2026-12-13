@@ -4507,6 +4507,92 @@ END-ISO-10303-21;
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn assert_native_relief_peel(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        bytes: &[u8],
+        original_faces: usize,
+        healed_faces: usize,
+        nested: bool,
+    ) -> Result<()> {
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            bail!("expected one native relief solid");
+        };
+        let provenance = loaded
+            .topology_provenance
+            .as_ref()
+            .context("relief source lacks native identity")?;
+        let section = &document.as_ref().data[loaded.source.data_section];
+        let index = crate::step_graph::build_index(&section.entities);
+        let original = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
+            .context("relief source has no faces")?;
+        assert_eq!(original.len(), original_faces);
+        let targets = LocalRecoveryTargets::from_solids(
+            &BTreeSet::from([loaded.source.id]),
+            &section.entities,
+            &index,
+        )?;
+        let shells = targets.shell_ids();
+        let report = crate::planar_features::diagnose_boundary_features_for_shells_with_index(
+            &section.entities,
+            &index,
+            &shells,
+        );
+        let prepared = prepare_boundary_feature_reduction(
+            &section.entities,
+            &index,
+            &targets,
+            &report,
+            &(0..report.families.len()).collect::<Vec<_>>(),
+            0,
+        )?;
+        if nested {
+            assert!(
+                prepared.steps.iter().any(|(_, step)| {
+                    let LocalReductionStep::BoundaryFeature(feature) = step;
+                    feature.polarity == FeaturePolarity::Subtractive
+                        && feature.tool.model.nodes.iter().any(|node| {
+                            matches!(node,
+                        CadNode::Extrude { profile, .. } if profile.loops.len() == 2)
+                        })
+                }),
+                "the closed cutter must own the complete inner wire"
+            );
+        }
+        let (patch, plan) = plan_source_boundary_feature_peel_from_entities(
+            loaded.source,
+            &section.entities,
+            &index,
+            &report,
+            &prepared.family_indices,
+            provenance,
+        )?;
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[patch])?;
+        let native = kernel.inspect_edited_source(&edited)?;
+        let mut projected = section.entities.clone();
+        crate::planar_features::apply_boundary_feature_peel_plan(&mut projected, &index, &plan)?;
+        validate_native_peel_projection(
+            loaded.source,
+            &original,
+            &projected,
+            &index,
+            provenance,
+            loaded.boundaries.len(),
+            &native,
+        )?;
+        assert_eq!(native.faces, healed_faces);
+        let reduced = kernel.edited_source_reduced_brep(&edited)?;
+        assert!(reduced.validate_closed_topology().is_some());
+        if healed_faces == 6 {
+            assert!(recognize_native_edited_host(kernel, &edited)?.is_some());
+        }
+        Ok(())
+    }
+
     /// Closed relief tools with inner wires have hole boundaries that may also be
     /// recognized as subordinate feature hypotheses. A closed extrusion tool
     /// already accounts for these boundaries; do not strand the parent.
@@ -4538,85 +4624,7 @@ END-ISO-10303-21;
             ),
         ];
         for &(bytes, original_faces, healed_faces, nested) in fixtures {
-            let document = kernel.resolve_source_exchange(
-                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
-            )?;
-            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-            let [loaded] = load.solids.as_slice() else {
-                bail!("expected one native relief solid");
-            };
-            let provenance = loaded
-                .topology_provenance
-                .as_ref()
-                .context("relief source lacks native identity")?;
-            let section = &document.as_ref().data[loaded.source.data_section];
-            let index = crate::step_graph::build_index(&section.entities);
-            let original = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
-                .context("relief source has no faces")?;
-            assert_eq!(original.len(), original_faces);
-            let targets = LocalRecoveryTargets::from_solids(
-                &BTreeSet::from([loaded.source.id]),
-                &section.entities,
-                &index,
-            )?;
-            let shells = targets.shell_ids();
-            let report = crate::planar_features::diagnose_boundary_features_for_shells_with_index(
-                &section.entities,
-                &index,
-                &shells,
-            );
-            let prepared = prepare_boundary_feature_reduction(
-                &section.entities,
-                &index,
-                &targets,
-                &report,
-                &(0..report.families.len()).collect::<Vec<_>>(),
-                0,
-            )?;
-            if nested {
-                assert!(
-                    prepared.steps.iter().any(|(_, step)| {
-                        let LocalReductionStep::BoundaryFeature(feature) = step;
-                        feature.polarity == FeaturePolarity::Subtractive
-                            && feature.tool.model.nodes.iter().any(|node| {
-                                matches!(node,
-                            CadNode::Extrude { profile, .. } if profile.loops.len() == 2)
-                            })
-                    }),
-                    "the closed cutter must own the complete inner wire"
-                );
-            }
-            let (patch, plan) = plan_source_boundary_feature_peel_from_entities(
-                loaded.source,
-                &section.entities,
-                &index,
-                &report,
-                &prepared.family_indices,
-                provenance,
-            )?;
-            let edited = kernel.edit_source_topology(&document, loaded.source, &[patch])?;
-            let native = kernel.inspect_edited_source(&edited)?;
-            let mut projected = section.entities.clone();
-            crate::planar_features::apply_boundary_feature_peel_plan(
-                &mut projected,
-                &index,
-                &plan,
-            )?;
-            validate_native_peel_projection(
-                loaded.source,
-                &original,
-                &projected,
-                &index,
-                provenance,
-                loaded.boundaries.len(),
-                &native,
-            )?;
-            assert_eq!(native.faces, healed_faces);
-            let reduced = kernel.edited_source_reduced_brep(&edited)?;
-            assert!(reduced.validate_closed_topology().is_some());
-            if healed_faces == 6 {
-                assert!(recognize_native_edited_host(&kernel, &edited)?.is_some());
-            }
+            assert_native_relief_peel(&kernel, bytes, original_faces, healed_faces, nested)?;
         }
         Ok(())
     }
