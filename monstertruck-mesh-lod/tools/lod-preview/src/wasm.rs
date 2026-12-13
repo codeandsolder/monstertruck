@@ -1,4 +1,5 @@
 mod budget_plot;
+mod policy_editor;
 use wasm_bindgen::prelude::*;
 
 fn error(error: impl std::fmt::Display) -> JsValue { JsValue::from_str(&error.to_string()) }

@@ -1,7 +1,6 @@
-import {PolicyEditor} from "./lod-policy.js";
-import {inspectionView} from "./viewport.js";
-import initInspectionModel,{VirtualRows,WorkerClient,installFileDrop} from "./pkg/model/monstertruck_inspection_model.js";
-import initLod,{LodBudgetCatalogue,BudgetPlot,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
+import initViewport,{InspectionHost} from "./pkg/viewport/yarugc_inspection_web.js";
+import initInspectionModel,{VirtualRows,WorkerClient,InspectionView,installFileDrop} from "./pkg/model/monstertruck_inspection_model.js";
+import initLod,{LodBudgetCatalogue,BudgetPlot,PolicyEditor,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
 await Promise.all([initLod(),initInspectionModel()]);
 const $=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
@@ -12,7 +11,7 @@ let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[n
 let viewportFailure=null,budgetCatalogue=null;
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
-const view=inspectionView({
+const view=new InspectionView({
   canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),panels:[
     {title:"Source geometry",subtitle:"Original authored vertices"},
     {title:"Monstertruck LOD",subtitle:"Index-only tiers",subtitleId:"currentMode"},
@@ -23,7 +22,7 @@ const view=inspectionView({
   onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{if(!viewportFailure)$("viewportError").hidden=true;},
   onReady:()=>{activity("WebGPU ready · Open an asset");},
   onUnavailable:message=>{viewportFailure=message;gpuError(message+" · Reopen the app to restore rendering.");}
-});
+},initViewport,InspectionHost);
 const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
   controls();
   $("run").textContent=editor.dirty?"Apply LOD settings":"Apply & compare";

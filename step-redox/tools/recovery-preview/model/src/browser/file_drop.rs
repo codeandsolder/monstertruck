@@ -3,13 +3,14 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     DragEvent, Element, Event, EventTarget, File, FileList, HtmlElement, HtmlInputElement, Url,
     Window,
 };
 
+use super::listener::Listener;
 use super::{
     element, error,
     handoff::{self, Mode},
@@ -17,19 +18,6 @@ use super::{
 };
 
 const SUPPORTED: &str = ".step,.stp,.p21,.json,.lod";
-
-struct Listener {
-    target: EventTarget,
-    name: &'static str,
-    callback: Closure<dyn FnMut(Event)>,
-}
-impl Drop for Listener {
-    fn drop(&mut self) {
-        let _ = self
-            .target
-            .remove_event_listener_with_callback(self.name, self.callback.as_ref().unchecked_ref());
-    }
-}
 
 struct FileDrop {
     browser: Window,
@@ -71,19 +59,14 @@ impl FileDrop {
         mut handler: impl FnMut(&Self, Event) -> Result<(), JsValue> + 'static,
     ) -> Result<(), JsValue> {
         let weak = Rc::downgrade(self);
-        let callback = Closure::wrap(Box::new(move |event: Event| {
+        let listener = Listener::bind(target, name, move |event: Event| {
             if let Some(state) = weak.upgrade()
                 && let Err(cause) = handler(&state, event)
             {
                 state.fail(&error_text(&cause));
             }
-        }) as Box<dyn FnMut(Event)>);
-        target.add_event_listener_with_callback(name, callback.as_ref().unchecked_ref())?;
-        self.listeners.borrow_mut().push(Listener {
-            target: target.clone(),
-            name,
-            callback,
-        });
+        })?;
+        self.listeners.borrow_mut().push(listener);
         Ok(())
     }
 

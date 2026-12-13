@@ -1,5 +1,5 @@
-import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,WorkerClient,installFileDrop,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
-import {inspectionView} from "./viewport.js";
+import initInspectionModel, {AssemblyModel,DiagnosticsModel,VirtualRows,WorkerClient,InspectionView,installFileDrop,profileSketchesForNode,renderProfileSketches} from "./pkg/model/monstertruck_inspection_model.js";
+import initViewport,{InspectionHost} from "./pkg/viewport/yarugc_inspection_web.js";
 await initInspectionModel();
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
@@ -41,7 +41,7 @@ function state(panel, value, message) {
 }
 function activity(text) { $("activity").textContent=text; }
 function gpuError(error) { $("viewportError").hidden=false; $("viewportError").textContent="WebGPU: "+String(error); }
-const view=inspectionView({
+const view=new InspectionView({
   canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),
   panels:[
     {title:titles[0],subtitle:"STEP B-rep → triangles"},
@@ -56,8 +56,8 @@ const view=inspectionView({
     renderer=null;viewportFailure=message;gpuError(message+" · Reopen the app to restore rendering.");
     updateOrientation();renderDiagnostics();
   }
-});
-const gpuReady=view.ready,invalidate=view.invalidate;
+},initViewport,InspectionHost);
+const gpuReady=view.ready,invalidate=()=>view.invalidate();
 const identityOrientation=[1,0,0,0,1,0,0,0,1];
 function updateOrientation(){
   const transform=currentOccurrence?.body===currentBody?.key?currentOccurrence?.transform_mm:null;

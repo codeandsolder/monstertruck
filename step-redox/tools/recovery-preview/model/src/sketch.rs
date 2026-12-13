@@ -27,6 +27,7 @@ pub struct SketchNode {
 
 /// Placement and tolerance wrappers retain their operand's sketch. Composites
 /// do not invent one. Cycles or missing nodes yield no profile.
+#[must_use = "Use the resolved authored profile in the inspection view."]
 pub fn profile_sketches(nodes: &[SketchNode], mut id: Option<usize>) -> &[ProfileSketch] {
     let mut seen = HashSet::new();
     while let Some(index) = id.filter(|index| seen.insert(*index)) {
