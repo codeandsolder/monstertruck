@@ -793,31 +793,103 @@ mod tests {
     }
 
     #[test]
-    fn split_supplier_bend_generator_retains_the_complete_interface() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
-        let kernel = MonstertruckKernel::project_standard();
-        let fixture = SourceFixture::from_bytes(&kernel, bytes)?;
-        let solid = crate::kernel_topology::source_reduced_solid(
-            fixture.document.as_ref(),
-            fixture.loaded.source,
-        )?;
-        let outer = solid
-            .face(519)
-            .ok_or_else(|| anyhow::anyhow!("missing outer bend"))?;
-        let edge = outer
-            .loop_edges()
-            .find(|edge| edge.edge_id == 1219)
-            .ok_or_else(|| anyhow::anyhow!("missing paired tangent generator"))?;
+    fn split_bend_generator_retains_the_complete_interface() {
+        use crate::brep::{CircleSupport, CylinderSupport, FaceLoop, LineSupport, OrientedEdgeUse};
+
+        // An independently specified half-cylinder skin of radius 1 mm.
+        // Its right generator is divided at two flange boundaries; its
+        // left generator and both circular rims also meet the radial
+        // plane y=0 but are not part of the selected connected interval.
+        let vertices = [
+            (1, [1., 0., 0.]),
+            (2, [1., 0., 1.]),
+            (3, [1., 0., 2.]),
+            (4, [1., 0., 3.]),
+            (5, [-1., 0., 3.]),
+            (6, [-1., 0., 0.]),
+        ];
+        let coedge = |edge_id,
+                      (start_vertex, start_mm),
+                      (end_vertex, end_mm),
+                      support,
+                      parameter_forward| OrientedEdgeUse {
+            oriented_edge_id: edge_id,
+            edge_id,
+            curve_id: edge_id,
+            curve_same_sense: parameter_forward,
+            parameter_forward,
+            start_vertex,
+            end_vertex,
+            start_mm,
+            end_mm,
+            support,
+        };
+        let line = |id, from: usize, to: usize, direction| {
+            coedge(
+                id,
+                vertices[from],
+                vertices[to],
+                CurveSupport::Line(LineSupport {
+                    origin_mm: vertices[from].1,
+                    direction,
+                }),
+                true,
+            )
+        };
+        let rim = |id, from: usize, to: usize, z, forward| {
+            coedge(
+                id,
+                vertices[from],
+                vertices[to],
+                CurveSupport::Circle(CircleSupport {
+                    center_mm: [0., 0., z],
+                    normal: [0., 0., 1.],
+                    x_direction: [1., 0., 0.],
+                    radius_mm: 1.,
+                }),
+                forward,
+            )
+        };
+        let face = ReducedFace {
+            id: 1,
+            surface: SurfaceSupport::Cylinder(CylinderSupport {
+                axis_origin_mm: [0.; 3],
+                axis: [0., 0., 1.],
+                x_direction: [1., 0., 0.],
+                radius_mm: 1.,
+                chart_outward: true,
+            }),
+            surface_forward: true,
+            loops: vec![FaceLoop {
+                bound_id: 1,
+                loop_id: 1,
+                outer: true,
+                orientation: true,
+                edges: vec![
+                    line(1, 0, 1, [0., 0., 1.]),
+                    line(2, 1, 2, [0., 0., 1.]),
+                    line(3, 2, 3, [0., 0., 1.]),
+                    rim(4, 3, 4, 3., true),
+                    line(5, 4, 5, [0., 0., -1.]),
+                    rim(6, 5, 0, 0., false),
+                ],
+            }],
+        };
         let plane = PlaneSupport {
-            origin_mm: edge.start_mm,
+            origin_mm: [1., 0., 0.],
             normal: [0., -1., 0.],
             max_residual_mm: 0.,
         };
-        let extended =
-            extend_generator_interface(outer, plane, &[1219], solid.recovery_tolerance_mm());
-        assert_eq!(extended, BTreeSet::from([1219, 1203]));
-        Ok(())
+        for seed in [1, 2, 3] {
+            assert_eq!(
+                extend_generator_interface(&face, plane, &[seed], LENGTH),
+                BTreeSet::from([1, 2, 3])
+            );
+        }
+        assert_eq!(
+            extend_generator_interface(&face, plane, &[5], LENGTH),
+            BTreeSet::from([5])
+        );
     }
 
     #[test]

@@ -1643,53 +1643,66 @@ mod tests {
     }
 
     #[test]
-    fn supplier_semicircle_trims_certify_in_both_edge_directions() -> anyhow::Result<()> {
-        // The supplier uses a positive-weight degree-elevated semicircle
-        // on each end of an oblique cylindrical notch. Both are explicitly
-        // flagged nonsimple, despite their exact single-turn locus.
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
-        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+    fn authored_flagged_cubic_semicircle_certifies_in_both_edge_directions() -> anyhow::Result<()> {
+        // Degree elevation of the homogeneous quadratic semicircle gives
+        // four finite control points with positive weights (1, 1/3, 1/3, 1).
+        // Embed the unit semicircle in z=x, so its physical locus is an
+        // oblique cylinder/plane intersection. The nonsimple STEP flag
+        // must not bypass ordinary recognition or defeat a complete proof.
+        let input = "ISO-10303-21;HEADER;FILE_DESCRIPTION(('x'),'1');FILE_NAME('a','b',(''),(''),'x','y','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
+        #1=CARTESIAN_POINT('',(1.,0.,1.));
+        #2=CARTESIAN_POINT('',(1.,2.,1.));
+        #3=CARTESIAN_POINT('',(-1.,2.,-1.));
+        #4=CARTESIAN_POINT('',(-1.,0.,-1.));
+        #5=(BOUNDED_CURVE()B_SPLINE_CURVE(3,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.T.)B_SPLINE_CURVE_WITH_KNOTS((4,4),(-2.,5.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.3333333333333333,0.3333333333333333,1.))REPRESENTATION_ITEM(''));
+        #10=INTERSECTION_CURVE('',#5,(),.CURVE_3D.);
+        ENDSEC;END-ISO-10303-21;";
+        let exchange = step_p21::parser::parse(input)?;
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
-        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 1295);
-        let space = units.model_space(1295)?;
-        let mut cells = BoundaryProofContext::tracked(tolerance, space);
-        let (graph, _) = super::super::collect_boundary_graph(
-            1295,
-            &[814, 1008, 824],
+        let loci = oblique_supports().each_ref().map(support_locus_key);
+        for forward in [true, false] {
+            let [start, end] = if forward {
+                [[R, 0, R], [-R, 0, -R]]
+            } else {
+                [[-R, 0, -R], [R, 0, R]]
+            };
+            let geometry = edge(start, end, forward, CurveSupport::Other { entity_id: 10 });
+            let mut cells = BoundaryProofContext::default();
+            let (ordinary, certified) = super::super::classify_physical_edge(
+                &geometry, &loci, entities, &index, &mut cells,
+            );
+            assert!(
+                ordinary.is_none(),
+                "ordinary recognition accepted a flagged curve"
+            );
+            let Some(BoundedEdge::CylinderSection(arc)) = certified else {
+                anyhow::bail!("exact authored semicircle did not certify");
+            };
+            assert!((arc.sweep - PI).abs() <= cells.tolerance_mm());
+            assert!(arc.fit_mm <= cells.tolerance_mm());
+        }
+        // Keep endpoints and declared flags unchanged but move an interior
+        // control point off the cylinder and plane. The whole-curve proof
+        // must reject this deceptively similar section.
+        let malformed = input.replace("(1.,2.,1.)", "(1.,2.,1.01)");
+        let exchange = step_p21::parser::parse(&malformed)?;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let geometry = edge(
+            [R, 0, R],
+            [-R, 0, -R],
+            true,
+            CurveSupport::Other { entity_id: 10 },
+        );
+        let (ordinary, certified) = super::super::classify_physical_edge(
+            &geometry,
+            &loci,
             entities,
             &index,
-            &mut cells,
-        )
-        .map_err(anyhow::Error::msg)?;
-        for (edge_id, plane) in [(836, 0), (1004, 2)] {
-            let loci = [
-                support_locus_key(&graph.faces[plane].support),
-                support_locus_key(&graph.faces[1].support),
-            ];
-            let mut geometry = graph.edge_geometry[&edge_id].clone();
-            for _ in 0..2 {
-                let (ordinary, certified) = super::super::classify_physical_edge(
-                    &geometry, &loci, entities, &index, &mut cells,
-                );
-                assert!(
-                    ordinary.is_none(),
-                    "ordinary recognition must respect the authored simplicity flag"
-                );
-                let Some(BoundedEdge::CylinderSection(arc)) = certified else {
-                    anyhow::bail!(
-                        "supplier semicircle #{edge_id} did not prove its bounded ellipse"
-                    );
-                };
-                assert!((arc.sweep - PI).abs() <= tolerance / 0.25);
-                assert!(arc.fit_mm <= tolerance);
-                std::mem::swap(&mut geometry.start, &mut geometry.end);
-                std::mem::swap(&mut geometry.start_vertex, &mut geometry.end_vertex);
-                geometry.parameter_forward = !geometry.parameter_forward;
-            }
-        }
+            &mut BoundaryProofContext::default(),
+        );
+        assert!(ordinary.is_none() && certified.is_none());
         Ok(())
     }
 
