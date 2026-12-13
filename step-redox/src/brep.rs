@@ -1190,7 +1190,7 @@ fn control_points_3d(
 
 /// Choose the first positive homogeneous weight as the common projective
 /// gauge. Reject missing or unrepresentable positive normalized weights.
-pub(crate) fn normalize_weights(weights: impl IntoIterator<Item = f64>) -> Option<Vec<f64>> {
+pub fn normalize_weights(weights: impl IntoIterator<Item = f64>) -> Option<Vec<f64>> {
     let mut weights = weights.into_iter();
     let scale = weights.next()?;
     if !scale.is_finite() || scale <= 0.0 {
