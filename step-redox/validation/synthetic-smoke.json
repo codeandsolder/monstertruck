@@ -336,6 +336,24 @@
       "local_step": "fixtures/synthetic_nested_cubic_union.step",
       "sha256": "5ee41e02cbddde82f0e74aa2833521fc5876ac6d5301e2388f47922696e683d4",
       "source_note": "Independent closed two-loop cubic cutter and separate blind cubic recess on a stepped union host."
+    },
+    "partitioned_cubic": {
+      "filename": "synthetic_partitioned_cubic.step",
+      "local_step": "fixtures/synthetic_partitioned_cubic.step",
+      "sha256": "06920b056bc460f38a8d2cb6d0e1a3c143d4828a19e88e1f412a9308d0b04e52",
+      "source_note": "Independent blind pocket with two exact de Casteljau cubic children and their shared generator seam."
+    },
+    "partitioned_raw_seam": {
+      "filename": "synthetic_partitioned_raw_seam.step",
+      "local_step": "fixtures/synthetic_partitioned_raw_seam.step",
+      "sha256": "def59592291a4ff314d536c2e2f819ccea4ca5f117ea22ca376f07654de16fc3",
+      "source_note": "Same authored pocket with a deliberate midpoint vertex and two shared subedges on the generator seam."
+    },
+    "multispan_cubic": {
+      "filename": "synthetic_multispan_cubic.step",
+      "local_step": "fixtures/synthetic_multispan_cubic.step",
+      "sha256": "1be43746b53002385afbb673d8099be9897180ba277750265c70747ef0fa4126",
+      "source_note": "Independent blind pocket with a six-control degree-three two-span curve, internal knot multiplicity two, tensor-product carrier."
     }
   },
   "cases": [

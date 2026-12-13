@@ -1157,6 +1157,114 @@ proc nested_cubic_reliefs {} {
     }
 }
 
+# Exact de Casteljau children of the authored cubic tool. Independent
+# cubic supports meet at the common seam; neither is a trim of a longer
+# exporter-dependent support.
+proc split_cubic_tool {name x y z depth} {
+    uplevel 1 {
+        polyline side0 0 0 0 1.4 0 0 1.4 .6 0
+        bsplinecurve arc0 3 2 0 4 1 4 1.4 .6 0 1 1.4 1 0 1 1.05 1.275 0 1 .7 1.3125 0 1
+        bsplinecurve arc1 3 2 0 4 1 4 .7 1.3125 0 1 .35 1.35 0 1 0 1.15 0 1 0 .6 0 1
+        mkedge side1 arc0
+        mkedge side2 arc1
+        polyline side3 0 .6 0 0 0 0
+        wire outline side0 side1 side2 side3
+        mkplane profile outline
+    }
+    uplevel 1 [list prism $name profile 0 0 $depth]
+    uplevel 1 [list ttranslate $name $x $y $z]
+}
+
+proc authored_vertex_xyz {records vertex} {
+    set point [lindex [record_refs [dict get $records $vertex]] 0]
+    if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $point] -> x y z]} {
+        error "expected authored vertex coordinates"
+    }
+    return [list $x $y $z]
+}
+
+proc authored_points_match {a b} {
+    foreach x $a y $b {
+        if {abs($x-$y)>1e-12} {return 0}
+    }
+    return 1
+}
+
+# Insert a shared raw vertex in the linear seam. Both incident faces
+# must traverse the same two subedges with opposite coedge orientation.
+proc partition_authored_seam {path start end} {
+    lassign [read_authored_step $path] text records
+    set matches {}
+    dict for {id record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),(\.[TF]\.)\)$} $record -> a b support sense]} {continue}
+        if {![string match "LINE(*" [dict get $records $support]]} {continue}
+        set p [authored_vertex_xyz $records $a]
+        set q [authored_vertex_xyz $records $b]
+        if {([authored_points_match $p $start] && [authored_points_match $q $end]) ||
+            ([authored_points_match $q $start] && [authored_points_match $p $end])} {
+            lappend matches [list $id $a $b $support $sense]
+        }
+    }
+    if {[llength $matches]!=1} {error "expected one shared authored seam"}
+    lassign [lindex $matches 0] edge a b support sense
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set midpoint [lmap x $start y $end {expr {0.5*($x+$y)}}]
+    set point [push_authored_record records next "CARTESIAN_POINT('',([join $midpoint ,]))"]
+    set vertex [push_authored_record records next "VERTEX_POINT('',#$point)"]
+    set other [push_authored_record records next "EDGE_CURVE('',#$vertex,#$b,#$support,$sense)"]
+    dict set records $edge "EDGE_CURVE('',#$a,#$vertex,#$support,$sense)"
+    set senses {}
+    dict for {id record} $records {
+        if {![regexp {^ORIENTED_EDGE\('',\*,\*,#([0-9]+),(\.[TF]\.)\)$} $record -> underlying direction] ||
+            $underlying!=$edge} {continue}
+        lappend senses $direction
+        set order [expr {$direction eq ".T." ? [list $edge $other] : [list $other $edge]}]
+        lassign $order first second
+        dict set records $id "ORIENTED_EDGE('',*,*,#$first,$direction)"
+        set second_use [push_authored_record records next "ORIENTED_EDGE('',*,*,#$second,$direction)"]
+        set users 0
+        dict for {loop_id loop} $records {
+            if {![string match "EDGE_LOOP(*" $loop]} {continue}
+            if {[regsub [format {#%s([,)])} $id] $loop [format {#%s,#%s\1} $id $second_use] loop]} {
+                dict set records $loop_id $loop
+                incr users
+            }
+        }
+        if {$users!=1} {error "expected exactly one owner of each seam coedge"}
+    }
+    if {[lsort $senses] ne {.F. .T.}} {error "expected opposing manifold seam uses"}
+    write_authored_step $path $text $records
+}
+
+proc partitioned_spline_reliefs {} {
+    box host 12 8 3
+    split_cubic_tool tool 2 2 2.8 .2
+    bcut body host tool
+    export_fixture synthetic_partitioned_cubic body
+    encode_spline_strips synthetic_partitioned_cubic.step 3. 2
+    set path synthetic_partitioned_raw_seam.step
+    file copy -force synthetic_partitioned_cubic.step $path
+    partition_authored_seam $path {2.7 3.3125 2.8} {2.7 3.3125 3.}
+    lassign [read_authored_step $path] text records
+    write_authored_step $path [string map {synthetic_partitioned_cubic synthetic_partitioned_raw_seam} $text] $records
+
+    # A two-span C1 cubic with an interior knot of multiplicity two;
+    # contrast the C0 seven-control turning specimen.
+    box host 12 8 3
+    polyline side0 0 0 0 1.4 0 0 1.4 .6 0
+    bsplinecurve arch 3 3 0 4 0.5 2 1 4 1.4 .6 0 1 1.4 1 0 1 1.2 1.4 0 1 .4 1.4 0 1 0 1.1 0 1 0 .6 0 1
+    mkedge side1 arch
+    polyline side2 0 .6 0 0 0 0
+    wire w side0 side1 side2
+    mkplane f w
+    prism tool f 0 0 .2
+    ttranslate tool 2 2 2.8
+    bcut body host tool
+    unifysamedom body body
+    export_fixture synthetic_multispan_cubic body
+    encode_spline_strips synthetic_multispan_cubic.step 3. 1
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1190,6 +1298,7 @@ if {[catch {
     contracting_chamfer
     mixed_carrier_chamfers
     nested_cubic_reliefs
+    partitioned_spline_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

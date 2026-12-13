@@ -477,11 +477,82 @@ mod native_tests {
     use crate::complete_ir::recover_complete_ir_with_kernel_bytes;
     use anyhow::Result;
 
+    /// Two independent cubic surfaces share a generator split at an
+    /// authored midpoint. Every raw coedge must retain that vertex identity.
+    fn verify_partitioned_seam(bytes: &[u8]) -> Result<u64> {
+        use crate::brep;
+        use anyhow::Context;
+        use monstertruck_io::step::load::{ParsedStepSource, StepModelSpace};
+        let exchange = ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
+        let index = crate::step_graph::build_index(entities);
+        let faces =
+            brep::solid_face_ids(solid_id, entities, &index).context("authored pocket faces")?;
+        let mut seam_vertices = std::collections::BTreeSet::new();
+        let mut seam_edges = std::collections::BTreeMap::<u64, Vec<bool>>::new();
+        let mut strip_count = 0;
+        for face in faces {
+            let surface = brep::face_surface(face, entities, &index).context("authored support")?;
+            if !crate::step_graph::simple_record(&entities[index[&surface]])
+                .is_some_and(|record| record.name == "B_SPLINE_SURFACE_WITH_KNOTS")
+            {
+                continue;
+            }
+            strip_count += 1;
+            let loops = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
+                .context("authored spline strip trim")?;
+            let [wire] = loops.as_slice() else {
+                anyhow::bail!("expected a single authored strip loop");
+            };
+            assert_eq!(wire.edges.len(), 5);
+            for edge in &wire.edges {
+                let at_midpoint =
+                    |point| crate::math3::distance(point, [2.7, 3.3125, 2.9]) <= 1e-10;
+                let vertex = if at_midpoint(edge.start_mm) {
+                    edge.start_vertex
+                } else if at_midpoint(edge.end_mm) {
+                    edge.end_vertex
+                } else {
+                    continue;
+                };
+                assert!(matches!(edge.support, brep::CurveSupport::Line(_)));
+                seam_vertices.insert(vertex);
+                seam_edges
+                    .entry(edge.edge_id)
+                    .or_default()
+                    .push(edge.parameter_forward);
+            }
+        }
+        assert_eq!(strip_count, 2);
+        assert_eq!(seam_vertices.len(), 1);
+        assert_eq!(seam_edges.len(), 2);
+        assert!(
+            seam_edges
+                .values()
+                .all(|uses| matches!(uses.as_slice(), [a, b] if a != b))
+        );
+        Ok(solid_id)
+    }
+
     #[test]
     fn partitioned_spline_relief_retains_raw_vertex_incidence() -> Result<()> {
-        let kernel = MonstertruckKernel::project_standard();
         let bytes =
-            include_bytes!("../../../validation/fixtures/native_relief_raw_trim_52f96f03.step");
+            include_bytes!("../../../validation/fixtures/synthetic_partitioned_raw_seam.step");
+        let solid_id = verify_partitioned_seam(bytes)?;
+        let unpartitioned =
+            include_bytes!("../../../validation/fixtures/synthetic_partitioned_cubic.step");
+        let original =
+            monstertruck_io::step::load::ParsedStepSource::parse(unpartitioned)?.exchange;
+        let original_id = crate::test_fixtures::authored_solid_id(&original.data[0].entities)?;
+        let comparison = crate::compare_analytic_solid_boundaries_bytes(
+            unpartitioned,
+            original_id,
+            bytes,
+            solid_id,
+        )?;
+        assert!(comparison.equivalent, "{comparison:?}");
+        let kernel = MonstertruckKernel::project_standard();
         let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
@@ -492,10 +563,9 @@ mod native_tests {
         );
         let fragments = report.selected_fragments().collect::<Vec<_>>();
         let [body] = fragments.as_slice() else {
-            anyhow::bail!("expected one constructive body, got {}", fragments.len());
+            anyhow::bail!("expected one constructive body");
         };
-        let fragment = &body.fragment;
-        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
         let summary = kernel.summarize(&rebuilt);
         assert!(summary.is_single_solid(), "{summary:?}");
         Ok(())
