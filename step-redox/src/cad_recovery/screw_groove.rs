@@ -60,7 +60,7 @@ impl RationalScrewGroove {
     ) -> Result<ScrewGrooveTrimCertificate> {
         let solid = crate::kernel_topology::source_reduced_solid(exchange, source)?;
         let entities = &exchange.data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
         let space = units.model_space(source.id)?;
         Ok(trim::certify_geometry(&solid, self, entities, &index, space)?.certificate)
@@ -498,7 +498,7 @@ pub fn certified_screw_boundaries(
 /// from the trim: no source solid is admitted by this detector alone.
 #[must_use = "The returned candidates must be independently qualified before recovery."]
 pub fn detect_rational_screw_grooves(entities: &[EntityInstance]) -> Vec<RationalScrewGroove> {
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
     let ids = brep::manifold_solid_ids(entities);
     crate::reduced_brep::physical_step_solids(entities, &index, &units, &ids)
@@ -618,8 +618,8 @@ mod tests {
             "../../validation/fixtures/native_split_ring_antenna.step"
         ))?;
         let entities = &parsed.exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
+        let index = step_p21::graph::build_index(entities);
+        let source = step_p21::source::StepSection::new(0, entities, &index)
             .entity(4570)
             .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?
             .source();
@@ -702,12 +702,11 @@ mod tests {
                 let [recovered] = recovered.as_slice() else {
                     anyhow::bail!("native Boolean export lost its screw family");
                 };
-                let index = crate::step_graph::build_index(entities);
-                let source =
-                    monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
-                        .entity(recovered.solid_id)
-                        .ok_or_else(|| anyhow::anyhow!("replayed source missing"))?
-                        .source();
+                let index = step_p21::graph::build_index(entities);
+                let source = step_p21::source::StepSection::new(0, entities, &index)
+                    .entity(recovered.solid_id)
+                    .ok_or_else(|| anyhow::anyhow!("replayed source missing"))?
+                    .source();
                 let certificate = recovered.certify_local_trim(&parsed.exchange, source)?;
                 assert_eq!(certificate.face_ids.len(), 3);
             }
@@ -738,7 +737,7 @@ mod tests {
             anyhow::bail!("expected one groove");
         };
         let diagnostic = |id, entities: &[EntityInstance]| {
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let units = SourceLengthUnits::new(entities, &index);
             physical_boundary_diagnostic(id, entities, &index, &units, 0.01, false)
         };

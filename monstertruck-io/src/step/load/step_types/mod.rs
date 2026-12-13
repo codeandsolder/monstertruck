@@ -190,9 +190,13 @@ pub enum PcurveOrSurface {
 
 /// `preferred_surface_representation`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PreferredSurfaceCurveRepresentation {
+    #[serde(rename = "CURVE_3D")]
     Curve3D,
+    #[serde(rename = "PCURVE_S1")]
     PcurveS1,
+    #[serde(rename = "PCURVE_S2")]
     PcurveS2,
 }
 

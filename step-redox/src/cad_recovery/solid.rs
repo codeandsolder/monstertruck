@@ -1677,7 +1677,7 @@ mod tests {
             StepEdge, bound_complete_step_edges_separation_by_plane, incident_edge_plane,
         };
         use crate::step_entities::{named_entity_parameters, vertex_point};
-        use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
+        use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record};
 
         fn endpoints(
             edge_id: u64,

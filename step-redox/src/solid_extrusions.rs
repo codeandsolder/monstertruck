@@ -12,7 +12,6 @@ use crate::math3::{
 pub use crate::profile_curves::RecoveredProfileCurve;
 use crate::profile_curves::{analytic_profile_volume, profile_contains, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::build_index;
 use monstertruck_core::scalar::{angle_on_arc, directional_sweep};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
@@ -24,6 +23,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 mod loop_containment;
 mod side_chains;

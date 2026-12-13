@@ -13,6 +13,7 @@ use proptest::{
     *,
 };
 use std::{f64::consts::PI, str::FromStr};
+use step_p21::text::RealDisplay;
 use step_p21::{ast::DataSection, tables::*};
 
 fn float_to_str(x: f64) -> String {
@@ -800,8 +801,8 @@ fn exec_ellipse(
     let basis_x = basis_y.cross(axis).normalize();
     let step_str = format!(
         "DATA; #1 = ELLIPSE('', #2, {}, {}); #2 = AXIS2_PLACEMENT_3D('', #3, #4, #5); {}{}{}ENDSEC;",
-        FloatDisplay(radius[0]),
-        FloatDisplay(radius[1]),
+        RealDisplay(radius[0]),
+        RealDisplay(radius[1]),
         StepDisplay::new(origin, 3),
         StepDisplay::new(VectorAsDirection(axis), 4),
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
@@ -849,8 +850,8 @@ fn exec_hyperbola(
     let basis_x = basis_y.cross(axis).normalize();
     let step_str = format!(
         "DATA; #1 = HYPERBOLA('', #2, {}, {}); #2 = AXIS2_PLACEMENT_3D('', #3, #4, #5); {}{}{}ENDSEC;",
-        FloatDisplay(radius[0]),
-        FloatDisplay(radius[1]),
+        RealDisplay(radius[0]),
+        RealDisplay(radius[1]),
         StepDisplay::new(origin, 3),
         StepDisplay::new(VectorAsDirection(axis), 4),
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
@@ -898,7 +899,7 @@ fn exec_parabola(
     let basis_x = basis_y.cross(axis).normalize();
     let step_str = format!(
         "DATA; #1 = PARABOLA('', #2, {}); #2 = AXIS2_PLACEMENT_3D('', #3, #4, #5); {}{}{}ENDSEC;",
-        FloatDisplay(focal_dist),
+        RealDisplay(focal_dist),
         StepDisplay::new(origin, 3),
         StepDisplay::new(VectorAsDirection(axis), 4),
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),

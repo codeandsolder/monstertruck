@@ -8,11 +8,11 @@ use super::{
     prune_detached_vertex_points, require_face_only_direct_styles,
 };
 use crate::instances::collect_styles_by_target;
-use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{anyhow, bail};
 use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{build_index, entity_id, simple_record};
 
 #[test]
 fn face_style_clone_and_remove_updates_presentation_containers() -> anyhow::Result<()> {

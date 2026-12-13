@@ -6,7 +6,7 @@
 //! boundary diagnostic is evidence, never an automatic recovery admission.
 
 use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::source::EntityRecords;
+use step_p21::graph::EntityRecords;
 
 use super::{SplineProfile, parse_surface};
 use crate::{
@@ -14,15 +14,15 @@ use crate::{
     brep::{self, BSplineSupport, CurveSupport},
     math3::distance,
     step_entities::{cartesian_point, named_entity_parameters},
-    step_graph::{
-        ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Exchange, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SourceCapPrecisionPatch {
@@ -203,7 +203,7 @@ fn ensure_cap_edge_solely_owned(
                 .context("proposed cap edge has no complete owning face topology")?;
             ensure!(!users.is_empty(), "unreferenced cap topology node #{child}");
             for &parent in users {
-                let record = crate::step_graph::indexed_entity(parent, entities, index)
+                let record = step_p21::graph::indexed_entity(parent, entities, index)
                     .and_then(simple_record)
                     .context("cap edge has a non-simple or dangling incoming reference")?;
                 ensure!(
@@ -237,7 +237,7 @@ fn identify_rechart_cap_candidates(
             .context("source EDGE_CURVE missing")?;
         let curve_id = entity_ref_value(params.get(3).context("missing edge geometry")?)
             .context("edge geometry is not an entity reference")?;
-        let original_curve = crate::step_graph::indexed_entity(curve_id, source, index)
+        let original_curve = step_p21::graph::indexed_entity(curve_id, source, index)
             .context("unresolvable original curve")?;
         ensure!(
             match original_curve {
@@ -375,7 +375,7 @@ fn apply_private_cap_patches(
 ) -> Result<()> {
     for patch in patches {
         let record = simple_record_mut(
-            crate::step_graph::indexed_entity_mut(patch.edge_id, entities, index)
+            step_p21::graph::indexed_entity_mut(patch.edge_id, entities, index)
                 .context("candidate edge missing or stale")?,
         )
         .context("candidate edge not a simple record")?;
@@ -428,7 +428,7 @@ fn apply_private_cap_patches(
             patch.private_curve_id
         );
         let actual =
-            crate::step_graph::indexed_entity(patch.private_curve_id, entities, &proof_index)
+            step_p21::graph::indexed_entity(patch.private_curve_id, entities, &proof_index)
                 .context("new curve not found")?;
         ensure!(
             *actual == expected_entity,
@@ -550,8 +550,8 @@ pub fn propose_source_cap_rechart(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::{build_index, entity_id};
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::{build_index, entity_id};
 
     const ORIGINAL: &[u8] =
         include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
@@ -586,9 +586,9 @@ mod tests {
                 .iter()
                 .find(|sense| sense.face_id == id)
             {
-                let a = crate::step_graph::simple_record(item).context("original face missing")?;
+                let a = step_p21::graph::simple_record(item).context("original face missing")?;
                 let b =
-                    crate::step_graph::simple_record(changed).context("recharted face missing")?;
+                    step_p21::graph::simple_record(changed).context("recharted face missing")?;
                 assert_eq!(a.name, b.name);
                 let (Parameter::List(a), Parameter::List(b)) = (&a.parameter, &b.parameter) else {
                     bail!("face parameters malformed");
@@ -682,7 +682,7 @@ mod tests {
             .patches
             .iter()
             .find_map(|patch| {
-                let record = crate::step_graph::simple_record(
+                let record = step_p21::graph::simple_record(
                     entities.get(*index.get(&patch.original_curve_id)?)?,
                 )?;
                 (record.name == "B_SPLINE_CURVE_WITH_KNOTS").then_some(patch.original_curve_id)

@@ -1,7 +1,7 @@
-use crate::{shape_identity, step_entities, step_graph};
+use crate::{shape_identity, step_entities};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
-use monstertruck_io::step::load::{source::StepSection, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -9,6 +9,7 @@ use std::fs;
 use std::hash::Hasher;
 use std::path::Path;
 use step_p21::ast::{DataSection, EntityInstance, Exchange, Parameter, Record};
+use step_p21::source::StepSection;
 
 pub mod batch;
 
@@ -136,7 +137,7 @@ fn parse_exchange(bytes: &[u8]) -> Result<Exchange> { Ok(ParsedStepSource::parse
 fn representation_ownership(entities: &[EntityInstance]) -> HashMap<u64, (u64, u64)> {
     let mut owners = HashMap::new();
     for entity in entities {
-        let Some(record) = step_graph::simple_record(entity) else {
+        let Some(record) = step_p21::graph::simple_record(entity) else {
             continue;
         };
         if record.name != "ADVANCED_BREP_SHAPE_REPRESENTATION"
@@ -148,7 +149,7 @@ fn representation_ownership(entities: &[EntityInstance]) -> HashMap<u64, (u64, u
         else {
             continue;
         };
-        let representation_id = step_graph::entity_id(entity);
+        let representation_id = step_p21::graph::entity_id(entity);
         for item in items {
             owners
                 .entry(item)
@@ -163,7 +164,7 @@ fn shape_definition_root_for_representation(
     entities: &[EntityInstance],
 ) -> Option<(u64, u64)> {
     entities.iter().find_map(|entity| {
-        let record = step_graph::simple_record(entity)?;
+        let record = step_p21::graph::simple_record(entity)?;
         if record.name != "SHAPE_DEFINITION_REPRESENTATION" {
             return None;
         }
@@ -173,9 +174,9 @@ fn shape_definition_root_for_representation(
         let [definition, representation] = params.as_slice() else {
             return None;
         };
-        (step_graph::entity_ref_value(representation)? == representation_id).then_some((
-            step_graph::entity_id(entity),
-            step_graph::entity_ref_value(definition)?,
+        (step_p21::graph::entity_ref_value(representation)? == representation_id).then_some((
+            step_p21::graph::entity_id(entity),
+            step_p21::graph::entity_ref_value(definition)?,
         ))
     })
 }
@@ -284,8 +285,8 @@ fn solid_basic_stats(
         faces: 0,
     };
     for id in closure {
-        let Some(record) =
-            step_graph::indexed_entity(id, entities, index).and_then(step_graph::simple_record)
+        let Some(record) = step_p21::graph::indexed_entity(id, entities, index)
+            .and_then(step_p21::graph::simple_record)
         else {
             continue;
         };
@@ -322,7 +323,7 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
     let mut solids_without_shape_representation = 0usize;
 
     for (data_section, section) in exchange.data.iter().enumerate() {
-        let index = step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let document_section = StepSection::new(data_section, &section.entities, &index);
         let ownership = representation_ownership(&section.entities);
         let length_units = SourceLengthUnits::new(&section.entities, &index);
@@ -434,7 +435,7 @@ fn scan_isolated_object(bytes: &[u8]) -> Result<ScanReport> {
     let (_, definition_id) =
         shape_definition_root_for_representation(representation_id, &section.entities)
             .context("isolated solid lacks a transferable product root")?;
-    let index = step_graph::build_index(&section.entities);
+    let index = step_p21::graph::build_index(&section.entities);
     ensure!(
         step_entities::named_entity_parameters(
             definition_id,
@@ -472,7 +473,7 @@ fn parse_selection(raw: &str) -> Result<Selection> {
 }
 
 fn set_shell_faces(entity: &mut EntityInstance, face_ids: &[u64]) -> Result<()> {
-    let record = step_graph::simple_record_mut(entity).context("shell is complex")?;
+    let record = step_p21::graph::simple_record_mut(entity).context("shell is complex")?;
     if record.name != "CLOSED_SHELL" {
         bail!("expected CLOSED_SHELL, got {}", record.name);
     }
@@ -493,7 +494,7 @@ fn set_shell_faces(entity: &mut EntityInstance, face_ids: &[u64]) -> Result<()> 
 }
 
 fn set_representation_single_item(entity: &mut EntityInstance, solid_id: u64) -> Result<()> {
-    let record = step_graph::simple_record_mut(entity).context("representation is complex")?;
+    let record = step_p21::graph::simple_record_mut(entity).context("representation is complex")?;
     let Parameter::List(params) = &mut record.parameter else {
         bail!("representation parameters are not a list");
     };
@@ -517,9 +518,9 @@ fn extract_one(
         .data
         .get(data_section)
         .with_context(|| format!("missing DATA section {data_section}"))?;
-    let solid_index = step_graph::indexed_entity_ordinal(solid_id, &section.entities, index)
+    let solid_index = step_p21::graph::indexed_entity_ordinal(solid_id, &section.entities, index)
         .with_context(|| format!("missing solid #{solid_id}"))?;
-    let record = step_graph::simple_record(&section.entities[solid_index])
+    let record = step_p21::graph::simple_record(&section.entities[solid_index])
         .with_context(|| format!("solid #{solid_id} is complex"))?;
     if record.name != "MANIFOLD_SOLID_BREP" {
         bail!("#{solid_id} is {}, not MANIFOLD_SOLID_BREP", record.name);
@@ -540,7 +541,7 @@ fn extract_one(
 
     let mut entities = Vec::with_capacity(keep.len());
     for entity in &section.entities {
-        let id = step_graph::entity_id(entity);
+        let id = step_p21::graph::entity_id(entity);
         if !keep.contains(&id) {
             continue;
         }
@@ -559,7 +560,7 @@ fn extract_one(
     let first_id = section
         .entities
         .iter()
-        .map(step_graph::entity_id)
+        .map(step_p21::graph::entity_id)
         .max()
         .unwrap_or(0)
         .checked_add(1)
@@ -605,7 +606,7 @@ fn extract(bytes: &[u8], out_dir: &Path, selections: &[Selection]) -> Result<Vec
     let mut indexes = Vec::with_capacity(exchange.data.len());
     let mut ownership = Vec::with_capacity(exchange.data.len());
     for section in &exchange.data {
-        indexes.push(step_graph::build_index(&section.entities));
+        indexes.push(step_p21::graph::build_index(&section.entities));
         ownership.push(representation_ownership(&section.entities));
     }
 
@@ -679,7 +680,7 @@ mod isolated_root_tests {
         let mut orphaned = source;
         for section in &mut orphaned.data {
             section.entities.retain(|entity| {
-                step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_none_or(|record| record.name != "SHAPE_DEFINITION_REPRESENTATION")
             });
         }
@@ -717,11 +718,11 @@ mod isolated_root_tests {
             let (root, definition) =
                 shape_definition_root_for_representation(representation_id, &section.entities)
                     .context("isolated solid lacks a product root")?;
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let root_count = section
                 .entities
                 .iter()
-                .filter_map(step_graph::simple_record)
+                .filter_map(step_p21::graph::simple_record)
                 .filter(|record| record.name == "SHAPE_DEFINITION_REPRESENTATION")
                 .count();
             assert_eq!(root_count, 1);
@@ -730,7 +731,7 @@ mod isolated_root_tests {
             let types: HashSet<_> = closure
                 .iter()
                 .filter_map(|id| index.get(id))
-                .filter_map(|&index| step_graph::simple_record(&section.entities[index]))
+                .filter_map(|&index| step_p21::graph::simple_record(&section.entities[index]))
                 .map(|record| record.name.as_str())
                 .collect();
             for kind in [

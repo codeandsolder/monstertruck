@@ -66,7 +66,7 @@ mod source_accuracy;
 pub mod source_edge_healing;
 pub mod source_edge_locus;
 mod spherical_caps;
-pub use monstertruck_io::step::load::source::SourceEntity;
+pub use step_p21::source::SourceEntity;
 mod step_entities;
 mod step_graph;
 mod step_identity;
@@ -770,7 +770,7 @@ pub fn detect_round_sweeps_bytes(input: &[u8]) -> Result<Vec<solid_sweeps::Recov
         .data
         .iter()
         .flat_map(|section| {
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             solid_sweeps::detect_round_sweeps(
                 &section.entities,
                 &index,
@@ -797,7 +797,7 @@ pub fn detect_revolved_round_tails_bytes(
         .data
         .iter()
         .flat_map(|section| {
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             solid_sweeps::detect_revolved_round_tails(
                 &section.entities,
                 &index,
@@ -824,7 +824,7 @@ pub fn detect_open_rectangular_sweeps_bytes(
         .data
         .iter()
         .flat_map(|section| {
-            let index = step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             solid_sweeps::sheet::detect_open_rectangular_sweeps(
                 &section.entities,
                 &index,
@@ -1006,7 +1006,7 @@ fn resize_periodic_chain_bytes_one_side(
     let target_solid_id = section
         .entities
         .iter()
-        .position(|entity| crate::step_graph::entity_id(entity) == chain.solid_id)
+        .position(|entity| step_p21::graph::entity_id(entity) == chain.solid_id)
         .and_then(|index| u64::try_from(index).ok()?.checked_add(1))
         .context("edited chain solid disappeared")?;
     for section in &mut exchange.data {
@@ -1558,7 +1558,7 @@ fn detect_exchange_semantics(
         }) {
             continue;
         }
-        let index = step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let local_patterns = patterns::detect_instance_patterns_with_index(
             &section.entities,
             &index,

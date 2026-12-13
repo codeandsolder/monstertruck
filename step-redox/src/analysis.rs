@@ -22,7 +22,7 @@ struct SectionCache {
 impl SectionCache {
     fn index(&self, entities: &[EntityInstance]) -> &EntityIndex {
         self.index
-            .get_or_init(|| crate::step_graph::build_index(entities))
+            .get_or_init(|| step_p21::graph::build_index(entities))
     }
 
     fn units(&self, entities: &[EntityInstance]) -> &SourceLengthUnits {
@@ -519,7 +519,7 @@ mod tests {
         // Keep the source solid record, but remove its face evidence. A detector
         // must skip this incomplete solid rather than reserve a fake cache slot.
         incomplete.entities.retain(|entity| {
-            crate::step_graph::simple_record(entity)
+            step_p21::graph::simple_record(entity)
                 .is_none_or(|record| record.name != "ADVANCED_FACE")
         });
         assert_eq!(
@@ -666,7 +666,7 @@ mod tests {
         let iterations = 300;
         let start = Instant::now();
         for _ in 0..iterations {
-            let index = black_box(crate::step_graph::build_index(entities));
+            let index = black_box(step_p21::graph::build_index(entities));
             black_box(SourceLengthUnits::new(entities, &index));
         }
         let rebuilt = start.elapsed();

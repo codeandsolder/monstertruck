@@ -375,6 +375,7 @@ impl TryFrom<&BsplineSurfaceAny> for Surface {
 
 /// `b_spline_surface_form`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BsplineSurfaceForm {
     PlaneSurf,
     CylindricalSurf,

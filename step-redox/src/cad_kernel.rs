@@ -2519,9 +2519,9 @@ pub mod monstertruck {
                 .iter()
                 .flat_map(|section| &section.entities)
                 .filter_map(|entity| {
-                    let record = crate::step_graph::simple_record(entity)?;
+                    let record = step_p21::graph::simple_record(entity)?;
                     (record.name == "MANIFOLD_SOLID_BREP")
-                        .then(|| crate::step_graph::entity_id(entity))
+                        .then(|| step_p21::graph::entity_id(entity))
                 })
                 .collect::<Vec<_>>();
             let [rebuilt_id] = source_solid_ids.as_slice() else {
@@ -2687,7 +2687,7 @@ pub mod monstertruck {
             let exchange =
                 monstertruck_io::step::load::ParsedStepSource::parse(exported.as_bytes())?.exchange;
             let entities = &exchange.data[0].entities;
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let solids = crate::brep::manifold_solid_ids(entities);
             let [solid] = solids.as_slice() else {
                 bail!("screw sweep must export one solid");
@@ -2907,10 +2907,10 @@ pub mod monstertruck {
                 let ids = entities
                     .iter()
                     .filter(|entity| {
-                        crate::step_graph::simple_record(entity)
+                        step_p21::graph::simple_record(entity)
                             .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
                     })
-                    .map(crate::step_graph::entity_id)
+                    .map(step_p21::graph::entity_id)
                     .collect::<Vec<_>>();
                 let [id] = ids.as_slice() else {
                     bail!("expected one solid")
@@ -3335,14 +3335,14 @@ pub mod monstertruck {
             let step = kernel.to_step(&evaluated)?;
             let exchange = step_p21::parser::parse(&step)?;
             let section = &exchange.data[0];
-            let index = crate::step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let solid_id = section
                 .entities
                 .iter()
                 .find_map(|entity| {
-                    let record = crate::step_graph::simple_record(entity)?;
+                    let record = step_p21::graph::simple_record(entity)?;
                     (record.name == "MANIFOLD_SOLID_BREP")
-                        .then(|| crate::step_graph::entity_id(entity))
+                        .then(|| step_p21::graph::entity_id(entity))
                 })
                 .context("missing rounded solid")?;
             let solid = crate::reduced_brep::ReducedSolid::from_step(

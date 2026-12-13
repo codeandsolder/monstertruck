@@ -6,14 +6,14 @@ use crate::step_entities::{
     cartesian_point, direction_components as direction, nth_entity_ref as nth_ref, number,
     vertex_point,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, rewrite_entity_refs,
-    simple_record,
-};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, rewrite_entity_refs,
+    simple_record,
+};
 
 const POS_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.geometric_intern_position_mm;
 const SCALAR_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.geometric_intern_scalar_mm;
@@ -475,7 +475,7 @@ mod tests {
         let mut entities = two_collinear_lines(0.2, 0.01);
         let index = build_index(&entities);
         for id in [2, 14, 15] {
-            let record = crate::step_graph::simple_record_mut(&mut entities[index[&id]])
+            let record = step_p21::graph::simple_record_mut(&mut entities[index[&id]])
                 .ok_or_else(|| anyhow::anyhow!("missing point"))?;
             let Parameter::List(params) = &mut record.parameter else {
                 anyhow::bail!("point parameters");

@@ -6,9 +6,10 @@
 //! Timing depends on host load; no time-based assertions are made.
 
 use anyhow::{Context, Result, ensure};
-use monstertruck_io::step::load::{ParsedStepSource, decode_step_input};
+use monstertruck_io::step::load::ParsedStepSource;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
+use step_p21::encoding::decode_legacy_cad_input;
 
 fn median_duration(runs: usize, mut measure: impl FnMut() -> Result<()>) -> Result<Duration> {
     ensure!(runs > 0, "benchmark needs at least one run");
@@ -26,7 +27,7 @@ fn median_duration(runs: usize, mut measure: impl FnMut() -> Result<()>) -> Resu
 }
 
 fn profile(name: &str, bytes: &[u8], runs: usize) -> Result<()> {
-    let (decoded, encoding) = decode_step_input(bytes);
+    let (decoded, encoding) = decode_legacy_cad_input(bytes);
     let exchange = step_p21::parser::parse(&decoded)?;
     let section_counts = exchange
         .data
@@ -41,7 +42,7 @@ fn profile(name: &str, bytes: &[u8], runs: usize) -> Result<()> {
     ensure!(cold.input_encoding == encoding, "input encoding changed");
 
     let decode = median_duration(runs, || {
-        black_box(decode_step_input(black_box(bytes)));
+        black_box(decode_legacy_cad_input(black_box(bytes)));
         Ok(())
     })?;
     let parse = median_duration(runs, || {
