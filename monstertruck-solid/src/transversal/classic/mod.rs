@@ -52,6 +52,7 @@ use monstertruck_meshing::prelude::*;
 use monstertruck_topology::{
     Edge, EdgeId, Face, GeometryAccess, Shell, Solid, Vertex, VertexId, Wire,
 };
+use rayon::prelude::*;
 use std::collections::{HashMap, VecDeque};
 use tolerance::BooleanTolerance;
 use weld::weld_coincident_regions;
@@ -523,16 +524,67 @@ fn prepare_label<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
     shell_index: usize,
     reusable: bool,
-    labels: &mut PreparedLabels,
-) -> ClassicResult<FaceRelation> {
+) -> ClassicResult<(FaceRelation, Option<PreparedLabel>)> {
     if !reusable {
-        return classify_relation(winding, region, tol, shell_index, None);
+        return classify_relation(winding, region, tol, shell_index, None)
+            .map(|relation| (relation, None));
     }
-    let polygon = triangulate_region(region, BooleanTolerance::new(tol).mesh_seed)
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
-    let relation = classify_relation(winding, region, tol, shell_index, Some(&polygon))?;
-    labels.insert(region.key(), PreparedLabel { polygon, relation });
-    Ok(relation)
+    // Materialize the exact region once. Tessellation does not change the
+    // original face; its oriented surface and boundaries also serve the
+    // classification witness extraction.
+    let error = || ShapeOpsError::UnknownClassificationFailed { shell_index };
+    let shell = Shell::from(vec![region.try_face().ok_or_else(error)?]);
+    let polygon = shell
+        .triangulation(BooleanTolerance::new(tol).mesh_seed)
+        .into_iter()
+        .next()
+        .and_then(Face::into_geometry)
+        .ok_or_else(error)?;
+    let relation =
+        classify_face_relation(winding, &shell[0], tol, Some(&polygon)).ok_or_else(error)?;
+    Ok((relation, Some(PreparedLabel { polygon, relation })))
+}
+
+type ClassifiedLabel<C, S> = (AltRegion<C, S>, FaceRelation, Option<PreparedLabel>);
+
+/// Each original region is independent until its label is attached. Use
+/// the existing Rayon pool, bound the speculative work, and consume results
+/// in original operand/region/component order (including the first error).
+/// Split components never populate the original-region cache.
+fn prepare_unknown_labels<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    winding: &WindingClassifier,
+    unknown: &[AltRegion<C, S>],
+    tol: f64,
+    shell_index: usize,
+    labels: &mut PreparedLabels,
+) -> ClassicResult<Vec<(AltRegion<C, S>, FaceRelation)>> {
+    let mut classified = Vec::with_capacity(unknown.len());
+    let batch_size = rayon::current_num_threads().saturating_mul(2).max(1);
+    for batch in unknown.chunks(batch_size) {
+        let results = batch
+            .par_iter()
+            .map(|original| -> ClassicResult<Vec<ClassifiedLabel<C, S>>> {
+                let reusable = original.is_materializable();
+                positive_region_components(original, tol)
+                    .into_iter()
+                    .map(|region| {
+                        let (relation, prepared) =
+                            prepare_label(winding, &region, tol, shell_index, reusable)?;
+                        Ok((region, relation, prepared))
+                    })
+                    .collect()
+            })
+            .collect::<Vec<_>>();
+        for result in results {
+            for (region, relation, prepared) in result? {
+                if let Some(prepared) = prepared {
+                    labels.insert(region.key(), prepared);
+                }
+                classified.push((region, relation));
+            }
+        }
+    }
+    Ok(classified)
 }
 
 struct PartitionEvidence<C, S> {
@@ -650,37 +702,21 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 ) -> ClassicResult<Option<[Shell<Point3, C, S>; 2]>> {
     let tol = analysis.tolerance;
     let [mut and0, mut or0, unknown0] = analysis.cls0.and_or_unknown();
-    for region in unknown0 {
-        let reusable = region.is_materializable();
-        for region in positive_region_components(&region, tol) {
-            match prepare_label(
-                &analysis.winding1,
-                &region,
-                tol,
-                0,
-                reusable,
-                &mut labels[0],
-            )? {
-                FaceRelation::Inside => and0.push(region),
-                FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
-            }
+    for (region, relation) in
+        prepare_unknown_labels(&analysis.winding1, &unknown0, tol, 0, &mut labels[0])?
+    {
+        match relation {
+            FaceRelation::Inside => and0.push(region),
+            FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
         }
     }
     let [mut and1, mut or1, unknown1] = analysis.cls1.and_or_unknown();
-    for region in unknown1 {
-        let reusable = region.is_materializable();
-        for region in positive_region_components(&region, tol) {
-            match prepare_label(
-                &analysis.winding0,
-                &region,
-                tol,
-                1,
-                reusable,
-                &mut labels[1],
-            )? {
-                FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
-                FaceRelation::Outside => or1.push(region),
-            }
+    for (region, relation) in
+        prepare_unknown_labels(&analysis.winding0, &unknown1, tol, 1, &mut labels[1])?
+    {
+        match relation {
+            FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
+            FaceRelation::Outside => or1.push(region),
         }
     }
     and0.append(&mut and1);
@@ -1235,13 +1271,19 @@ mod structural_classification_tests {
         let inside = flat_region(0.25, 0.75, 0.5, 1);
         let outside = flat_region(1.25, 1.75, 0.5, 2);
         let mut labels = PreparedLabels::default();
+        let classified = prepare_unknown_labels(
+            &winding,
+            &[inside.clone(), outside.clone()],
+            tol,
+            0,
+            &mut labels,
+        )?;
         assert_eq!(
-            prepare_label(&winding, &inside, tol, 0, true, &mut labels)?,
-            FaceRelation::Inside
-        );
-        assert_eq!(
-            prepare_label(&winding, &outside, tol, 0, true, &mut labels)?,
-            FaceRelation::Outside
+            classified
+                .iter()
+                .map(|(region, relation)| (region.key(), *relation))
+                .collect::<Vec<_>>(),
+            [(1, FaceRelation::Inside), (2, FaceRelation::Outside)]
         );
         let evidence = partition_evidence(
             &[inside, outside],
@@ -1267,15 +1309,41 @@ mod structural_classification_tests {
         // remain independent when the original region had to be split.
         let first = flat_region(0.25, 0.75, 0.5, 7);
         let second = flat_region(1.25, 1.75, 0.5, 7);
+        let (relation, prepared) = prepare_label(&winding, &first, tol, 0, false)?;
+        assert_eq!(relation, FaceRelation::Inside);
+        assert!(prepared.is_none());
+        let (relation, prepared) = prepare_label(&winding, &second, tol, 0, false)?;
+        assert_eq!(relation, FaceRelation::Outside);
+        assert!(prepared.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_region_labels_preserve_order_and_distinct_material() -> ClassicResult<()> {
+        let solid = unit_cube();
+        let tol = 1.0e-5;
+        let poly = solid.boundaries()[0].triangulation(BooleanTolerance::new(tol).mesh_seed);
+        let winding = WindingClassifier::new(&poly);
+        let regions = (0..23)
+            .map(|key| {
+                let x = if key % 2 == 0 { 0.25 } else { 1.25 };
+                flat_region(x, x + 0.5, 0.5, key)
+            })
+            .collect::<Vec<_>>();
         let mut labels = PreparedLabels::default();
-        assert_eq!(
-            prepare_label(&winding, &first, tol, 0, false, &mut labels)?,
-            FaceRelation::Inside
-        );
-        assert_eq!(
-            prepare_label(&winding, &second, tol, 0, false, &mut labels)?,
-            FaceRelation::Outside
-        );
+        let result = prepare_unknown_labels(&winding, &regions, tol, 0, &mut labels)?;
+        assert_eq!(result.len(), regions.len());
+        assert_eq!(labels.len(), regions.len());
+        for (index, (region, relation)) in result.into_iter().enumerate() {
+            assert_eq!(region.key(), index);
+            let expected = if index % 2 == 0 {
+                FaceRelation::Inside
+            } else {
+                FaceRelation::Outside
+            };
+            assert_eq!(relation, expected);
+            assert_eq!(labels[&index].relation, expected);
+        }
         Ok(())
     }
 
