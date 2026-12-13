@@ -347,7 +347,7 @@ mod tests {
             })?;
             assert_eq!(observed, [vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
             assert_eq!(result.reversed_source_polygons, reversed);
-            assert!(result.unresolved_source_winding.is_empty());
+            assert_eq!(result.unresolved_source_winding, [] as [usize; 0]);
             assert_eq!(result.component_count, 2);
             assert_eq!(result.released_polygons, 0);
             assert_eq!(
