@@ -280,21 +280,25 @@ impl<C: ShapeOpsCurve<S>, S: ShapeOpsSurface> WeldContext<C, S> {
         if !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
             return None;
         }
-        let parameter_on_curve = |point: Point3| {
-            curve
-                .search_parameter(point, None, 100)
-                .or_else(|| curve.search_nearest_parameter(point, None, 100))
-                .and_then(|seed| {
-                    super::curve_refinement::point_parameter(
-                        curve,
-                        point,
-                        seed,
-                        self.tolerances.length,
-                    )
-                })
-                .filter(|&parameter| {
-                    parameter.is_finite()
-                        && curve.evaluate(parameter).distance(point) <= self.tolerances.length
+        // The curve and numerical chart remain immutable throughout this
+        // split search. Distinct source vertices, explicit nodes and edge
+        // midpoints may share exact coordinates; memoize both hits and misses.
+        let mut projected_points = HashMap::<[u64; 3], Option<f64>>::default();
+        let tolerance = self.tolerances.length;
+        let mut parameter_on_curve = |point: Point3| {
+            *projected_points
+                .entry([point.x.to_bits(), point.y.to_bits(), point.z.to_bits()])
+                .or_insert_with(|| {
+                    curve
+                        .search_parameter(point, None, 100)
+                        .or_else(|| curve.search_nearest_parameter(point, None, 100))
+                        .and_then(|seed| {
+                            super::curve_refinement::point_parameter(curve, point, seed, tolerance)
+                        })
+                        .filter(|&parameter| {
+                            parameter.is_finite()
+                                && curve.evaluate(parameter).distance(point) <= tolerance
+                        })
                 })
         };
         let projection_pad =
