@@ -17,6 +17,46 @@ pub fn authored_solid_id(entities: &[step_p21::ast::EntityInstance]) -> Result<u
     Ok(solid_id)
 }
 
+pub const MIXED_CARRIER_CHAMFERS: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_mixed_carrier_chamfers.step");
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub const PARTIAL_BORED_CAP: &[u8] =
+    include_bytes!("../validation/fixtures/synthetic_partial_bored_cap.step");
+
+/// The four independently authored sharp box corners, not arbitrary
+/// detector candidates on the neighboring planar walls.
+pub fn authored_corner_chamfers() -> Result<Vec<crate::edge_treatments::EdgeTreatmentEvidence>> {
+    use crate::edge_treatments::{EdgeTreatmentKind, EdgeTreatmentVirtualEdge};
+    let evidence = crate::detect_edge_treatment_evidence_bytes(MIXED_CARRIER_CHAMFERS)?;
+    let close = |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+    [[0., 0.], [6., 0.], [6., 4.], [0., 4.]]
+        .into_iter()
+        .map(|[x, y]| {
+            let start = [x, y, 0.];
+            let end = [x, y, 3.];
+            let matching = evidence
+                .iter()
+                .filter(|item| {
+                    let EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm } = item.virtual_edge
+                    else {
+                        return false;
+                    };
+                    item.kind == EdgeTreatmentKind::PlanarChamfer
+                        && ((close(start_mm, start) && close(end_mm, end))
+                            || (close(start_mm, end) && close(end_mm, start)))
+                })
+                .collect::<Vec<_>>();
+            let [item] = matching.as_slice() else {
+                anyhow::bail!(
+                    "expected one chamfer at authored corner ({x}, {y}), got {}",
+                    matching.len()
+                );
+            };
+            Ok((*item).clone())
+        })
+        .collect()
+}
+
 /// Rigidly place an authored, unmapped, single-solid specimen. Transform
 /// positions and directions in the 3-D carrier graph; leave chart coordinates,
 /// vector magnitudes, knot parameters and physical units unchanged.
@@ -191,6 +231,21 @@ pub fn authored_ruled_bend_faces() -> Result<(u64, [u64; 2], Vec<u64>)> {
     let mut tips = vec![*c, *d];
     tips.sort_unstable();
     Ok((solid_id, caps, tips))
+}
+
+pub fn authored_mixed_chamfer_caps() -> Result<(u64, Vec<u64>)> {
+    authored_plane_faces(MIXED_CARRIER_CHAMFERS, &[(2, 0.), (2, 3.)])
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn authored_partial_bored_cap_faces() -> Result<(u64, u64, Vec<u64>)> {
+    let (solid, faces) = authored_plane_faces(PARTIAL_BORED_CAP, &[(2, 0.), (2, 5.), (2, 5.2)])?;
+    let [base, a, b] = faces.as_slice() else {
+        anyhow::bail!("expected intact base cap and two terminal shoulders");
+    };
+    let mut tips = vec![*a, *b];
+    tips.sort_unstable();
+    Ok((solid, *base, tips))
 }
 
 pub fn authored_hooked_tube_faces() -> Result<(u64, [[u64; 2]; 2], u64)> {

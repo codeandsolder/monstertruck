@@ -1265,14 +1265,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_multiwire_host_face_is_not_a_removable_chamfer_strip() -> anyhow::Result<()> {
-        let source =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+    fn authored_multiwire_caps_are_not_removable_chamfer_strips() -> anyhow::Result<()> {
+        let source = crate::test_fixtures::MIXED_CARRIER_CHAMFERS;
+        let (_, caps) = crate::test_fixtures::authored_mixed_chamfer_caps()?;
         let evidence = crate::detect_edge_treatment_evidence_bytes(source)?;
-        assert!(
-            evidence.iter().all(|item| item.treatment_face_id != 268),
-            "source face #268 has both a 12-edge external boundary and a circular hole; it cannot be one removable chamfer strip"
-        );
+        let corners = crate::test_fixtures::authored_corner_chamfers()?;
+        assert_eq!(corners.len(), 4);
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(source)?.exchange;
+        let entities = &parsed.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        for cap in caps {
+            let loops = brep::face_loops(
+                cap,
+                entities,
+                &index,
+                monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            )
+            .ok_or_else(|| anyhow::anyhow!("authored multiwire cap absent"))?;
+            assert_eq!(loops.len(), 2);
+            assert!(loops.iter().any(|ring| ring.outer && ring.edges.len() == 8));
+            assert!(evidence.iter().all(|item| item.treatment_face_id != cap));
+        }
         Ok(())
     }
 

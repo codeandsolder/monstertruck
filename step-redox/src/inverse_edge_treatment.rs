@@ -1744,54 +1744,46 @@ mod tests {
     /// transaction must remain a one-shell, closed native solid.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_reversed_step_carriers_close_after_inverse_chamfer_replay() -> Result<()> {
+    fn authored_reversed_step_carriers_close_after_inverse_chamfer_replay() -> Result<()> {
         use crate::cad_kernel::monstertruck::MonstertruckKernel;
         use crate::kernel_source_load::SourceStepLoadInspector;
         use crate::kernel_topology::{SourceTopologyEditor, plan_source_edge_treatment_patches};
 
-        let bytes =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+        let bytes = crate::test_fixtures::MIXED_CARRIER_CHAMFERS;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
         let inspected = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let loaded = inspected
-            .solids
-            .iter()
-            .find(|solid| solid.source.id == 19)
-            .context("20-face real source absent")?;
+        let [loaded] = inspected.solids.as_slice() else {
+            anyhow::bail!("expected one authored chamfered prism");
+        };
         let provenance = loaded
             .topology_provenance
             .as_ref()
             .context("source has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
         let index = crate::step_graph::build_index(&section.entities);
-        let evidence = crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
-            &section.entities,
-            &index,
-            &std::collections::HashSet::from([19]),
+        let evidence = crate::test_fixtures::authored_corner_chamfers()?;
+        let senses = evidence
+            .iter()
+            .flat_map(|item| &item.carriers)
+            .map(|carrier| {
+                crate::brep::face_sense(carrier.face_id, &section.entities, &index)
+                    .context("carrier face sense")
+            })
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        assert_eq!(
+            senses,
+            std::collections::BTreeSet::from(["F".to_owned(), "T".to_owned()])
         );
-        for face_ids in [
-            vec![85],
-            vec![172],
-            vec![182],
-            vec![382],
-            vec![402],
-            vec![452],
-            vec![172, 182],
-            vec![85, 172, 182, 382, 402, 452],
-        ] {
-            let selected = evidence
-                .iter()
-                .filter(|item| face_ids.contains(&item.treatment_face_id))
-                .cloned()
-                .collect::<Vec<_>>();
-            ensure!(
-                selected.len() == face_ids.len(),
-                "lost real source treatments {face_ids:?}"
-            );
+        let mut selections = (0..evidence.len())
+            .map(|i| vec![evidence[i].clone()])
+            .collect::<Vec<_>>();
+        selections.push(vec![evidence[0].clone(), evidence[2].clone()]);
+        selections.push(evidence);
+        for selected in selections {
             let patch = plan_source_edge_treatment_patches(
                 document.as_ref(),
                 loaded.source,
@@ -1800,10 +1792,12 @@ mod tests {
             )?;
             let edited = kernel
                 .edit_source_topology(&document, loaded.source, &[patch])
-                .with_context(|| format!("real source treatments {face_ids:?} are not closed"))?;
+                .with_context(|| {
+                    format!("authored source treatments {selected:?} are not closed")
+                })?;
             let summary = kernel.inspect_edited_source(&edited)?;
-            assert_eq!(summary.boundary_shells, 1, "{face_ids:?}");
-            assert_eq!(summary.faces, 20 - face_ids.len(), "{face_ids:?}");
+            assert_eq!(summary.boundary_shells, 1, "{selected:?}");
+            assert_eq!(summary.faces, 11 - selected.len(), "{selected:?}");
         }
         Ok(())
     }

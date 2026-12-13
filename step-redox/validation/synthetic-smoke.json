@@ -318,6 +318,12 @@
       "local_step": "fixtures/synthetic_contracting_chamfer.step",
       "sha256": "d808383de5536abe483a54a6f17bc6e035fe494ce7c5825e2d970724485f8907",
       "source_note": "Independent box with a partial edge chamfer terminating at an exposed triangular face and surviving sharp corner."
+    },
+    "mixed_carrier_chamfers": {
+      "filename": "synthetic_mixed_carrier_chamfers.step",
+      "local_step": "fixtures/synthetic_mixed_carrier_chamfers.step",
+      "sha256": "95803148b2627cd1e639972b8c046a1db8d1f31721e90e32a20b00f0454f644a",
+      "source_note": "Independent box with four unequal corner chamfers, mixed original carrier senses, and a circular through bore."
     }
   },
   "cases": [

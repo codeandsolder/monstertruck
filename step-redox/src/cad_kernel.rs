@@ -2398,144 +2398,81 @@ pub mod monstertruck {
             Ok((model, root))
         }
 
-        /// Kernel feasibility probe for the general bored-extrusion and
-        /// paired ruled-lobe construction. Dimensions in this test are taken
-        /// from one real STEP source; production recognition must derive them
-        /// from topology rather than reuse this fixture.
-        fn bored_extrusion_with_ruled_lobes_fixture() -> Result<(CadModel, NodeId)> {
+        /// Independent editable construction matching the authored STEP
+        /// specimen, without obtaining dimensions from recovered topology.
+        #[test]
+        fn authored_bored_extrusion_with_two_ruled_lobes() -> Result<()> {
             use crate::cad_ir::BooleanOp;
             use std::f64::consts::TAU;
-
-            let y_back = -3.227_218_606_110_5;
-            let y_stage = -0.677_218_606_110_5;
-            let y_front = -0.277_218_606_110_5;
-            let z_upper = 1.407_981_393_889_5;
-            let z_lower = -1.132_018_606_110_5;
-            let x_center = 71.12;
-            let xy_frame = |y| RigidTransform {
-                matrix: [
-                    [1.0, 0.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0, y],
-                    [0.0, -1.0, 0.0, 0.0],
-                    [0.0, 0.0, 0.0, 1.0],
-                ],
-            };
-            let back_profile = [
-                [70.131_985_117_132, z_lower],
-                [72.108_014_882_868, z_lower],
-                [72.29, -0.632_018_606_110_5],
-                [72.39, -0.632_018_606_110_5],
-                [72.39, 0.907_981_393_889_5],
-                [72.29, 0.907_981_393_889_5],
-                [72.108_014_882_868, z_upper],
-                [70.131_985_117_132, z_upper],
-                [69.95, 0.907_981_393_889_5],
-                [69.85, 0.907_981_393_889_5],
-                [69.85, -0.632_018_606_110_5],
-                [69.95, -0.632_018_606_110_5],
-            ];
-            let rear_polygon =
-                Profile2d::polygon(back_profile.iter().map(|[x, z]| [*x, -*z]).collect())?;
-            let mut rear_with_bore = rear_polygon;
-            rear_with_bore.loops.push(ProfileLoop {
+            let mut profile = Profile2d::polygon(vec![
+                [0., 0.],
+                [8., 0.],
+                [8., 4.],
+                [6., 4.],
+                [6., 6.],
+                [2., 6.],
+                [2., 4.],
+                [0., 4.],
+            ])?;
+            profile.loops.push(ProfileLoop {
                 curves: vec![Curve2d::CircleArc {
-                    center_mm: [x_center, -0.137_981_393_889_5],
-                    radius_mm: 0.69,
-                    start_angle_rad: 0.0,
+                    center_mm: [4., 2.],
+                    radius_mm: 0.6,
+                    start_angle_rad: 0.,
                     end_angle_rad: TAU,
                 }],
             });
-
             let mut model = CadModel::new();
-            let rear_extrude = model.add_node(CadNode::Extrude {
-                profile: rear_with_bore,
-                vector_mm: [0.0, 0.0, y_stage - y_back],
+            let rear = model.add_node(CadNode::Extrude {
+                profile,
+                vector_mm: [0., 0., 4.],
             });
-            let rear = model.add_node(CadNode::Transform {
-                transform: xy_frame(y_back),
-                child: rear_extrude,
-            });
-            let lobes = [
-                (
-                    [70.006_201_337_707_14, 72.233_798_662_292_86],
-                    1.062_393_300_183,
-                    [70.059_191_070_279_85, 72.180_808_929_720_14],
-                    1.207_981_393_89,
-                    z_upper,
-                ),
-                (
-                    [70.006_201_337_707_14, 72.233_798_662_292_86],
-                    -0.786_430_512_404,
-                    [70.059_191_070_279_85, 72.180_808_929_720_14],
-                    -0.932_018_606_11,
-                    z_lower,
-                ),
-            ];
             let mut components = vec![rear];
-            for (back, back_z, front, front_z, clip) in lobes {
-                let profile = |ends: [f64; 2], base_z: f64| -> Result<Profile2d> {
-                    let points = vec![
-                        [ends[0], -base_z],
-                        [ends[1], -base_z],
-                        [72.108_014_882_868, -clip],
-                        [70.131_985_117_132, -clip],
-                    ];
-                    Profile2d::polygon(points)
+            for (x, z) in [(0.5, 5.), (5.5, 5.2)] {
+                let rectangle = |inset: f64| {
+                    Profile2d::polygon(vec![
+                        [x + inset, 0.5 + inset],
+                        [x + 2. - inset, 0.5 + inset],
+                        [x + 2. - inset, 3.5 - inset],
+                        [x + inset, 3.5 - inset],
+                    ])
                 };
                 components.push(model.add_node(CadNode::Loft {
                     sections: vec![
                         LoftSection {
-                            profile: profile(back, back_z)?,
-                            transform: xy_frame(y_stage),
+                            profile: rectangle(0.)?,
+                            transform: RigidTransform::translation_mm([0., 0., 4.]),
                         },
                         LoftSection {
-                            profile: profile(front, front_z)?,
-                            transform: xy_frame(y_front),
+                            profile: rectangle(0.3)?,
+                            transform: RigidTransform::translation_mm([0., 0., z]),
                         },
                     ],
                 }));
             }
             let root = model.add_node(CadNode::Boolean {
                 op: BooleanOp::Union,
-                children: components.clone(),
+                children: components,
             });
             model.add_root(root)?;
             model.validate()?;
-
-            Ok((model, root))
-        }
-
-        #[test]
-        fn real_bored_extrusion_with_two_ruled_lobes() -> Result<()> {
-            let (model, root) = bored_extrusion_with_ruled_lobes_fixture()?;
             let kernel = MonstertruckKernel::project_standard();
             let evaluated = kernel.evaluate(&model, root)?;
             assert!(kernel.summarize(&evaluated).is_single_solid());
             let step = kernel.to_step(&evaluated)?;
             let exchange =
                 monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange;
-            let source_solid_ids = exchange
-                .data
-                .iter()
-                .flat_map(|section| &section.entities)
-                .filter_map(|entity| {
-                    let record = crate::step_graph::simple_record(entity)?;
-                    (record.name == "MANIFOLD_SOLID_BREP")
-                        .then(|| crate::step_graph::entity_id(entity))
-                })
-                .collect::<Vec<_>>();
-            let [rebuilt_id] = source_solid_ids.as_slice() else {
-                bail!("native three-part reconstruction must export exactly one STEP solid");
-            };
+            let rebuilt_id = crate::test_fixtures::authored_solid_id(&exchange.data[0].entities)?;
+            let (source_id, _, _) = crate::test_fixtures::authored_partial_bored_cap_faces()?;
             let comparison = crate::compare_analytic_solid_boundaries_bytes(
-                include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step"),
-                19,
+                crate::test_fixtures::PARTIAL_BORED_CAP,
+                source_id,
                 step.as_bytes(),
-                *rebuilt_id,
+                rebuilt_id,
             )?;
             assert!(
                 comparison.equivalent,
-                "source-derived bored extrusion and two ruled lofts must have identical oriented analytic boundaries",
+                "independently authored bored extrusion and two ruled lofts must have identical oriented boundaries"
             );
             Ok(())
         }

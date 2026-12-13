@@ -1109,6 +1109,30 @@ proc contracting_chamfer {} {
     encode_3d_carriers synthetic_contracting_chamfer.step
 }
 
+# Independent corner cuts preserve the box's mixed forward and reversed
+# carrier chart orientations. The four unequal setbacks distinguish the
+# actual chamfers from incidental neighboring planar strips. Both caps
+# have an outer octagon and a circular inner wire.
+proc mixed_carrier_chamfers {} {
+    box body 6 4 3
+    foreach triangle {
+        {{0 0 0} {.2 0 0} {0 .2 0}}
+        {{6 0 0} {6 .3 0} {5.7 0 0}}
+        {{6 4 0} {5.6 4 0} {6 3.6 0}}
+        {{0 4 0} {0 3.5 0} {.5 4 0}}
+    } {
+        polyline w {*}[concat {*}$triangle [lindex $triangle 0]]
+        mkplane f w
+        prism cutter f 0 0 3
+        bcut body body cutter
+    }
+    pcylinder cutter .6 3
+    ttranslate cutter 3 2 0
+    bcut body body cutter
+    unifysamedom body body
+    export_fixture synthetic_mixed_carrier_chamfers body
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1140,6 +1164,7 @@ if {[catch {
     split_spherical_reliefs
     large_stepped_reliefs
     contracting_chamfer
+    mixed_carrier_chamfers
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

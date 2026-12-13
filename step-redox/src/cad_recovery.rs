@@ -1830,20 +1830,22 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn original_bored_cap_and_two_bounded_lobes_recover_automatically() -> Result<()> {
-        let source =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+    fn authored_bored_cap_and_two_bounded_lobes_recover_automatically() -> Result<()> {
+        let source = crate::test_fixtures::PARTIAL_BORED_CAP;
+        let (solid_id, cap_face_id, tip_face_ids) =
+            crate::test_fixtures::authored_partial_bored_cap_faces()?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let fragment = recover_auto_proven_extrusion_core_union_fragment(source, 0, 19, &kernel)?
-            .ok_or_else(|| {
-            anyhow::anyhow!("real bored-cap source must admit exact editable CAD")
-        })?;
+        let fragment =
+            recover_auto_proven_extrusion_core_union_fragment(source, 0, solid_id, &kernel)?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("authored bored-cap source must admit exact editable CAD")
+                })?;
         assert_eq!(
             fragment.source,
             CadFragmentSource::CapExtrusionRuledEnds {
-                solid_id: 19,
-                cap_face_id: 400,
-                tip_face_ids: vec![301, 416],
+                solid_id,
+                cap_face_id,
+                tip_face_ids,
             },
         );
         assert_eq!(
@@ -1871,7 +1873,7 @@ mod tests {
         assert!(rebuilt_kernel_boundary_matches_source(
             &kernel,
             &evaluated,
-            19,
+            solid_id,
             &exchange.data[0].entities
         )?);
         Ok(())
