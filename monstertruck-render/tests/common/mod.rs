@@ -168,6 +168,7 @@ pub fn init_device(instance: &Instance) -> TestResult<DeviceHandler> {
                 memory_hints: MemoryHints::default(),
                 trace: Trace::default(),
                 experimental_features: ExperimentalFeatures::disabled(),
+                default_queue: wgpu::QueueDescriptor::default(),
                 label: None,
             })
             .await?;
@@ -202,6 +203,7 @@ pub fn texture_descriptor(config: &RenderTextureConfig) -> TextureDescriptor<'st
         dimension: TextureDimension::D2,
         format: config.format,
         view_formats: &[],
+        texture_binding_view_dimension: None,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
     }
 }

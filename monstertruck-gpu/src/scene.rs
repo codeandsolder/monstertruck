@@ -63,6 +63,7 @@ async fn init_default_device(
             label: None,
             trace: wgpu::Trace::default(),
             experimental_features: ExperimentalFeatures::disabled(),
+            default_queue: wgpu::QueueDescriptor::default(),
         })
         .await?;
     let device_handler = DeviceHandler::new(adapter, device, queue);
@@ -214,6 +215,7 @@ impl SceneDescriptor {
             format: render_texture.format,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             label: None,
         })
     }
@@ -232,6 +234,7 @@ impl SceneDescriptor {
             format: TextureFormat::Depth32Float,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             label: None,
         })
     }
@@ -436,6 +439,7 @@ impl Scene {
             dimension: TextureDimension::D2,
             format: config.format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         })
     }
