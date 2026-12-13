@@ -692,7 +692,6 @@ mod tests {
                     proof: Some(&proof),
                     mode: crate::cad_kernel::ReplayMode::General,
                 },
-                provenance,
                 super::super::native_peels::NextPeel::Boundary,
                 result.stop,
             )?

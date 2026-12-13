@@ -514,7 +514,7 @@ pub(crate) fn detect_solid_revolution_from_reduced(
     let (faces, carrier_fit) = revolution_faces(solid.faces(), tolerance_mm);
     let recovered = detect_one_solid_from_faces(
         solid.solid_id(),
-        face_ids,
+        &face_ids,
         &faces,
         tolerance_mm - carrier_fit,
     )?;
@@ -523,7 +523,7 @@ pub(crate) fn detect_solid_revolution_from_reduced(
 
 fn detect_one_solid_from_faces(
     solid_id: u64,
-    face_ids: Vec<u64>,
+    face_ids: &[u64],
     faces: &[FaceInfo],
     source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
@@ -535,17 +535,17 @@ fn detect_one_solid_from_faces(
         edge_faces: &edge_faces,
     };
 
-    if let Some(mut torus) = detect_full_ring_torus(solid_id, &face_ids, faces) {
+    if let Some(mut torus) = detect_full_ring_torus(solid_id, face_ids, faces) {
         torus.source_tolerance_mm = source_tolerance_mm;
         return Some(torus);
     }
-    if let Some(mut cap) = detect_spherical_cap(solid_id, &face_ids, faces) {
+    if let Some(mut cap) = detect_spherical_cap(solid_id, face_ids, faces) {
         cap.source_tolerance_mm = source_tolerance_mm;
         return Some(cap);
     }
     recover_meridian_from_faces(
         solid_id,
-        &face_ids,
+        face_ids,
         faces,
         &context,
         &[],

@@ -138,7 +138,7 @@ pub fn circle_angle_3d(point: [f64; 3], circle: CircleSupport, tolerance_mm: f64
 
 /// Two circular supports represent the same physical ring to the source
 /// tolerance. Direction is compared independently of length precision.
-pub(crate) fn same_circle_support(a: CircleSupport, b: CircleSupport, tolerance_mm: f64) -> bool {
+pub fn same_circle_support(a: CircleSupport, b: CircleSupport, tolerance_mm: f64) -> bool {
     (a.radius_mm - b.radius_mm).abs() <= tolerance_mm
         && distance(a.center_mm, b.center_mm) <= tolerance_mm
         && 1.0 - dot(a.normal, b.normal).abs() <= TOL.sweep_direction
@@ -147,7 +147,7 @@ pub(crate) fn same_circle_support(a: CircleSupport, b: CircleSupport, tolerance_
 /// Certify a single connected, once-covered circular interface from actual
 /// bounded edge uses. Edges must already have literal or independently
 /// certified circular supports. One periodic edge is a valid whole ring.
-pub(crate) fn prove_complete_circle(
+pub fn prove_complete_circle(
     circle: CircleSupport,
     edges: &[OrientedEdgeUse],
     tolerance_mm: f64,
@@ -231,7 +231,7 @@ pub(crate) fn prove_complete_circle(
 /// Complete circular rim evidence in a disposable analytic view. The authored
 /// edge identities and endpoints are retained, but certified rational trims
 /// can be consumed by recognizers as circular geometry.
-pub(crate) struct CertifiedCircularRing {
+pub struct CertifiedCircularRing {
     pub circle: CircleSupport,
     pub edges: Vec<OrientedEdgeUse>,
     pub max_curve_deviation_mm: f64,
@@ -240,7 +240,7 @@ pub(crate) struct CertifiedCircularRing {
 /// Establish the support and complete coverage of a bounded circular rim.
 /// Prefer a literal source carrier; otherwise use a deterministic edge to
 /// propose the carrier, and certify every edge against it.
-pub(crate) fn certify_circular_ring(
+pub fn certify_circular_ring(
     mut edges: Vec<&OrientedEdgeUse>,
     tolerance_mm: f64,
 ) -> Option<CertifiedCircularRing> {
