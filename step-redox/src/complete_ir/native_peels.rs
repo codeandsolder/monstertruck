@@ -489,6 +489,117 @@ mod tests {
     }
 
     #[test]
+    fn authored_screw_and_chamfer_journal_preserves_source() -> Result<()> {
+        // The chamfered stock has a valid direct revolved representation.
+        // Independently exercise its alternative inverse treatment history:
+        // restore the groove, remove the exposed chamfers, then replay
+        // the two feature families in the reverse dependency order.
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(
+                crate::test_fixtures::SCREW_GROOVE,
+            )?
+            .exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored screw stock");
+        };
+        let source = solid.source;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing native provenance")?;
+        let exchange = document.as_ref();
+        let reduced = crate::kernel_topology::source_reduced_solid(exchange, source)?;
+        let kernel = kernel.for_source_recovery(reduced.recovery_tolerance_mm());
+        let entities = &exchange.data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.id, entities, &index, &kernel)
+            .context("missing original screw boundary proof")?;
+        let grooves = proof.screw_grooves();
+        let [groove] = grooves.as_slice() else {
+            anyhow::bail!("expected one certified screw groove");
+        };
+        groove.certify_local_trim(exchange, source)?;
+        let patch = groove.restoration_patch(exchange, source, provenance)?;
+        let mut edited = kernel.edit_source_topology(&document, source, &[patch])?;
+        kernel.normalize_edited_source(&mut edited)?;
+        let restored_faces = kernel.inspect_edited_source(&edited)?.faces;
+
+        let mut journal = Journal::default();
+        journal.screw(grooves);
+        let (layers, stop) =
+            treatment_layers::peel_native(&kernel, &mut edited, source.data_section, provenance)?;
+        ensure!(
+            !layers.is_empty(),
+            "restored stock chamfers must peel: {stop:?}"
+        );
+        assert!(kernel.inspect_edited_source(&edited)?.faces < restored_faces);
+        kernel.normalize_edited_source(&mut edited)?;
+        journal.treatment(layers);
+        let target = ReplayTarget {
+            source,
+            proof: Some(&proof),
+            mode: ReplayMode::AnalyticOnly,
+        };
+        let replayed = journal
+            .recognize_replay(&kernel, &edited, &target)?
+            .context("mixed screw and chamfer replay must prove the original boundary")?;
+        assert!(matches!(
+            replayed.source,
+            CadFragmentSource::ScrewGrooveComposite { .. }
+        ));
+        // A replayed treatment must describe an actual authored rim,
+        // not an unrelated or zero-sized operation inserted into the DAG.
+        let chamfer_edges = replayed
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let CadNode::EdgeTreatment {
+                    profile: EdgeTreatmentProfile::Chamfer,
+                    edges,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                Some(edges)
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        ensure!(
+            !chamfer_edges.is_empty(),
+            "expected an explicit replayed chamfer"
+        );
+        for edge in chamfer_edges {
+            let (EdgeSelector::Circle {
+                center_mm,
+                radius_mm,
+                ..
+            }
+            | EdgeSelector::CircleArc {
+                center_mm,
+                radius_mm,
+                ..
+            }) = &edge.selector
+            else {
+                anyhow::bail!("expected a circular stock rim");
+            };
+            assert!((edge.radius_mm - 0.8).abs() < 1e-8);
+            assert!((radius_mm - 3.5).abs() < 1e-8);
+            assert!(center_mm[0].hypot(center_mm[1]) < 1e-8);
+            assert!((center_mm[2] - 1.).abs() < 1e-8 || (center_mm[2] - 5.).abs() < 1e-8);
+        }
+        let rebuilt = kernel.evaluate(&replayed.model, replayed.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid());
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
+        Ok(())
+    }
+
+    #[test]
     fn drafted_round_host_peels_nonconvex_planar_recesses() -> Result<()> {
         let bytes = crate::test_fixtures::DRAFTED_ROUND_RELIEFS;
         let kernel = MonstertruckKernel::project_standard();

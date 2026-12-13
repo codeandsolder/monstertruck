@@ -6075,13 +6075,9 @@ END-ISO-10303-21;
         assert!(chosen.model.nodes.iter().any(|node| matches!(node,
             CadNode::Sweep{path,..}
                 if path.segments.iter().any(|segment| matches!(segment,SweepSegment3d::Screw{..})))));
-        assert!(
-            chosen
-                .model
-                .nodes
-                .iter()
-                .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
-        );
+        // A turned stock can express both end chamfers exactly in its
+        // meridian. Do not prescribe an equivalent operation DAG; the
+        // mixed screw/treatment journal is qualified separately.
         chosen.model.validate()?;
         let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
