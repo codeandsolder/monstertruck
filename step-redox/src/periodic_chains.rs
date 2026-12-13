@@ -188,12 +188,12 @@ fn detect_from_reduced(
     solid: &ReducedSolid,
     retain_diagnostic: bool,
 ) -> Option<PeriodicChainPattern> {
-    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    let face_count = solid.faces().count();
     let geoms = solid
         .faces()
         .filter_map(|face| Some((face.id, face_geometry(face, solid.recovery_tolerance_mm())?)))
         .collect::<FxHashMap<_, _>>();
-    let missing = face_ids.len().saturating_sub(geoms.len());
+    let missing = face_count.saturating_sub(geoms.len());
     let mut diagnostic = None;
     let closed = solid.validate_closed_topology().is_some();
     if !retain_diagnostic && (missing != 0 || !closed) {
@@ -204,7 +204,12 @@ fn detect_from_reduced(
     // scratch map rather than cloning every face and its boundary per pitch.
     let mut projected = None;
     let mut projected_frame = None;
-    let mut source_edges = None;
+    let mut source = PatternSource {
+        solid_id: solid.solid_id(),
+        face_count,
+        faces_without_geometry: missing,
+        edges: None,
+    };
     // Try the most strongly supported proposals before enumerating weaker
     // alternatives. The second tier is not a weaker geometric proof.
     let preferred = infer_lattices(
@@ -234,44 +239,32 @@ fn detect_from_reduced(
             {
                 continue;
             }
-            let geometry = if let Some(frame) = noncartesian_frame(candidate.axis) {
+            let geometry = noncartesian_frame(candidate.axis).map_or(&geoms, |frame| {
                 let scratch = projected.get_or_insert_with(|| geoms.clone());
                 if projected_frame != Some(frame) {
                     project_geometries(scratch, frame);
                     projected_frame = Some(frame);
                 }
-                scratch
-            } else {
-                &geoms
-            };
+                &*scratch
+            });
             let need_diagnostic = retain_diagnostic && diagnostic.is_none();
             // Stretch faces are never reassigned by the partition or overlay
             // search. Even granting every other face to the repeat, this
             // candidate cannot meet the existing proof coverage requirement.
-            if !need_diagnostic && !can_cover_half(geometry, candidate, face_ids.len()) {
+            if !need_diagnostic && !can_cover_half(geometry, candidate, face_count) {
                 continue;
             }
             let Some(partition) = choose_partition(geometry, candidate, &mut shape_cache) else {
                 continue;
             };
             if !need_diagnostic
-                && !covers_half(
-                    partition.site_of.len() + partition.gap_of.len(),
-                    face_ids.len(),
-                )
+                && !covers_half(partition.site_of.len() + partition.gap_of.len(), face_count)
             {
                 continue;
             }
-            let Some(mut pattern) = build_pattern(
-                solid.solid_id(),
-                &face_ids,
-                geometry,
-                candidate,
-                partition,
-                missing,
-                &mut source_edges,
-                need_diagnostic,
-            ) else {
+            let Some(mut pattern) =
+                build_pattern(&mut source, geometry, candidate, partition, need_diagnostic)
+            else {
                 continue;
             };
             pattern.read_only_proven &= closed;
@@ -954,7 +947,10 @@ fn overlay_site_alignment(
         .enumerate()
     {
         let error = (run[0].0 - center).abs();
-        if error.partial_cmp(&limit).is_none_or(|order| order.is_gt()) {
+        if error
+            .partial_cmp(&limit)
+            .is_none_or(std::cmp::Ordering::is_gt)
+        {
             continue;
         }
         if best.is_none_or(|(_, previous)| error.total_cmp(&previous).is_lt()) {
@@ -1169,18 +1165,23 @@ fn partition_score(
     ]
 }
 
+/// Source-wide topology is unchanged between projected candidate partitions.
+struct PatternSource {
+    solid_id: u64,
+    face_count: usize,
+    faces_without_geometry: usize,
+    edges: Option<FxHashMap<u64, Vec<u64>>>,
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
 fn build_pattern(
-    solid_id: u64,
-    all_face_ids: &[u64],
+    source: &mut PatternSource,
     geoms: &FxHashMap<u64, FaceGeom>,
     candidate: &LatticeCandidate,
     partition: Partition,
-    faces_without_geometry: usize,
-    source_edges: &mut Option<FxHashMap<u64, Vec<u64>>>,
     retain_unproven: bool,
 ) -> Option<PeriodicChainPattern> {
     let axis_index = candidate.axis_index;
@@ -1220,7 +1221,7 @@ fn build_pattern(
 
     let periodic_faces = partition.site_of.len() + partition.gap_of.len();
     let repeat_coverage_ratio = crate::numeric::exact_usize_to_f64(periodic_faces)?
-        / crate::numeric::exact_usize_to_f64(all_face_ids.len().max(1))?;
+        / crate::numeric::exact_usize_to_f64(source.face_count.max(1))?;
 
     // The editor preserves both terminal regions and clones only an interior
     // (gap + site) unit. Terminal site/end-cap geometry may therefore be
@@ -1240,12 +1241,12 @@ fn build_pattern(
             .all(|&count| count == interior_site_face_count)
     };
 
-    let complete_partition = faces_without_geometry == 0
+    let complete_partition = source.faces_without_geometry == 0
         && partition.site_of.len()
             + partition.gap_of.len()
             + partition.stretch.len()
             + partition.fixed.len()
-            == all_face_ids.len();
+            == source.face_count;
 
     let partition_eligible = complete_partition
         && gap_symmetric
@@ -1257,7 +1258,7 @@ fn build_pattern(
         return None;
     }
 
-    let edge_faces = source_edges.get_or_insert_with(|| {
+    let edge_faces = source.edges.get_or_insert_with(|| {
         let mut edge_faces = FxHashMap::<u64, Vec<u64>>::default();
         for geom in geoms.values() {
             for &edge in &geom.edges {
@@ -1327,7 +1328,7 @@ fn build_pattern(
     stretch_face_ids.sort_unstable();
 
     Some(PeriodicChainPattern {
-        solid_id,
+        solid_id: source.solid_id,
         axis,
         pitch_mm: candidate.pitch_mm,
         sites: candidate.sites,
@@ -1336,7 +1337,7 @@ fn build_pattern(
         complete_partition,
         read_only_proven,
         repeat_boundary_proof: None,
-        faces_without_geometry,
+        faces_without_geometry: source.faces_without_geometry,
         nonmanifold_edges,
         cross_site_edges,
         nonlocal_cross_site_edges,
