@@ -10,7 +10,7 @@ use crate::{
     kernel_topology::{
         KernelFaceBoundaryReplacement, KernelFaceSplice, KernelNewEdge, KernelPatchCurve,
         KernelPatchEdgeRef as EdgeRef, KernelPatchEdgeUse as Use,
-        KernelPatchVertexRef as VertexRef, KernelTopologyPatch,
+        KernelPatchVertexRef as VertexRef, KernelRetainedEdge, KernelTopologyPatch,
     },
     reduced_brep::ReducedSolid,
 };
@@ -216,6 +216,24 @@ fn new_edge(
     }
 }
 
+fn circle_arc_curve(circle: CircleSupport, start: f64, end: f64) -> KernelPatchCurve {
+    // Preserve the actual edge direction without introducing a decreasing
+    // parameter range on the kernel's trimmed conic.
+    let (normal, start, end) = if end < start {
+        (circle.normal.map(|x| -x), -start, -end)
+    } else {
+        (circle.normal, start, end)
+    };
+    KernelPatchCurve::CircleArc {
+        center_mm: circle.center_mm,
+        normal,
+        x_direction: circle.x_direction,
+        radius_mm: circle.radius_mm,
+        start_angle_rad: start,
+        end_angle_rad: end,
+    }
+}
+
 fn arc(
     patch: &mut KernelTopologyPatch,
     circle: CircleSupport,
@@ -224,19 +242,7 @@ fn arc(
     start: f64,
     end: f64,
 ) -> Use {
-    new_edge(
-        patch,
-        a,
-        b,
-        KernelPatchCurve::CircleArc {
-            center_mm: circle.center_mm,
-            normal: circle.normal,
-            x_direction: circle.x_direction,
-            radius_mm: circle.radius_mm,
-            start_angle_rad: start,
-            end_angle_rad: end,
-        },
-    )
+    new_edge(patch, a, b, circle_arc_curve(circle, start, end))
 }
 
 fn reverse(uses: &[Use]) -> Vec<Use> {
@@ -353,9 +359,27 @@ fn external_ring(
                 split_vertex.vertex
             };
             let use_ = if cuts.is_empty() {
+                let edge = ids.edge(e.edge_id)?;
+                let orientation = positive == (e.parameter_forward == e.curve_same_sense);
+                // The restored stock must expose analytic circular rims to
+                // subsequent inverse treatment. Keep the identity and the
+                // existing endpoints when the certified rational arc does
+                // not cross a new seam.
+                if matches!(e.support, CurveSupport::BSpline(_)) {
+                    let (vertices, a, b) = if orientation {
+                        ((previous, next), previous_angle, next_angle)
+                    } else {
+                        ((next, previous), next_angle, previous_angle)
+                    };
+                    patch.rewrite_edges.push(KernelRetainedEdge {
+                        edge,
+                        vertices,
+                        curve: circle_arc_curve(circle, a, b),
+                    });
+                }
                 Use {
-                    edge: EdgeRef::Existing(ids.edge(e.edge_id)?),
-                    orientation: positive == (e.parameter_forward == e.curve_same_sense),
+                    edge: EdgeRef::Existing(edge),
+                    orientation,
                 }
             } else {
                 arc(patch, circle, previous, next, previous_angle, next_angle)
