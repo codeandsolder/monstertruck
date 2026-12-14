@@ -1,9 +1,8 @@
 use super::{
     BoundedCurve, CurveParameter, Cut, Edge, EdgeIndex, Face, HashMap, HashSet, Instant,
-    Invertible, Line, MetricSpace, Origin, ParameterBoundary2D, ParameterCurve,
-    ParameterDivision1D, ParametricCurve, ParametricCurve3D, ParametricSurface3D, Point2, Point3,
-    PolylineCurve, SP, SearchNearestParameter, Shell, Tolerance, Wire,
-    append_unassigned_stable_ids,
+    Invertible, Line, MetricSpace, ParameterBoundary2D, ParameterCurve, ParameterDivision1D,
+    ParametricCurve, ParametricCurve3D, ParametricSurface3D, Point2, Point3, PolylineCurve, SP,
+    SearchNearestParameter, Shell, Tolerance, Wire, append_unassigned_stable_ids,
 };
 use monstertruck_core::scalar::lift_periodic_parameter;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
@@ -710,10 +709,10 @@ fn intersections_between_line_polyline(
         else {
             return vec;
         };
-        if line.distance_to_point(first).so_small() {
+        if line.distance_to_point(first).near(&0.0) {
             vec.remove(0);
         }
-        if line.distance_to_point(last).so_small() {
+        if line.distance_to_point(last).near(&0.0) {
             vec.pop();
         }
     }

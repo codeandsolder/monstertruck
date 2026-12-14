@@ -816,8 +816,8 @@ fn recover_proven_test_loft(
     step: &str,
     kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
 ) -> anyhow::Result<CadFragment> {
-    use crate::step_graph::build_index;
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::build_index;
     let source = ParsedStepSource::parse(step.as_bytes())?.exchange;
     let entities = &source.data[0].entities;
     let index = build_index(entities);
@@ -844,8 +844,8 @@ fn recover_proven_test_loft(
 #[cfg(test)]
 mod terminal_extension_tests {
     use super::*;
-    use crate::step_graph::build_index;
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::build_index;
 
     #[test]
     fn authored_plane_corner_refines_noisy_vertex_without_inventing_rank() -> anyhow::Result<()> {
@@ -969,9 +969,9 @@ mod terminal_extension_tests {
             let solid_ids = out_entities
                 .iter()
                 .filter_map(|e| {
-                    crate::step_graph::simple_record(e)
+                    step_p21::graph::simple_record(e)
                         .filter(|record| record.name == "MANIFOLD_SOLID_BREP")
-                        .map(|_| crate::step_graph::entity_id(e))
+                        .map(|_| step_p21::graph::entity_id(e))
                 })
                 .collect::<Vec<_>>();
             let [output_id] = solid_ids.as_slice() else {

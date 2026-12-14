@@ -5,7 +5,7 @@
 //! Every affected face must have a planar carrier, and its replacement trim
 //! domain must have a complete projected-domain certificate.
 use super::certify_projected_planar_domain;
-use crate::{Curve, InnerSpace, KERNEL_EPSILON, Line, NurbsCurve, Point3, Shell, Surface};
+use crate::{Curve, KERNEL_EPSILON, Line, NurbsCurve, Point3, Shell, Surface};
 use monstertruck_core::interval::Interval;
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_nurbs_curve_on_support,
@@ -86,7 +86,7 @@ fn face_allowance(face: &crate::Face, limit: f64, displacement: f64) -> Option<f
         return None;
     };
     let normal = plane.normal();
-    if !normal.magnitude2().is_finite() {
+    if !normal.norm_squared().is_finite() {
         return None;
     }
     let support = AnalyticSupport::Plane {

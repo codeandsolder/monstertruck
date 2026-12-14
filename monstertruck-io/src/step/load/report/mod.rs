@@ -191,7 +191,7 @@ pub enum LossReason {
     /// occurrences on `Scania-8x4.stp` and the 1 on the in-gate fixture
     /// `coffy.step` are all `GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION`
     /// -- a subtype the loader has no arm for, so the record sits in
-    /// [`Table::dummy`](crate::step::load::Table::dummy) and the hop cannot open it.
+    /// [`Table::opaque`](crate::step::load::Table::opaque) and the hop cannot open it.
     /// The part still gets its solids when a SECOND relationship reaches a
     /// representation that IS held, which is the case on all three.
     RelatedRepresentationUnresolved,
@@ -460,10 +460,10 @@ impl fmt::Display for ShellLoadReport {
 /// - [`Self::shape_unexpected`] -- the arm exists but is written as
 ///   `if let Parameter::List(p) = .. && p.len() == N`, with no `else`. A record
 ///   with a different arity therefore vanished with neither an error nor a
-///   `dummy` entry.
+///   `opaque` entry.
 ///
 /// Records of an entity type that has NO arm are not "swallowed": they are filed
-/// in [`Table::dummy`](crate::step::load::Table::dummy) with their name intact, which
+/// in [`Table::opaque`](crate::step::load::Table::opaque) with their name intact, which
 /// is already an attributable tally. Look there, not here, for those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EntityLoadReport {

@@ -1489,7 +1489,7 @@ mod tests {
         let diagnostic = super::super::analytic_boundary_diagnostic(
             id,
             &exchange.data[0].entities,
-            &crate::step_graph::build_index(&exchange.data[0].entities),
+            &step_p21::graph::build_index(&exchange.data[0].entities),
         );
         let signature = diagnostic
             .signature
@@ -1929,7 +1929,7 @@ mod tests {
             include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
         let space = units.model_space(7849)?;
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
@@ -1943,7 +1943,7 @@ mod tests {
             let surface = brep::face_surface(face, entities, &index).context("face support")?;
             if index
                 .get(&surface)
-                .and_then(|&position| crate::step_graph::simple_record(&entities[position]))
+                .and_then(|&position| step_p21::graph::simple_record(&entities[position]))
                 .is_none_or(|record| record.name != "SURFACE_OF_LINEAR_EXTRUSION")
             {
                 continue;

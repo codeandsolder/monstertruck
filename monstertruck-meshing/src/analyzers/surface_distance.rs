@@ -1,7 +1,7 @@
 //! Deterministic area-stratified sampling against actual target triangles.
 //! This is an inspection statistic, not a certified Hausdorff bound.
 
-use super::{InnerSpace, Point3, point_cloud::distance2_point_triangle};
+use super::{Point3, point_cloud::distance2_point_triangle};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use std::num::NonZeroU32;
 
@@ -14,7 +14,7 @@ struct Triangle {
 impl Triangle {
     fn new(points: [Point3; 3]) -> Option<Self> {
         let [first, second, third] = points;
-        let area = (second - first).cross(third - first).magnitude() * 0.5;
+        let area = (second - first).cross(&(third - first)).norm() * 0.5;
         area.is_finite().then_some(Self { points, area })
     }
 

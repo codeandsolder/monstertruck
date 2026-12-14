@@ -6,13 +6,13 @@ use crate::math3::{
 };
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
-use crate::step_graph::build_index;
 use monstertruck_core::scalar::directional_sweep;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 mod profile_graph;
 use profile_graph::{

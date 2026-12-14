@@ -114,6 +114,10 @@ fn hash_parameter_impl(
         }
         Parameter::NotProvided => 10u8.hash(hasher),
         Parameter::Omitted => 11u8.hash(hasher),
+        Parameter::Binary(value) => {
+            12u8.hash(hasher);
+            value.hash(hasher);
+        }
     }
 }
 
@@ -149,6 +153,7 @@ fn parameters_equivalent_impl(
                 && parameters_equivalent_impl(left_parameter, right_parameter, alias)
         }
         (Parameter::Integer(left), Parameter::Integer(right)) => left == right,
+        (Parameter::Binary(left), Parameter::Binary(right)) => left == right,
         (Parameter::Real(left), Parameter::Real(right)) => left.to_bits() == right.to_bits(),
         (Parameter::String(left), Parameter::String(right))
         | (Parameter::Enumeration(left), Parameter::Enumeration(right)) => left == right,
@@ -206,7 +211,7 @@ impl ExactSourceClosure {
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
     ) -> Option<Self> {
-        use crate::step_graph::{indexed_entity, rewrite_entity_refs, visit_entity_refs};
+        use step_p21::graph::{indexed_entity, rewrite_entity_refs, visit_entity_refs};
 
         // An ambiguous entity namespace cannot establish exact identity.
         if index.len() != entities.len() {
@@ -301,7 +306,7 @@ mod tests {
 
     #[test]
     fn exact_closure_preserves_values_sharing_and_cycles() -> anyhow::Result<()> {
-        use crate::step_graph::build_index;
+        use step_p21::graph::build_index;
 
         let entity = |id, name: &str, parameter| EntityInstance::Simple {
             id,

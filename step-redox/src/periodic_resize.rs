@@ -1,13 +1,13 @@
 use crate::math3::normalize as normalize3;
 use crate::numeric::exact_usize_to_f64;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, indexed_entity, simple_record, visit_entity_refs,
-};
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, indexed_entity, simple_record, visit_entity_refs,
+};
 
 use crate::instances::StyleRef;
 

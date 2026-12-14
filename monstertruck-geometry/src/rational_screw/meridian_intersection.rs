@@ -116,7 +116,7 @@ impl IntersectionChart {
         let h = [0.0, 0.5, 1.0].map(|u| delta * (usize_to_f64(index) + u));
         let radial = [0.0, 0.5, 1.0].map(|u| {
             let (sin, cos) = (step * (usize_to_f64(index) + u)).sin_cos();
-            self.radial * cos + motion.axis().cross(self.radial) * sin
+            self.radial * cos + motion.axis().cross(&self.radial) * sin
         });
         // Bernstein multiplication: B_i^2 B_j^2 =
         // C(2,i) C(2,j) / C(4,i+j) B_(i+j)^4.
@@ -126,10 +126,10 @@ impl IntersectionChart {
         for i in 0..3 {
             for j in 0..3 {
                 let w = weight[i] * weight[j];
-                let xyz = motion.origin().to_vec() * w
+                let xyz = motion.origin().coords * w
                     + motion.axis() * (self.height.at(h[j]) * w)
                     + radial[i] * (self.radius.at(h[j]) * weight[j]);
-                result[i + j] += xyz.extend(w) * (c2[i] * c2[j] / c4[i + j]);
+                result[i + j] += xyz.push(w) * (c2[i] * c2[j] / c4[i + j]);
             }
         }
         result
@@ -187,8 +187,8 @@ pub fn intersect_screw_meridian_carrier(
     {
         return None;
     }
-    let radial = radial_direction - motion.axis() * radial_direction.dot(motion.axis());
-    let length = radial.magnitude();
+    let radial = radial_direction - motion.axis() * radial_direction.dot(&motion.axis());
+    let length = radial.norm();
     if !length.is_finite() || length <= 0.0 {
         return None;
     }
@@ -301,8 +301,8 @@ pub fn intersect_screw_meridian_carrier(
             // sharing their control; never bridge a disjoint interval.
             let previous: Vector4 = *controls.last()?;
             let first = poles[0];
-            let scale = previous.magnitude().max(first.magnitude()).max(1.0);
-            if (previous - first).magnitude() > 1024.0 * f64::EPSILON * scale {
+            let scale = previous.norm().max(first.norm()).max(1.0);
+            if (previous - first).norm() > 1024.0 * f64::EPSILON * scale {
                 return None;
             }
             knots.extend([u; 4]);
@@ -332,7 +332,7 @@ mod tests {
     fn exact_screw_cone_intersection_uses_authored_motion_and_bounded_section() {
         let origin = Point3::new(1.0, -2.0, 4.0);
         let axis = Vector3::new(1.0, 2.0, -3.0).normalize();
-        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let radial = axis.cross(&Vector3::x()).normalize();
         let section = [[2.0, 0.0], [3.0, 0.5]];
         for travel in [-3.0, 3.0] {
             let motion =
@@ -349,10 +349,10 @@ mod tests {
             for i in 0..=200 {
                 let parameter = (hi - lo).mul_add(f64::from(i) / 200.0, lo);
                 let local = intersection.curve.evaluate(parameter) - origin;
-                let axial = local.dot(axis);
-                let radius = (local - axis * axial).magnitude();
+                let axial = local.dot(&axis);
+                let radius = (local - axis * axial).norm();
                 let moving = path.evaluate(parameter) - origin;
-                let height = moving.dot(axis);
+                let height = moving.dot(&axis);
                 let direction = moving - axis * height;
                 let fraction = radius - 2.0;
                 assert!((-1e-10..=1.0 + 1e-10).contains(&fraction));
@@ -363,7 +363,7 @@ mod tests {
                         .abs()
                         < 1e-10
                 );
-                assert!((local - axis * axial - direction * radius).magnitude() < 1e-10);
+                assert!((local - axis * axial - direction * radius).norm() < 1e-10);
                 assert!(axial >= carrier.start[1] - 1e-10 && axial <= carrier.end[1] + 1e-10);
             }
         }
@@ -373,7 +373,7 @@ mod tests {
     fn cylinder_intersection_clips_both_motion_and_carrier_domains() {
         let motion = RationalScrewMotion::new(
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
             2.0 * std::f64::consts::TAU,
             2.0,
             8,
@@ -385,7 +385,7 @@ mod tests {
             end: [2.5, 1.6],
         };
         let result =
-            intersect_screw_meridian_carrier(motion, Vector3::unit_x(), section, carrier).unwrap();
+            intersect_screw_meridian_carrier(motion, Vector3::x(), section, carrier).unwrap();
         assert!(result.motion_range[0] > 0.0 && result.motion_range[1] < 1.0);
         for (t, z) in result.motion_range.into_iter().zip([0.9, 1.6]) {
             let p = result.curve.evaluate(t);
@@ -395,7 +395,7 @@ mod tests {
         assert!(
             intersect_screw_meridian_carrier(
                 motion,
-                Vector3::unit_x(),
+                Vector3::x(),
                 section,
                 ScrewMeridianCarrier {
                     start: [4.0, 0.0],
@@ -407,7 +407,7 @@ mod tests {
         assert!(
             intersect_screw_meridian_carrier(
                 motion,
-                Vector3::unit_x(),
+                Vector3::x(),
                 [[2.5, 0.0], [2.5, 1.0]],
                 carrier
             )

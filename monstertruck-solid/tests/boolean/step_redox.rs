@@ -3,13 +3,13 @@ use anyhow::Result;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::*;
 
-const fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
-    Matrix4::from_cols(
+fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
+    Matrix4::from_columns(&[
         Vector4::new(x.x, x.y, x.z, 0.0),
         Vector4::new(y.x, y.y, y.z, 0.0),
         Vector4::new(z.x, z.y, z.z, 0.0),
         Vector4::new(origin.x, origin.y, origin.z, 1.0),
-    )
+    ])
 }
 
 fn point_on_arc(center: [f64; 2], radius: f64, angle: f64) -> Point3 {
@@ -42,10 +42,8 @@ fn case_122_small() -> Result<Solid> {
             )
         })
         .collect();
-    let small = profile::solid_from_planar_profile::<Curve, Surface>(
-        vec![small_wire],
-        Vector3::unit_z() * 0.4,
-    )?;
+    let small =
+        profile::solid_from_planar_profile::<Curve, Surface>(vec![small_wire], Vector3::z() * 0.4)?;
     let small = builder::transformed(
         &small,
         frame_matrix(
@@ -139,7 +137,7 @@ fn case_122_main() -> Result<Solid> {
     .into();
     let main = profile::solid_from_planar_profile::<Curve, Surface>(
         vec![main_wire],
-        Vector3::unit_z() * 0.600_000_000_000_000_1,
+        Vector3::z() * 0.600_000_000_000_000_1,
     )?;
     let main = builder::transformed(
         &main,
@@ -216,7 +214,7 @@ fn case_38_plate() -> Result<Solid> {
     .into();
     let plate = profile::solid_from_planar_profile::<Curve, Surface>(
         vec![plate_wire],
-        Vector3::unit_z() * 0.199_999_999_999_999_73,
+        Vector3::z() * 0.199_999_999_999_999_73,
     )?;
     let plate = builder::transformed(
         &plate,
@@ -279,10 +277,8 @@ fn case_38_hook() -> Result<Solid> {
         builder::line(&hook_vertices[7], &hook_vertices[0]),
     ]
     .into();
-    let hook = profile::solid_from_planar_profile::<Curve, Surface>(
-        vec![hook_wire],
-        Vector3::unit_z() * 2.0,
-    )?;
+    let hook =
+        profile::solid_from_planar_profile::<Curve, Surface>(vec![hook_wire], Vector3::z() * 2.0)?;
     let hook = builder::transformed(
         &hook,
         frame_matrix(
@@ -334,15 +330,15 @@ fn case_38_rounded() -> Result<Solid> {
     .into();
     let rounded = profile::solid_from_planar_profile::<Curve, Surface>(
         vec![rounded_wire],
-        Vector3::unit_z() * 0.200_000_000_000_000_1,
+        Vector3::z() * 0.200_000_000_000_000_1,
     )?;
     let rounded = builder::transformed(
         &rounded,
         frame_matrix(
             Point3::new(3.375_000_000_000_002, -0.649_999_999_999_999_4, 0.0),
-            Vector3::unit_x(),
-            Vector3::unit_y(),
-            Vector3::unit_z(),
+            Vector3::x(),
+            Vector3::y(),
+            Vector3::z(),
         ),
     );
     Ok(rounded)
@@ -370,7 +366,7 @@ fn case_173_plate() -> Result<Solid> {
         .collect();
     let plate = profile::solid_from_planar_profile::<Curve, Surface>(
         vec![plate_wire],
-        Vector3::unit_z() * 0.200_000_000_000_000_18,
+        Vector3::z() * 0.200_000_000_000_000_18,
     )?;
     let plate = builder::transformed(
         &plate,
@@ -425,7 +421,7 @@ fn case_173_rounded() -> Result<Solid> {
     .into();
     let rounded = profile::solid_from_planar_profile::<Curve, Surface>(
         vec![rounded_wire],
-        Vector3::unit_z() * 0.2,
+        Vector3::z() * 0.2,
     )?;
     let rounded = builder::transformed(
         &rounded,

@@ -9,11 +9,11 @@ use super::step_geometry::{
     SurfaceCurveKind as StepSurfaceCurveKind,
 };
 use super::{
-    BoundResolution, Curve3D, EdgeAnyHolder, EdgeCurve, EdgeCurveHolder, EdgeLoopHolder,
-    EntityTable, EuclideanSpace, FaceAnyHolder, FaceBoundHolder, FaceSurfaceHolder,
-    GeometricCurveSetHolder, GeometricSetSelect, HashMap, InnerSpace, IntersectionCurve, IntoOwned,
-    Invertible, KERNEL_EPSILON, LoadError, ManifoldSolidBrepHolder, MetricSpace, Name,
-    OrientedShellHolder, ParametricSurface3D, PlaceHolder, Point2, Point3, PolylineCurve, Result,
+    AffinePoint, BoundResolution, Curve3D, EdgeAnyHolder, EdgeCurve, EdgeCurveHolder,
+    EdgeLoopHolder, EntityTable, FaceAnyHolder, FaceBoundHolder, FaceSurfaceHolder,
+    GeometricCurveSetHolder, GeometricSetSelect, HashMap, IntersectionCurve, IntoOwned, Invertible,
+    KERNEL_EPSILON, LoadError, ManifoldSolidBrepHolder, MetricSpace, Name, OrientedShellHolder,
+    ParametricSurface3D, PlaceHolder, Point2, Point3, PolylineCurve, Result,
     SearchNearestParameter, SearchParameter, ShellAnyHolder, ShellBasedSurfaceModelHolder,
     ShellHolder, ShellLoadReport, StepConvertingError, StepModelSpace, Surface, SurfaceAny, Table,
     VertexPointHolder, step_geometry, step_p21,
@@ -365,13 +365,13 @@ impl Table {
             }
             BoundResolution::Unresolved(id) => {
                 // A record that IS in the file but has no arm lands in
-                // `Table::dummy` with its name intact, which is a different
+                // `Table::opaque` with its name intact, which is a different
                 // defect from an id that resolves to nothing at all.
-                let unrecognised = id.and_then(|id| self.dummy.get(&id));
-                let (why, detail) = unrecognised.map_or((Why::BoundUnresolved, None), |dummy| {
+                let unrecognised = id.and_then(|id| self.opaque.get(&id));
+                let (why, detail) = unrecognised.map_or((Why::BoundUnresolved, None), |opaque| {
                     (
                         Why::BoundNotALoopWeImplement,
-                        Some(dummy.record.chars().take(80).collect::<String>()),
+                        Some(opaque.entity_type.clone()),
                     )
                 });
                 sink.lost(Cat::Wire, why, id, detail);

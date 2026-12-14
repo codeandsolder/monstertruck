@@ -40,15 +40,15 @@ impl Side {
 
     fn cap_curve(self, edge: &Edge, radius: f64) -> Curve {
         let transform = match self {
-            Self::Planar { outward } => Matrix4::from_translation(-outward * radius),
+            Self::Planar { outward } => Matrix4::new_translation(&(-outward * radius)),
             Self::Circular {
                 center,
                 radius: original,
                 sense,
             } => {
-                Matrix4::from_translation(center.to_vec())
-                    * Matrix4::from_scale((sense.mul_add(-radius, original)) / original)
-                    * Matrix4::from_translation(-center.to_vec())
+                Matrix4::new_translation(&center.position_vector())
+                    * Matrix4::new_scaling(sense.mul_add(-radius, original) / original)
+                    * Matrix4::new_translation(&-center.position_vector())
             }
         };
         edge.oriented_curve().transformed(transform)
@@ -66,7 +66,7 @@ impl Side {
                         start - normal * offset,
                         axis,
                     )));
-                if surface.normal(0.5, 0.0).dot(normal) < 0.0 {
+                if surface.normal(0.5, 0.0).dot(&normal) < 0.0 {
                     surface.invert();
                 }
                 Some(surface)
@@ -83,13 +83,13 @@ impl Side {
                     return None;
                 }
                 let x = (cap.front().point() - center).normalize();
-                let y = normal.cross(x).normalize();
-                let transform = Matrix4::from_cols(
-                    x.extend(0.0),
-                    y.extend(0.0),
-                    normal.extend(0.0),
+                let y = normal.cross(&x).normalize();
+                let transform = Matrix4::from_columns(&[
+                    x.push(0.0),
+                    y.push(0.0),
+                    normal.push(0.0),
                     (center - normal * offset).to_homogeneous(),
-                );
+                ]);
                 let torus = Torus::new(Point3::origin(), major, radius).ok()?;
                 let mut surface = Surface::Torus(Processor::with_transform(torus, transform));
                 if offset < 0.0 {
@@ -116,7 +116,7 @@ impl Side {
         };
         // In both convex and reentrant cases the outward bevel normal
         // has a positive component along the oriented cap normal.
-        let alignment = surface.normal(0.5, 0.0).dot(normal);
+        let alignment = surface.normal(0.5, 0.0).dot(&normal);
         if !alignment.is_finite() || alignment.abs() <= ANGULAR {
             return None;
         }
@@ -154,9 +154,7 @@ impl RimProfile {
                 cap_normal,
                 side_setback,
             } => {
-                if !cap_normal.magnitude().near(&1.0)
-                    || cap_normal.cross(normal).magnitude() > ANGULAR
-                {
+                if !cap_normal.norm().near(&1.0) || cap_normal.cross(&normal).norm() > ANGULAR {
                     return None;
                 }
                 side_setback
@@ -190,21 +188,21 @@ fn rim_convexity(edge: &Edge, side: Side, normal: Vector3) -> Option<bool> {
     // physical outward normal at convex rims and its negative at
     // reentrant shoulders. Both must agree over the complete edge.
     let initial = curve.derivative(start);
-    let magnitude = initial.magnitude();
+    let magnitude = initial.norm();
     if !magnitude.is_finite() || magnitude <= KERNEL_EPSILON {
         return None;
     }
     let convex = initial
         .normalize()
-        .cross(normal)
-        .dot(side.outward(edge.front().point()))
+        .cross(&normal)
+        .dot(&side.outward(edge.front().point()))
         > 0.0;
     let sense = if convex { 1.0 } else { -1.0 };
     for (t, vertex) in [(start, edge.front()), (end, edge.back())] {
         let tangent = curve.derivative(t);
-        let magnitude = tangent.magnitude();
+        let magnitude = tangent.norm();
         let residual =
-            (tangent.normalize().cross(normal) - side.outward(vertex.point()) * sense).magnitude();
+            (tangent.normalize().cross(&normal) - side.outward(vertex.point()) * sense).norm();
         if !magnitude.is_finite()
             || magnitude <= KERNEL_EPSILON
             || !residual.is_finite()
@@ -274,7 +272,7 @@ impl RimEdge {
             } => {
                 line_axis(&edge).ok_or("planar rim edge is not straight")?;
                 let outward = outward * sign;
-                if normal.dot(outward).abs() > ANGULAR {
+                if normal.dot(&outward).abs() > ANGULAR {
                     return Err("planar rim carriers are not orthogonal");
                 }
                 Side::Planar { outward }
@@ -284,10 +282,10 @@ impl RimEdge {
                 axis,
                 radius: original,
             } => {
-                if normal.cross(axis).magnitude() > ANGULAR {
+                if normal.cross(&axis).norm() > ANGULAR {
                     return Err("rim cap is not perpendicular to cylinder axis");
                 }
-                let center = origin + axis * (point - origin).dot(axis);
+                let center = origin + axis * (point - origin).dot(&axis);
                 let frame = CircularArcFrame::new(center, normal, original, point, KERNEL_EPSILON)
                     .ok_or("invalid circular rim frame")?;
                 let rational = NurbsCurve::new(
@@ -334,7 +332,7 @@ fn tangent_junction(
     }
     let point = vertex.point();
     let outward = next.side.outward(point);
-    if (previous.side.outward(point) - outward).magnitude() > ANGULAR {
+    if (previous.side.outward(point) - outward).norm() > ANGULAR {
         return None;
     }
     let cap = Vertex::new(point - outward * offsets.cap);
@@ -407,12 +405,12 @@ fn circular_rail(
     };
     let ray = |p: Point3, c: Point3| {
         let d = p - c;
-        let radial = d - normal * d.dot(normal);
+        let radial = d - normal * d.dot(&normal);
         radial.normalize()
     };
     let a = ray(start.point(), center);
     let b = ray(end.point(), center);
-    let angle = |x: Vector3, y: Vector3| normal.dot(x.cross(y)).atan2(x.dot(y));
+    let angle = |x: Vector3, y: Vector3| normal.dot(&x.cross(&y)).atan2(x.dot(&y));
     let sweep = signed + angle(ray(source_end, original_center), b)
         - angle(ray(source_start, original_center), a);
     if !sweep.is_finite() || sweep * signed <= 0. || sweep.abs() > std::f64::consts::TAU + ANGULAR {
@@ -421,11 +419,11 @@ fn circular_rail(
     let rational = monstertruck_geometry::analytic_conic::affine_arc(
         center,
         a * radius,
-        normal.cross(a) * radius,
+        normal.cross(&a) * radius,
         sweep.clamp(-std::f64::consts::TAU, std::f64::consts::TAU),
     )?;
-    if (rational.front() - start.point()).magnitude() > KERNEL_EPSILON
-        || (rational.back() - end.point()).magnitude() > KERNEL_EPSILON
+    if (rational.front() - start.point()).norm() > KERNEL_EPSILON
+        || (rational.back() - end.point()).norm() > KERNEL_EPSILON
     {
         return None;
     }
@@ -469,10 +467,10 @@ impl Patch {
         let mut side_curve = rim
             .edge
             .oriented_curve()
-            .transformed(Matrix4::from_translation(-normal * offsets.side));
+            .transformed(Matrix4::new_translation(&(-normal * offsets.side)));
         let matches = |curve: &Curve, a: &Vertex, b: &Vertex| {
-            (curve.front() - a.point()).magnitude() <= KERNEL_EPSILON
-                && (curve.back() - b.point()).magnitude() <= KERNEL_EPSILON
+            (curve.front() - a.point()).norm() <= KERNEL_EPSILON
+                && (curve.back() - b.point()).norm() <= KERNEL_EPSILON
         };
         if let Side::Circular {
             center,
@@ -567,8 +565,8 @@ fn trim_generators(
                 return None;
             }
             let delta = other.point() - vertex.point();
-            if delta.dot(-normal) * offset.signum() <= offset.abs() + KERNEL_EPSILON
-                || delta.cross(normal).magnitude() > KERNEL_EPSILON
+            if delta.dot(&-normal) * offset.signum() <= offset.abs() + KERNEL_EPSILON
+                || delta.cross(&normal).norm() > KERNEL_EPSILON
             {
                 return None;
             }

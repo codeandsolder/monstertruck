@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
-use monstertruck_modeling::{InnerSpace, Matrix3, Rad, Vector3};
+use monstertruck_modeling::{Rotation3, Unit, Vector3};
 use monstertruck_wasm::{PolygonMesh, Solid, builder, step_in::Table};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -82,18 +82,18 @@ impl Camera {
         }
         Ok(Self {
             gaze: (lo + hi) * 0.5,
-            direction: -Vector3::unit_z(),
-            up: Vector3::unit_y(),
+            direction: -Vector3::z(),
+            up: Vector3::y(),
             distance: 2.0 * span,
         })
     }
 
     fn orbit(&mut self, dx: f64, dy: f64) {
-        let right = self.direction.cross(self.up);
+        let right = self.direction.cross(&self.up);
         let axis = self.up * (dx * 0.01) - right * (dy * 0.01);
-        let angle = axis.magnitude();
+        let angle = axis.norm();
         if angle > 0.0 && angle.is_finite() {
-            let rotation = Matrix3::from_axis_angle(axis / angle, Rad(-angle));
+            let rotation = Rotation3::from_axis_angle(&Unit::new_unchecked(axis / angle), -angle);
             self.direction = rotation * self.direction;
             self.up = rotation * self.up;
         }
