@@ -7,6 +7,7 @@ use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::represen
 
 /// Read the item IDs and context of a structurally identified representation,
 /// including inherited attributes and externally mapped representation facets.
+///
 /// The validated item iterator borrows the authored list; clone it to traverse
 /// the same items again without materializing another collection.
 #[must_use = "The returned source value carries the requested information."]

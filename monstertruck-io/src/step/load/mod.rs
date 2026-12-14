@@ -333,6 +333,17 @@ impl Table {
                 insert_decoded(&mut self.surface_of_linear_extrusion, id, record)
             }
             "SURFACE_OF_REVOLUTION" => insert_decoded(&mut self.surface_of_revolution, id, record),
+            _ => self.push_topology_or_product_instance(id, instance, record),
+        }
+    }
+
+    fn push_topology_or_product_instance(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
+        match record.name.as_str() {
             "VERTEX_POINT" => insert_decoded(&mut self.vertex_point, id, record),
             "EDGE_CURVE" => insert_decoded(&mut self.edge_curve, id, record),
             "EDGE_LOOP" => insert_decoded(&mut self.edge_loop, id, record),
