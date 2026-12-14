@@ -1645,6 +1645,70 @@ mod tests {
     }
 
     #[test]
+    fn authored_flagged_cubic_semicircle_certifies_in_both_edge_directions() -> anyhow::Result<()> {
+        // Degree elevation of the homogeneous quadratic semicircle gives
+        // four finite control points with positive weights (1, 1/3, 1/3, 1).
+        // Embed the unit semicircle in z=x, so its physical locus is an
+        // oblique cylinder/plane intersection. The nonsimple STEP flag
+        // must not bypass ordinary recognition or defeat a complete proof.
+        let input = "ISO-10303-21;HEADER;FILE_DESCRIPTION(('x'),'1');FILE_NAME('a','b',(''),(''),'x','y','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
+        #1=CARTESIAN_POINT('',(1.,0.,1.));
+        #2=CARTESIAN_POINT('',(1.,2.,1.));
+        #3=CARTESIAN_POINT('',(-1.,2.,-1.));
+        #4=CARTESIAN_POINT('',(-1.,0.,-1.));
+        #5=(BOUNDED_CURVE()B_SPLINE_CURVE(3,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.T.)B_SPLINE_CURVE_WITH_KNOTS((4,4),(-2.,5.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.3333333333333333,0.3333333333333333,1.))REPRESENTATION_ITEM(''));
+        #10=INTERSECTION_CURVE('',#5,(),.CURVE_3D.);
+        ENDSEC;END-ISO-10303-21;";
+        let exchange = step_p21::parser::parse(input)?;
+        let entities = &exchange.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let loci = oblique_supports().each_ref().map(support_locus_key);
+        for forward in [true, false] {
+            let [start, end] = if forward {
+                [[R, 0, R], [-R, 0, -R]]
+            } else {
+                [[-R, 0, -R], [R, 0, R]]
+            };
+            let geometry = edge(start, end, forward, CurveSupport::Other { entity_id: 10 });
+            let mut cells = BoundaryProofContext::default();
+            let (ordinary, certified) = super::super::classify_physical_edge(
+                &geometry, &loci, entities, &index, &mut cells,
+            );
+            assert!(
+                ordinary.is_none(),
+                "ordinary recognition accepted a flagged curve"
+            );
+            let Some(BoundedEdge::CylinderSection(arc)) = certified else {
+                anyhow::bail!("exact authored semicircle did not certify");
+            };
+            assert!((arc.sweep - PI).abs() <= cells.tolerance_mm());
+            assert!(arc.fit_mm <= cells.tolerance_mm());
+        }
+        // Keep endpoints and declared flags unchanged but move an interior
+        // control point off the cylinder and plane. The whole-curve proof
+        // must reject this deceptively similar section.
+        let malformed = input.replace("(1.,2.,1.)", "(1.,2.,1.01)");
+        let exchange = step_p21::parser::parse(&malformed)?;
+        let entities = &exchange.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let geometry = edge(
+            [R, 0, R],
+            [-R, 0, -R],
+            true,
+            CurveSupport::Other { entity_id: 10 },
+        );
+        let (ordinary, certified) = super::super::classify_physical_edge(
+            &geometry,
+            &loci,
+            entities,
+            &index,
+            &mut BoundaryProofContext::default(),
+        );
+        assert!(ordinary.is_none() && certified.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn declared_self_intersection_does_not_override_complete_ellipse_proof() -> anyhow::Result<()> {
         let input = "ISO-10303-21;HEADER;FILE_DESCRIPTION(('x'),'1');FILE_NAME('a','b',(''),(''),'x','y','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
         #1=CARTESIAN_POINT('',(1.,0.,1.));

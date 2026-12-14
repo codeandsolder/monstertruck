@@ -31,6 +31,8 @@ pub struct CylinderSupport {
     pub axis: [f64; 3],
     pub x_direction: [f64; 3],
     pub radius_mm: f64,
+    /// Whether the original surface chart points radially outward.
+    pub chart_outward: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -207,7 +209,6 @@ pub struct LinearExtrusionSupport {
 #[derive(Debug, Clone, Copy)]
 pub struct CertifiedSplineCylinder {
     pub support: CylinderSupport,
-    pub radial_outward: bool,
     pub max_residual_mm: f64,
 }
 
@@ -308,8 +309,8 @@ impl BSplineSupport {
                 axis,
                 x_direction: normalize3(sub(origin, center), 0.0)?,
                 radius_mm: radius,
+                chart_outward: coverage.forward,
             },
-            radial_outward: coverage.forward,
             max_residual_mm: fit_mm + coverage.max_deviation_mm,
         })
     }
@@ -362,8 +363,8 @@ impl LinearExtrusionSupport {
                         axis,
                         x_direction,
                         radius_mm: circle.radius_mm,
+                        chart_outward: alignment > 0.,
                     },
-                    radial_outward: alignment > 0.,
                     max_residual_mm: bound,
                 })
             }
@@ -696,6 +697,7 @@ pub fn surface_support(
                         axis,
                         x_direction,
                         radius_mm: space.length(number(params.get(2)?)?)?,
+                        chart_outward: true,
                     })
                 })();
                 if let Some(support) = support {

@@ -105,7 +105,9 @@ explicitly refines the rational prism side curve without changing its locus.
 The planar periodic fixtures remove optional parametric chart curves and
 identify their authored outer wires; the coupled housing uses explicit
 identity-source mapped pin rows with real presentation assignments.
-No manufacturer geometry is used.
+The lanced-tab specimen is authored as an explicit closed analytic shell by
+`generate-lanced-tab.tcl`, retaining opposite-oriented contact boundaries
+that an ordinary Boolean union would erase. No manufacturer geometry is used.
 
 
 ## Constructive recovery coverage survey
