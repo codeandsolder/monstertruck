@@ -16,13 +16,15 @@ version="$(version_from_lock Cargo.lock)"
 [[ "$(version_from_lock step-redox/web/step-redox-wasm/Cargo.lock)" == "$version" ]]
 runner="${2:-wasm-bindgen-test-runner}"
 if ! command -v "$runner" >/dev/null; then
-    # Match the checked-in crate version and verify the archive against the
-    # release asset's GitHub-recorded SHA-256 digest.
+    # Match the checked-in crate version and verify the release's published
+    # checksum without depending on the rate-limited GitHub API.
     archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
-    digest="$(curl -fsSL "https://api.github.com/repos/wasm-bindgen/wasm-bindgen/releases/tags/$version" | jq -er --arg archive "$archive" '.assets[] | select(.name == $archive) | .digest')"
-    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-    curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$archive" -o "$scratch/$archive"
-    (cd "$scratch"; printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check; tar -xzf "$archive")
+    release="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
+    checksum="$(curl -fsSL "$release/$archive.sha256sum")"
+    read -r digest _ <<< "$checksum"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+    curl -fsSL "$release/$archive" -o "$scratch/$archive"
+    (cd "$scratch"; printf '%s  %s\n' "$digest" "$archive" | sha256sum --check; tar -xzf "$archive")
     runner="$scratch/wasm-bindgen-$version-x86_64-unknown-linux-musl/wasm-bindgen-test-runner"
 fi
 command -v chromedriver >/dev/null
