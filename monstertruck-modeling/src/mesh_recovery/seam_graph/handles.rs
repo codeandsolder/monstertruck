@@ -7,7 +7,7 @@
 //! certified independently; this solver is deliberately only a proposal.
 use super::super::coupled_seams::{NativeShell, line_points};
 use super::{EdgePolicy, GraphOptions, Station, lattice::Lattice};
-use crate::{InnerSpace, Surface, Vector3};
+use crate::{Surface, Vector3};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -80,10 +80,10 @@ pub(super) fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
     // Reorthogonalize to reduce numerical loss near dependent planes.
     for _ in 0..2 {
         for &axis in normals.iter() {
-            residual -= axis * residual.dot(axis);
+            residual -= axis * residual.dot(&axis);
         }
     }
-    let size = residual.magnitude();
+    let size = residual.norm();
     if size > 1e-12 {
         normals.push(residual / size);
     }
@@ -92,7 +92,7 @@ pub(super) fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
 
 pub(super) fn project(mut x: Vector3, normals: &[Vector3]) -> Vector3 {
     for &n in normals {
-        x -= n * x.dot(n);
+        x -= n * x.dot(&n);
     }
     x
 }
@@ -104,12 +104,12 @@ struct Ball {
 }
 impl Ball {
     fn contains(self, x: Vector3) -> bool {
-        (x - self.center).magnitude()
-            <= 1e-12_f64.mul_add(self.radius.max(self.center.magnitude()), self.radius)
+        (x - self.center).norm()
+            <= 1e-12_f64.mul_add(self.radius.max(self.center.norm()), self.radius)
     }
     fn project(self, x: Vector3) -> Vector3 {
         let delta = x - self.center;
-        let length = delta.magnitude();
+        let length = delta.norm();
         if length > self.radius {
             self.center + delta * (self.radius / length)
         } else {
@@ -183,7 +183,7 @@ fn component(
             let x = base / scale;
             if let Some(existing) = fixed {
                 let residual: Vector3 = x - existing;
-                if residual.magnitude() * scale.abs() > options.geometry.max_seam_residual * 0.25 {
+                if residual.norm() * scale.abs() > options.geometry.max_seam_residual * 0.25 {
                     return None;
                 }
             } else {
@@ -233,7 +233,7 @@ fn solve_component(
             });
         } else {
             let center = project(base, &normals);
-            let residual = (base - center).magnitude();
+            let residual = (base - center).norm();
             if residual > radius {
                 return None;
             }
@@ -261,7 +261,7 @@ fn solve_component(
             } else {
                 b
             };
-            (finite(value) && value.magnitude2() > 0.0).then_some((h, value))
+            (finite(value) && value.norm_squared() > 0.0).then_some((h, value))
         })
         .collect()
 }

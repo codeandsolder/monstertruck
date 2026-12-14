@@ -4,14 +4,14 @@ use crate::math3::{
     add, deterministic_perpendicular, distance, dot, mul, normalize as normalize3,
     point_to_unit_line_distance, sub,
 };
-use crate::step_graph::entity_id;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::source::EntityRecords;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use step_p21::graph::EntityRecords;
+use step_p21::graph::entity_id;
 
 const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.reduced_brep_direction;

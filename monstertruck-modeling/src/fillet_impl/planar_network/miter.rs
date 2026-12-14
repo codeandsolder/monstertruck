@@ -39,17 +39,17 @@ pub(super) fn corner(
     // Equal dihedral angles make the cylinders mirror images. This
     // includes non-orthogonal corners, but not skew or unequal-radius
     // intersections that require a nonplanar seam.
-    if (nc.dot(na) - nc.dot(nb)).abs() > ANGULAR {
+    if (nc.dot(&na) - nc.dot(&nb)).abs() > ANGULAR {
         return None;
     }
     let difference = na - nb;
-    if difference.magnitude() <= ANGULAR {
+    if difference.norm() <= ANGULAR {
         return None;
     }
     let normal = difference.normalize();
     if [a.axis, b.axis]
         .iter()
-        .any(|axis| normal.dot(*axis).abs() <= ANGULAR)
+        .any(|axis| normal.dot(axis).abs() <= ANGULAR)
     {
         return None;
     }
@@ -64,10 +64,10 @@ pub(super) fn corner(
     let side_contact = contact(a, na);
     if common_contact.distance(contact(b, nc)) > KERNEL_EPSILON
         || side_contact.distance(contact(b, nb)) > KERNEL_EPSILON
-        || nc.dot(common_contact - point).abs() > KERNEL_EPSILON
+        || nc.dot(&(common_contact - point)).abs() > KERNEL_EPSILON
         || [na, nb]
             .iter()
-            .any(|n| n.dot(side_contact - point).abs() > KERNEL_EPSILON)
+            .any(|n| n.dot(&(side_contact - point)).abs() > KERNEL_EPSILON)
     {
         return None;
     }
@@ -87,7 +87,7 @@ pub(super) fn corner(
         return None;
     }
     let axis = line_axis(&retained.edge)?;
-    if (side_contact - point).cross(axis).magnitude() > KERNEL_EPSILON {
+    if (side_contact - point).cross(&axis).norm() > KERNEL_EPSILON {
         return None;
     }
     let common_vertex = Vertex::new(common_contact);

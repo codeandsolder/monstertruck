@@ -3,7 +3,6 @@ use crate::math3::{
     add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
 };
 use crate::numeric::{quantize, quantize_vec3 as vector_key};
-use crate::step_graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 use crate::step_identity::ExactSourceClosure;
 use monstertruck_core::disjoint_set::DenseDisjointSet;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -12,6 +11,7 @@ use num_traits::ToPrimitive;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 
 const POINT_Q_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.boundary_point_quant_mm;
 const DIRECTION_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.boundary_direction_quant;
@@ -1883,7 +1883,7 @@ mod tests {
     fn shifted_entities(entities: &[EntityInstance], shift: f64) -> Vec<EntityInstance> {
         let mut shifted = entities.to_vec();
         for entity in &mut shifted {
-            if let Some(record) = crate::step_graph::simple_record_mut(entity)
+            if let Some(record) = step_p21::graph::simple_record_mut(entity)
                 && record.name == "CARTESIAN_POINT"
                 && let Parameter::List(params) = &mut record.parameter
                 && let Some(Parameter::List(coordinates)) = params.get_mut(1)
@@ -1898,7 +1898,7 @@ mod tests {
 
     #[test]
     fn split_ring_exact_boundary_survives_renumbering() -> anyhow::Result<()> {
-        use crate::step_graph::{entity_id, rewrite_entity_refs};
+        use step_p21::graph::{entity_id, rewrite_entity_refs};
 
         let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
         let original = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;

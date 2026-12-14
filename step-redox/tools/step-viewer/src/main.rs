@@ -2,9 +2,6 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
-use monstertruck_io::step::load::source::{
-    entity_id, entity_ref_value, simple_record, visit_entity_refs,
-};
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::compress::CompressedFace;
 use serde::Serialize;
@@ -12,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{entity_id, entity_ref_value, simple_record, visit_entity_refs};
 
 #[derive(Parser, Debug)]
 #[command(about = "Generate an interactive before/after STEP body/face viewer")]

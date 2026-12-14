@@ -312,12 +312,12 @@ mod tests {
         let source =
             monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange;
         let entities = &source.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let solid_id = entities
             .iter()
             .find_map(|entity| {
-                let record = crate::step_graph::simple_record(entity)?;
-                (record.name == "MANIFOLD_SOLID_BREP").then(|| crate::step_graph::entity_id(entity))
+                let record = step_p21::graph::simple_record(entity)?;
+                (record.name == "MANIFOLD_SOLID_BREP").then(|| step_p21::graph::entity_id(entity))
             })
             .context("exported solid")?;
         let proof = SourceRecovery::from_physical(solid_id, entities, &index, &kernel)

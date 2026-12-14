@@ -161,7 +161,7 @@ impl<P, C> Edge<P, C> {
     /// Callers must separately establish curve coincidence.
     ///
     /// ```
-    /// use monstertruck_core::cgmath64::Point3;
+    /// use monstertruck_core::math::Point3;
     /// use monstertruck_topology::{Edge, Vertex};
     /// let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
     /// let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
@@ -175,7 +175,7 @@ impl<P, C> Edge<P, C> {
     /// ```
     #[must_use = "Retain both oriented endpoint matches before deciding curve correspondence."]
     pub fn endpoint_matches<D>(&self, other: &Edge<P, D>, tolerance: f64) -> (bool, bool)
-    where P: Copy + monstertruck_core::MetricSpace<Metric = f64> {
+    where P: Copy + monstertruck_core::math::MetricSpace<Metric = f64> {
         let (front, back) = (self.front().point(), self.back().point());
         let (other_front, other_back) = (other.front().point(), other.back().point());
         (

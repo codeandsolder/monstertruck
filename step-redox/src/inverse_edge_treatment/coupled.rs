@@ -653,7 +653,7 @@ mod tests {
             .as_ref()
             .context("authored source has no stable topology")?;
         let entities = &document.as_ref().data[loaded.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let all = crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
             entities,
             &index,

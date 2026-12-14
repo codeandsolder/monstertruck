@@ -3,12 +3,13 @@ use crate::step_entities::{
     oriented_edge_element, oriented_edge_orientation, push_simple,
     styled_items_by_target as styles_by_target,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
-    indexed_entity_ordinal, simple_record, simple_record_mut, undirected_components,
-};
+use crate::step_graph::undirected_components;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    indexed_entity_ordinal, simple_record, simple_record_mut,
+};
 
 const SURFACE_TYPES: &[&str] = &[
     "PLANE",

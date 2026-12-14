@@ -27,12 +27,12 @@ use crate::planar_features::{
 use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use monstertruck_io::step::load::source::{EntityOverlay, EntityRecords};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Exchange};
+use step_p21::graph::{EntityOverlay, EntityRecords};
 
 mod loft_reuse;
 mod native_peels;
@@ -207,13 +207,9 @@ struct RecoverySection<'a> {
 
 impl RecoverySection<'_> {
     fn source_entity(&self, id: u64) -> Option<SourceEntity> {
-        monstertruck_io::step::load::source::StepSection::new(
-            self.data_section,
-            self.entities,
-            &self.index,
-        )
-        .entity(id)
-        .map(monstertruck_io::step::load::source::StepEntity::source)
+        step_p21::source::StepSection::new(self.data_section, self.entities, &self.index)
+            .entity(id)
+            .map(step_p21::source::StepEntity::source)
     }
 
     fn local_target_ids(&self, targets: &BTreeSet<SourceEntity>) -> BTreeSet<u64> {
@@ -762,32 +758,22 @@ pub fn recover_complete_ir_with_kernel_document<
     scope: SourceScope<'_>,
 ) -> Result<CompleteIr> {
     let exchange = document.as_ref();
-    // Reuse the same section-local evidence for the initial parser proposal
-    // pass and every independent proof provider, including multi-DATA inputs.
-    let indexes: Vec<_> = exchange
-        .data
-        .iter()
-        .map(|section| crate::step_graph::build_index(&section.entities))
-        .collect();
-    let source_units: Vec<_> = exchange
-        .data
-        .iter()
-        .zip(&indexes)
-        .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
-        .collect();
-    let sections: Vec<_> = indexes
-        .iter()
-        .zip(&source_units)
-        .map(|(index, units)| SectionEvidence {
+    // Borrow evidence on demand. A selected body never initializes unrelated
+    // DATA-section indexes or units just because the exchange has them.
+    let section_evidence = |section| {
+        let (index, units) = kernel
+            .section_evidence(document, section)
+            .ok_or_else(|| anyhow::anyhow!("missing source evidence for DATA section {section}"))?;
+        Ok(SectionEvidence {
             index,
             units,
             surface_signatures: None,
         })
-        .collect();
+    };
     let mut build = recover_complete_ir_build_state(
         exchange,
         ReducedBrepMutationMode::KernelOwned,
-        Some(&sections),
+        Some(&section_evidence),
         scope,
     )?;
     let source_load = kernel.inspect_source_document(document, scope)?;
@@ -799,14 +785,13 @@ pub fn recover_complete_ir_with_kernel_document<
     // assembly's spline signatures merely to reuse the evidence later.
     for source in build.recovery.source_solids.clone() {
         let entities = &exchange.data[source.data_section].entities;
-        let index = &indexes[source.data_section];
-        let source_accuracy_mm = crate::source_accuracy::recovery_tolerance_for_units(
-            &source_units[source.data_section],
-            source.id,
-        );
+        let evidence = section_evidence(source.data_section)?;
+        let index = evidence.index;
+        let units = evidence.units;
+        let source_accuracy_mm =
+            crate::source_accuracy::recovery_tolerance_for_units(units, source.id);
         let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
         let kernel = &source_kernel;
-        let units = &source_units[source.data_section];
         let proof = if export {
             SourceRecovery::from_units(source.id, entities, index, kernel, units).or_else(|| {
                 let space = units.model_space(source.id).ok()?;
@@ -1603,13 +1588,13 @@ fn recognize_single_healed_host<K: CadKernel>(
     let [section] = healed.data.as_slice() else {
         return Ok(None);
     };
-    let index = crate::step_graph::build_index(&section.entities);
+    let index = step_p21::graph::build_index(&section.entities);
     let solid_ids = section
         .entities
         .iter()
         .filter_map(|entity| {
-            let record = crate::step_graph::simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then(|| crate::step_graph::entity_id(entity))
+            let record = step_p21::graph::simple_record(entity)?;
+            (record.name == "MANIFOLD_SOLID_BREP").then(|| step_p21::graph::entity_id(entity))
         })
         .collect::<Vec<_>>();
     let [solid_id] = solid_ids.as_slice() else {
@@ -1787,27 +1772,23 @@ pub(crate) struct SectionEvidence<'a> {
     pub surface_signatures: Option<&'a [SolidSurfaceSignature]>,
 }
 
-/// Borrow section-local indexes and representation length contexts from the owning
-/// `AnalysisSession`. Kernel-owned recovery still builds evidence independently.
-pub(crate) fn recover_complete_ir_exchange_with_context(
-    exchange: &Exchange,
-    sections: &[SectionEvidence<'_>],
+/// Borrow section-local evidence from the owning document without requiring
+/// a second copy of either its records or the index.
+pub(crate) fn recover_complete_ir_exchange_with_context<'a>(
+    exchange: &'a Exchange,
+    section_evidence: &dyn Fn(usize) -> Result<SectionEvidence<'a>>,
 ) -> Result<CompleteIr> {
-    anyhow::ensure!(
-        exchange.data.len() == sections.len(),
-        "one cached evidence pair is required per STEP DATA section"
-    );
-    recover_complete_ir_exchange_inner(exchange, Some(sections))
+    recover_complete_ir_exchange_inner(exchange, Some(section_evidence))
 }
 
-fn recover_complete_ir_exchange_inner(
-    exchange: &Exchange,
-    sections: Option<&[SectionEvidence<'_>]>,
+fn recover_complete_ir_exchange_inner<'a>(
+    exchange: &'a Exchange,
+    section_evidence: Option<&dyn Fn(usize) -> Result<SectionEvidence<'a>>>,
 ) -> Result<CompleteIr> {
     Ok(recover_complete_ir_build_state(
         exchange,
         ReducedBrepMutationMode::ParserOwned,
-        sections,
+        section_evidence,
         SourceScope::Document,
     )?
     .finish(COMPLETE_IR_SCHEMA, Vec::new(), None))
@@ -1816,7 +1797,7 @@ fn recover_complete_ir_exchange_inner(
 fn recover_complete_ir_build_state<'a>(
     exchange: &'a Exchange,
     mutation_mode: ReducedBrepMutationMode,
-    sections: Option<&[SectionEvidence<'a>]>,
+    section_evidence: Option<&dyn Fn(usize) -> Result<SectionEvidence<'a>>>,
     scope: SourceScope<'_>,
 ) -> Result<CompleteIrBuildState> {
     let mut signatures = Vec::new();
@@ -1829,9 +1810,12 @@ fn recover_complete_ir_build_state<'a>(
         if !scope.includes_section(data_section) {
             continue;
         }
-        let cached = sections.and_then(|items| items.get(data_section));
+        let cached = section_evidence
+            .map(|evidence| evidence(data_section))
+            .transpose()?;
+        let cached = cached.as_ref();
         let index = cached.map_or_else(
-            || Cow::Owned(crate::step_graph::build_index(&section.entities)),
+            || Cow::Owned(step_p21::graph::build_index(&section.entities)),
             |context| Cow::Borrowed(context.index),
         );
         let recovery_section = RecoverySection {
@@ -2406,7 +2390,7 @@ fn prepare_boundary_feature_reduction(
         .iter()
         .map(|tool| tool.solid_id)
         .collect::<Vec<_>>();
-    let tool_index = crate::step_graph::build_index(&tool_entities);
+    let tool_index = step_p21::graph::build_index(&tool_entities);
     let units = SourceLengthUnits::new(&tool_entities, &tool_index);
     let tool_candidates =
         recover_constructive_fragments_with_units(&tool_entities, &tool_index, &units, &tool_ids)?;
@@ -2619,8 +2603,8 @@ fn recover_reduced_brep_fragments(
     let candidate_solid_ids = entities
         .iter()
         .filter_map(|entity| {
-            let record = crate::step_graph::simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then(|| crate::step_graph::entity_id(entity))
+            let record = step_p21::graph::simple_record(entity)?;
+            (record.name == "MANIFOLD_SOLID_BREP").then(|| step_p21::graph::entity_id(entity))
         })
         .filter(|solid_id| target_solid_ids.is_none_or(|targets| targets.contains(solid_id)))
         .collect::<HashSet<_>>();
@@ -3193,8 +3177,8 @@ fn scan_source_solids(section: &RecoverySection<'_>, solid_ids: &[u64]) -> Vec<S
         let mut edges = 0usize;
         for id in &closure {
             let Some(child) =
-                crate::step_graph::indexed_entity(*id, section.entities, &section.index)
-                    .and_then(crate::step_graph::simple_record)
+                step_p21::graph::indexed_entity(*id, section.entities, &section.index)
+                    .and_then(step_p21::graph::simple_record)
             else {
                 continue;
             };
@@ -3343,7 +3327,7 @@ mod tests {
                 anyhow::bail!("fixture must contain exactly one DATA section");
             };
             let entities = &data.entities;
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let section = RecoverySection {
                 data_section: 0,
                 entities,
@@ -3443,7 +3427,7 @@ mod tests {
     ) -> Result<HashMap<u64, u64>> {
         let offset = into
             .iter()
-            .map(crate::step_graph::entity_id)
+            .map(step_p21::graph::entity_id)
             .max()
             .unwrap_or(0)
             .checked_add(1)
@@ -3451,7 +3435,7 @@ mod tests {
         let aliases = source
             .iter()
             .map(|entity| {
-                let id = crate::step_graph::entity_id(entity);
+                let id = step_p21::graph::entity_id(entity);
                 id.checked_add(offset)
                     .map(|replacement| (id, replacement))
                     .ok_or_else(|| anyhow::anyhow!("STEP test entity ID overflow"))
@@ -3459,7 +3443,7 @@ mod tests {
             .collect::<Result<HashMap<_, _>>>()?;
         let mut cloned = source.to_vec();
         for entity in &mut cloned {
-            crate::step_graph::rewrite_entity_refs(entity, &aliases);
+            step_p21::graph::rewrite_entity_refs(entity, &aliases);
             let id = match entity {
                 EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => id,
             };
@@ -3563,10 +3547,10 @@ mod tests {
         let boss_id = original
             .iter()
             .filter(|entity| {
-                crate::step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
             })
-            .map(crate::step_graph::entity_id)
+            .map(step_p21::graph::entity_id)
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing boss source solid"))?;
         let boss_aliases = append_disjoint_source_entities(&mut boss_data.entities, &original)?;
@@ -3579,13 +3563,13 @@ mod tests {
             .entities
             .iter()
             .filter(|entity| {
-                crate::step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
             })
-            .map(crate::step_graph::entity_id)
+            .map(step_p21::graph::entity_id)
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing conical source solid"))?;
-        let index = crate::step_graph::build_index(&boss_data.entities);
+        let index = step_p21::graph::build_index(&boss_data.entities);
         let boss_faces =
             crate::shape_identity::manifold_solid_face_ids(boss_id, &boss_data.entities, &index)
                 .ok_or_else(|| anyhow::anyhow!("missing boss faces"))?;
@@ -3685,7 +3669,7 @@ mod tests {
         let bytes = include_bytes!("../validation/fixtures/native_relief_blind_636f2bd5.step");
         let parsed = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let entities = &parsed.data[0].entities;
-        let original_index = crate::step_graph::build_index(entities);
+        let original_index = step_p21::graph::build_index(entities);
         let original_ids = crate::brep::manifold_solid_ids(entities);
         let report = crate::planar_features::diagnose_boundary_features(entities);
         let mut overlay = EntityOverlay::new(entities);
@@ -3714,8 +3698,8 @@ mod tests {
                 assert!(std::ptr::eq(original, projected));
             }
         }
-        let index = crate::step_graph::build_index(&overlay);
-        assert_eq!(index, crate::step_graph::build_index(&materialized));
+        let index = step_p21::graph::build_index(&overlay);
+        assert_eq!(index, step_p21::graph::build_index(&materialized));
         let units = SourceLengthUnits::new(&overlay, &index);
         let dense_units = SourceLengthUnits::new(&materialized, &index);
         let full = recover_constructive_fragments_with_units(
@@ -4299,7 +4283,7 @@ mod tests {
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let entities = &exchange.data[0].entities;
         let original = entities.clone();
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let report = crate::planar_features::diagnose_boundary_features(entities);
         let selected = crate::planar_features::leaf_feature_family_indices(&report.families);
         assert_eq!(selected.len(), 1);
@@ -4661,7 +4645,7 @@ END-ISO-10303-21;
         assert_ne!(first.data_section, second.data_section);
         for source in &sources {
             let entities = &exchange.data[source.data_section].entities;
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let direct = recover_constructive_fragments_from_entities_with_index(entities, &index)?;
             assert_eq!(build.direct_candidates[source], direct);
             assert_ne!(direct.len(), 0);
@@ -4736,7 +4720,7 @@ END-ISO-10303-21;
             .ok_or_else(|| anyhow::anyhow!("boss fixture did not retain kernel StableIds"))?;
         let exchange = document.as_ref();
         let section = &exchange.data[loaded.source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let shell = crate::brep::manifold_shell(loaded.source.id, &section.entities, &index)
             .ok_or_else(|| anyhow::anyhow!("boss fixture has no solid shell"))?;
         let report = crate::planar_features::diagnose_boundary_features_for_shells_with_index(
@@ -4863,7 +4847,7 @@ END-ISO-10303-21;
                 .as_ref()
                 .context("relief source lacks native identity")?;
             let section = &document.as_ref().data[loaded.source.data_section];
-            let index = crate::step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let original = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
                 .context("relief source has no faces")?;
             assert_eq!(original.len(), original_faces);
@@ -4934,7 +4918,7 @@ END-ISO-10303-21;
             bail!("expected one relief source")
         };
         let entities = &document.as_ref().data[source.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
         let fragment = recover_kernel_boundary_feature_fragment(
             &native_peels::ReplayTarget {
@@ -5478,7 +5462,7 @@ END-ISO-10303-21;
         let &[id] = ids.as_slice() else {
             bail!("expected a single stepped source solid");
         };
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let source =
             crate::cad_recovery::SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .context("source boundary proof")?;
@@ -5777,7 +5761,7 @@ END-ISO-10303-21;
         kernel: &K,
     ) -> Result<Option<CadFragment>> {
         let entities = &exchange.data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let Some(proof) = SourceRecovery::from_physical(source.id, entities, &index, kernel) else {
             return Ok(None);
         };
@@ -5949,7 +5933,7 @@ END-ISO-10303-21;
             bail!("expected exactly one source solid");
         };
         let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel);
         let recovered = recover_kernel_boundary_feature_fragment(
             &native_peels::ReplayTarget {
@@ -6009,6 +5993,17 @@ END-ISO-10303-21;
 
         fn resolve_source_exchange(&self, exchange: Exchange) -> Result<Self::Document> {
             self.0.resolve_source_exchange(exchange)
+        }
+
+        fn section_evidence<'a>(
+            &self,
+            document: &'a Self::Document,
+            section: usize,
+        ) -> Option<(
+            &'a std::collections::HashMap<u64, usize>,
+            &'a SourceLengthUnits,
+        )> {
+            self.0.section_evidence(document, section)
         }
 
         fn inspect_source_document(

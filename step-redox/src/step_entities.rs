@@ -1,14 +1,15 @@
-use crate::step_graph::{
-    entity_ref_value, indexed_entity, simple_record, simple_record_mut, visit_entity_refs,
-};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
-use monstertruck_io::step::load::source::{AppendEntityRecords, EntityRecords};
-pub use monstertruck_io::step::load::source::{number, representation_items_and_context};
+pub use monstertruck_io::step::load::source::representation_items_and_context;
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::graph::{AppendEntityRecords, EntityRecords};
+use step_p21::graph::{
+    entity_ref_value, indexed_entity, simple_record, simple_record_mut, visit_entity_refs,
+};
+pub use step_p21::source::number;
 
 /// Fetch the positional parameters of a simple STEP entity of the requested type.
 /// Complex entities, malformed parameter lists, and stale IDs fail closed.
@@ -36,7 +37,7 @@ pub fn simple_parameters_mut<'a>(
     id: u64,
     expected: &str,
 ) -> Result<&'a mut [Parameter]> {
-    let entity = crate::step_graph::indexed_entity_mut(id, &mut section.entities, index)
+    let entity = step_p21::graph::indexed_entity_mut(id, &mut section.entities, index)
         .ok_or_else(|| anyhow!("missing or stale source entity #{id}"))?;
     let EntityInstance::Simple { record, .. } = entity else {
         bail!("source entity #{id} is complex, expected simple {expected}");
@@ -295,7 +296,7 @@ pub fn oriented_edge_orientation(record: &Record) -> Option<bool> {
 pub fn styled_items_by_target(entities: &[EntityInstance]) -> HashMap<u64, Vec<(u64, Vec<u64>)>> {
     let mut out: HashMap<u64, Vec<(u64, Vec<u64>)>> = HashMap::new();
     for entity in entities {
-        let id = crate::step_graph::entity_id(entity);
+        let id = step_p21::graph::entity_id(entity);
         let Some(record) = simple_record(entity) else {
             continue;
         };

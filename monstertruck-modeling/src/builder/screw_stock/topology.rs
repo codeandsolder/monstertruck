@@ -115,7 +115,7 @@ pub(super) fn stock_surface(domain: &Domain, band: usize) -> Surface {
         domain.motion.origin(),
         domain.motion.axis(),
     )));
-    if surface.normal(0.5, 0.0).dot(domain.radial) < 0.0 {
+    if surface.normal(0.5, 0.0).dot(&domain.radial) < 0.0 {
         surface.invert();
     }
     surface
@@ -198,7 +198,7 @@ fn caps(domain: &Domain, rims: &[Vec<Edge>]) -> Option<Vec<Face>> {
         let surface = Surface::Plane(Plane::new(
             center,
             center + domain.radial,
-            center + normal.cross(domain.radial),
+            center + normal.cross(&domain.radial),
         ));
         let mut wire = Wire::from(rims[index].clone());
         if (domain.motion.angle_rad() > 0.0) != upper {
@@ -218,7 +218,7 @@ fn walls(domain: &Domain, mut edges: Vec<Vec<Edge>>, removed_material: bool) -> 
         let points = [domain.point(pair[0], 0.0), domain.point(pair[1], 0.0)];
         let profile = BsplineCurve::new(
             KnotVector::bezier_knot(1),
-            points.map(Point3::to_homogeneous).to_vec(),
+            points.map(|point| point.to_homogeneous()).to_vec(),
         )
         .ok()?;
         let surface = Surface::NurbsSurface(domain.motion.surface(&profile)?);

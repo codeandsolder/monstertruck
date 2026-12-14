@@ -13,15 +13,15 @@ fn section_curves(face: &Face, motion: RationalScrewMotion) -> Result<Vec<Bsplin
     let normal = plane.normal();
     let axis = motion.axis();
     let origin = motion.origin();
-    if normal.dot(axis).abs() > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
-        || normal.dot(origin - plane.origin()).abs() > KERNEL_EPSILON
+    if normal.dot(&axis).abs() > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
+        || normal.dot(&(origin - plane.origin())).abs() > KERNEL_EPSILON
     {
         return Err(Error::InvalidRationalScrewProfile);
     }
     // Orient the radial half-plane from the cap's outward normal and
     // direction of motion. A positive-radius meridian section then has
     // positive oriented sweep Jacobian throughout each circular span.
-    let radial = normal.cross(axis) * motion.angle_rad().signum();
+    let radial = normal.cross(&axis) * motion.angle_rad().signum();
     let mut low = f64::INFINITY;
     let mut high = f64::NEG_INFINITY;
     let curves = face
@@ -37,12 +37,12 @@ fn section_curves(face: &Face, motion: RationalScrewMotion) -> Result<Vec<Bsplin
                 }
                 let point = Point3::new(pole.x / pole.w, pole.y / pole.w, pole.z / pole.w);
                 let local = point - origin;
-                let rho = local.dot(radial);
-                let z = local.dot(axis);
+                let rho = local.dot(&radial);
+                let z = local.dot(&axis);
                 if !rho.is_finite()
                     || rho <= KERNEL_EPSILON
                     || !z.is_finite()
-                    || local.dot(normal).abs() > KERNEL_EPSILON
+                    || local.dot(&normal).abs() > KERNEL_EPSILON
                 {
                     return Err(Error::InvalidRationalScrewProfile);
                 }
@@ -109,11 +109,11 @@ pub(super) fn side_faces(
         .zip(profiles)
         .map(|((from, to), profile)| {
             if transform
-                .transform_point(from.front().point())
+                .transform_point(&from.front().point())
                 .distance(to.front().point())
                 > KERNEL_EPSILON
                 || transform
-                    .transform_point(from.back().point())
+                    .transform_point(&from.back().point())
                     .distance(to.back().point())
                     > KERNEL_EPSILON
             {

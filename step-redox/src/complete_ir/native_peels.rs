@@ -334,7 +334,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
         .next()
         .context("missing native projection DATA section")?
         .entities;
-    let index = crate::step_graph::build_index(&entities);
+    let index = step_p21::graph::build_index(&entities);
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(&entities, &index);
     let space = units.model_space(source.id)?;
     let original = kernel.inspect_edited_source(edited)?;
@@ -537,12 +537,12 @@ mod tests {
         let projection = kernel.edited_source_step_projection(&edited)?;
         let mut exchange = projection.exchange;
         let entities = &mut exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let report = crate::planar_features::diagnose_boundary_features(entities);
         let tools = crate::planar_features::materialize_boundary_feature_tools_from_report(
             entities, &index, &report, 1,
         )?;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let ids = tools.iter().map(|tool| tool.solid_id).collect::<Vec<_>>();
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
         let candidates = super::super::recover_constructive_fragments_with_units(
@@ -634,7 +634,7 @@ mod tests {
             .context("peeled rounded box was not recognized")?;
         let replayed = journal.replay(host, source.id)?;
         let section = &document.as_ref().data[source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let proof = SourceRecovery::from_physical(source.id, &section.entities, &index, &kernel)
             .context("rounded box has no source proof")?;
         let rebuilt = kernel.evaluate(&replayed.model, replayed.root)?;
@@ -747,7 +747,7 @@ mod tests {
             CadNode::EdgeTreatment { .. }
         ));
         let section = &document.as_ref().data[source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let proof = SourceRecovery::from_physical(source.id, &section.entities, &index, &kernel)
             .context("treated boss has no source proof")?;
         let rebuilt = kernel.evaluate(&candidate.model, candidate.root)?;

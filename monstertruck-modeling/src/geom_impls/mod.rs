@@ -1,8 +1,8 @@
 use crate::errors::Error;
 use crate::{
-    BoundingBox, Connector, EuclideanSpace, ExtrusionSurface, GeometricMapping, InnerSpace, Line,
-    Matrix3, Matrix4, Origin, Plane, Point3, Processor, Rad, RevolutionSurface, SquareMatrix,
-    ToSameGeometry, Transform, Transformed, TrimmedCurve, UnitCircle, Vector3, Zero,
+    AffinePoint, BoundingBox, Connector, ExtrusionSurface, GeometricMapping, GeometryTransform,
+    Line, Matrix3, Matrix4, Origin, Plane, Point3, Processor, RevolutionSurface, ToSameGeometry,
+    Transformed, TrimmedCurve, UnitCircle, Vector3, Zero,
 };
 use itertools::Itertools;
 use monstertruck_geometry::analytic_conic::{arc_through_three_points, circle_arc_transform};
@@ -15,7 +15,7 @@ pub fn circle_arc_by_three_points(
 ) -> std::result::Result<Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4>, Error> {
     let arc = arc_through_three_points(point0, point1, transit)
         .ok_or(Error::DegenerateCircularArcPoints)?;
-    Ok(circle_arc(point0, arc.center, arc.axis, Rad(arc.sweep)))
+    Ok(circle_arc(point0, arc.center, arc.axis, arc.sweep))
 }
 
 /// Constructs the unique circular arc that starts at `point0` with the
@@ -34,34 +34,34 @@ pub fn try_circle_arc_by_start_tangent(
     tangent: Vector3,
 ) -> std::result::Result<Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4>, Error> {
     let chord = point1 - point0;
-    if tangent.magnitude2().so_small() {
+    if tangent.norm_squared().so_small() {
         return Err(Error::DegenerateCircularArcTangent);
     }
     let tangent = tangent.normalize();
-    let axis_raw = tangent.cross(chord);
-    if axis_raw.magnitude2().so_small() {
+    let axis_raw = tangent.cross(&chord);
+    if axis_raw.norm_squared().so_small() {
         return Err(Error::CircularArcTangentParallelToChord);
     }
     let axis = axis_raw.normalize();
-    let to_origin = axis.cross(tangent);
-    let radius = chord.dot(chord) / (2.0 * chord.dot(to_origin));
+    let to_origin = axis.cross(&tangent);
+    let radius = chord.dot(&chord) / (2.0 * chord.dot(&to_origin));
     let origin = point0 + radius * to_origin;
     let (vec0, vec1) = (point0 - origin, point1 - origin);
-    let mut angle = f64::atan2(axis.dot(vec0.cross(vec1)), vec0.dot(vec1));
+    let mut angle = f64::atan2(axis.dot(&vec0.cross(&vec1)), vec0.dot(&vec1));
     if angle <= 0.0 {
         angle = 2.0f64.mul_add(PI, angle);
     }
-    Ok(circle_arc(point0, origin, axis, Rad(angle)))
+    Ok(circle_arc(point0, origin, axis, angle))
 }
 
 pub fn circle_arc(
     point: Point3,
     origin: Point3,
     axis: Vector3,
-    angle: Rad<f64>,
+    angle: f64,
 ) -> Processor<TrimmedCurve<UnitCircle<Point3>>, Matrix4> {
     let axis_trsf = circle_arc_transform(point, origin, axis);
-    let unit_arc = TrimmedCurve::new(UnitCircle::new(), (0.0, angle.0));
+    let unit_arc = TrimmedCurve::new(UnitCircle::new(), (0.0, angle));
     Processor::with_transform(unit_arc, axis_trsf)
 }
 
@@ -91,13 +91,13 @@ pub fn attach_plane(mut pts: Vec<Vec<Point3>>) -> Option<Plane> {
     let center = pts
         .iter()
         .flatten()
-        .fold(Point3::origin(), |sum, pt| sum + pt.to_vec())
+        .fold(Point3::origin(), |sum, pt| sum + pt.position_vector())
         / crate::usize_to_f64(point_count);
     let normal = pts
         .iter()
         .flat_map(|vec| vec.iter().circular_tuple_windows())
         .fold(Vector3::zero(), |sum, (p0, p1)| {
-            sum + (p0 - center).cross(p1 - center)
+            sum + (p0 - center).cross(&(p1 - center))
         });
     let n = if normal.so_small() {
         return None;
@@ -105,11 +105,11 @@ pub fn attach_plane(mut pts: Vec<Vec<Point3>>) -> Option<Plane> {
         normal.normalize()
     };
     let a = take_one_axis_by_normal(n);
-    let mat: Matrix4 = Matrix3::from_cols(a, n.cross(a), n).into();
-    let inverse = mat.invert()?;
+    let mat: Matrix4 = Matrix3::from_columns(&[a, n.cross(&a), n]).to_homogeneous();
+    let inverse = mat.try_inverse()?;
     pts.iter_mut()
         .flatten()
-        .for_each(|pt| *pt = inverse.transform_point(*pt));
+        .for_each(|pt| *pt = inverse.apply_point(*pt));
     let bnd_box: BoundingBox<Point3> = pts.iter().flatten().collect();
     let diag = bnd_box.diagonal();
     if !diag[2].so_small() {
@@ -180,7 +180,7 @@ where
 pub struct ArcConnector {
     pub origin: Point3,
     pub axis: Vector3,
-    pub angle: Rad<f64>,
+    pub angle: f64,
 }
 
 impl<C> Connector<Point3, C> for ArcConnector

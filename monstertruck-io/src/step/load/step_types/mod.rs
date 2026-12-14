@@ -23,13 +23,13 @@ use std::result::Result;
 use step_p21::{Holder, ast::Name, primitive::Logical, tables::PlaceHolder};
 
 use super::step_geometry::{
-    self, BsplineCurve, BsplineSurface, Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface,
-    EuclideanSpace, Homogeneous, InnerSpace, IntersectionCurve, Invertible, KERNEL_EPSILON,
-    KnotVector, Matrix3, Matrix4, NurbsCurve, NurbsSurface, Origin, Point2, Point3, PolylineCurve,
-    Processor, RevolutionSurface, SearchNearestParameter, Sphere, SquareMatrix,
+    self, AffinePoint, BsplineCurve, BsplineSurface, Conic2D, Conic3D, Curve2D, Curve3D,
+    ElementarySurface, GeometryTransform, Homogeneous, IntersectionCurve, Invertible,
+    KERNEL_EPSILON, KnotVector, Matrix3, Matrix4, NurbsCurve, NurbsSurface, Origin, Point2, Point3,
+    PolylineCurve, Processor, RevolutionSurface, SearchNearestParameter, Sphere,
     StepConvertingError, StepExtrusionSurface, StepRevolutionSurface, Surface, SweepSurface,
-    Tolerance, Torus, Transform, Transformed, TrimmedCurve, UnitCircle, UnitHyperbola,
-    UnitParabola, Vector2, Vector3, Vector4, Zero,
+    Tolerance, Torus, Transformed, TrimmedCurve, UnitCircle, UnitHyperbola, UnitParabola, Vector2,
+    Vector3, Vector4, Zero,
 };
 use super::{StepModelSpace, Table};
 
@@ -45,17 +45,16 @@ pub use product::*;
 pub use surface::*;
 pub use topology::*;
 
-/// Undefined structures are parsed into this.
+/// Type identity of an unhandled entity; the source AST retains its payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Holder)]
 #[holder(table = Table)]
-#[holder(field = dummy)]
+#[holder(field = opaque)]
 #[holder(generate_deserialize)]
-pub struct Dummy {
-    pub record: String,
-    pub is_simple: bool,
+pub struct OpaqueEntity {
+    pub entity_type: String,
 }
 
-impl Eq for DummyHolder {}
+impl Eq for OpaqueEntityHolder {}
 
 /// Many geometric and topological elements are contained within this entity's child classes.
 /// Since it is essentially an `Any` type, one must manually map the reference according to the context.
@@ -135,7 +134,7 @@ pub struct DefinitionalRepresentation {
     #[holder(use_place_holder)]
     representation_item: Vec<CurveAny>,
     #[holder(use_place_holder)]
-    context_of_items: Dummy,
+    context_of_items: OpaqueEntity,
 }
 
 /// `pcurve`
@@ -190,9 +189,13 @@ pub enum PcurveOrSurface {
 
 /// `preferred_surface_representation`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PreferredSurfaceCurveRepresentation {
+    #[serde(rename = "CURVE_3D")]
     Curve3D,
+    #[serde(rename = "PCURVE_S1")]
     PcurveS1,
+    #[serde(rename = "PCURVE_S2")]
     PcurveS2,
 }
 
