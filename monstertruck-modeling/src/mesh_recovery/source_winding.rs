@@ -37,6 +37,47 @@ pub fn repair_source_winding(
     mesh: &PolygonMesh,
 ) -> Result<SourceWindingRepair<'_>, MeshRecoveryError> {
     let (_, polygons) = welded_source_polygons(mesh)?;
+    let plan = winding_plan(&polygons);
+    Ok(SourceWindingRepair {
+        mesh: plan.apply_mesh(mesh),
+        reversed_polygons: plan.reversed_polygons,
+        unresolved_polygons: plan.unresolved_polygons,
+    })
+}
+
+/// Winding constraints depend only on the exactly welded polygon cycles.
+/// Keep their solution independent of materializing a corrected mesh.
+#[derive(Default)]
+pub(super) struct WindingPlan {
+    pub(super) reversed_polygons: Vec<usize>,
+    pub(super) unresolved_polygons: Vec<usize>,
+}
+
+impl WindingPlan {
+    pub(super) fn apply<'a, T: 'a>(&self, cycles: impl IntoIterator<Item = &'a mut [T]>) {
+        let mut reversed = self.reversed_polygons.iter().copied().peekable();
+        for (id, cycle) in cycles.into_iter().enumerate() {
+            let Some(&next) = reversed.peek() else { break };
+            if next == id {
+                // Keep the first corner: even a nonplanar polygon retains
+                // exactly the same fan triangles, with opposite orientation.
+                cycle[1..].reverse();
+                let _ = reversed.next();
+            }
+        }
+    }
+
+    pub(super) fn apply_mesh<'a>(&self, mesh: &'a PolygonMesh) -> Cow<'a, PolygonMesh> {
+        if self.reversed_polygons.is_empty() {
+            return Cow::Borrowed(mesh);
+        }
+        let mut fixed = mesh.clone();
+        self.apply(fixed.face_iter_mut());
+        Cow::Owned(fixed)
+    }
+}
+
+pub(super) fn winding_plan(polygons: &[Vec<usize>]) -> WindingPlan {
     let incidence = source_edge_incidence(polygons.iter().map(Vec::as_slice));
     let mut seeds = Vec::new();
     for uses in incidence.values() {
@@ -47,13 +88,9 @@ pub fn repair_source_winding(
             seeds.push(a.0);
         }
     }
-    let mut report = SourceWindingRepair {
-        mesh: Cow::Borrowed(mesh),
-        reversed_polygons: Vec::new(),
-        unresolved_polygons: Vec::new(),
-    };
+    let mut report = WindingPlan::default();
     if seeds.is_empty() {
-        return Ok(report);
+        return report;
     }
 
     // Only regular two-use edges constrain orientation. Ambiguous uses
@@ -119,20 +156,7 @@ pub fn repair_source_winding(
     }
     report.reversed_polygons.sort_unstable();
     report.unresolved_polygons.sort_unstable();
-    if !report.reversed_polygons.is_empty() {
-        let mut fixed = mesh.clone();
-        let mut reversed = report.reversed_polygons.iter().copied().peekable();
-        for (id, face) in fixed.face_iter_mut().enumerate() {
-            if reversed.peek() == Some(&id) {
-                // Keep the first corner: even a nonplanar polygon retains
-                // exactly the same fan triangles, with opposite orientation.
-                face[1..].reverse();
-                let _ = reversed.next();
-            }
-        }
-        report.mesh = Cow::Owned(fixed);
-    }
-    Ok(report)
+    report
 }
 
 #[cfg(test)]

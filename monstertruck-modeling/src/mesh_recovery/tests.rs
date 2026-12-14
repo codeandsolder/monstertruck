@@ -591,6 +591,20 @@ fn oriented_area_retains_subtraction_and_product_tails() {
     let c = Point3::new(1.0, 2.0, 0.0);
     let area = super::seams::oriented_triangle_area(a, b, c);
     assert_eq!(area, crate::Vector3::new(0.0, 0.0, -1.0));
+
+    // The full evidence path must use the same robust area, rather than
+    // recomputing a rounded cross product that loses the entire facet.
+    let source = mesh(
+        &[[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]],
+        &[[0, 1, 2]],
+    );
+    let evidence =
+        super::analyze_mesh_evidence(&source, super::EvidenceOptions::default()).unwrap();
+    assert_eq!(evidence.planar_supports.len(), 1);
+    assert_eq!(
+        evidence.planar_supports[0].area.to_bits(),
+        0.5_f64.to_bits()
+    );
 }
 
 /// Refine a triangular source facet without changing its planar geometry.

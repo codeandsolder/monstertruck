@@ -149,9 +149,9 @@ impl SplineExtrusionSupport {
         } else {
             [0.0; 3]
         };
-        let (control_points_mm, profile_weights): (Vec<_>, Vec<_>) = carrier
-            .curve
-            .control_points()
+        let points = carrier.curve.control_points();
+        let normalized_weights = normalize_weights(points.iter().map(|p| p.w))?;
+        let control_points_mm = points
             .iter()
             .map(|p| {
                 let point = [
@@ -159,12 +159,9 @@ impl SplineExtrusionSupport {
                     p.y / p.w + translation[1],
                     p.z / p.w + translation[2],
                 ];
-                point.iter().all(|v| v.is_finite()).then_some((point, p.w))
+                point.iter().all(|v| v.is_finite()).then_some(point)
             })
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .unzip();
-        let normalized_weights = normalize_weights(profile_weights)?;
+            .collect::<Option<Vec<_>>>()?;
         let weights = normalized_weights
             .iter()
             .any(|w| w.to_bits() != 1.0_f64.to_bits())
@@ -1191,19 +1188,20 @@ fn control_points_3d(
     .then_some(points)
 }
 
-fn normalize_weights(weights: Vec<f64>) -> Option<Vec<f64>> {
-    let scale = *weights.first()?;
+/// Choose the first positive homogeneous weight as the common projective
+/// gauge. Reject missing or unrepresentable positive normalized weights.
+pub fn normalize_weights(weights: impl IntoIterator<Item = f64>) -> Option<Vec<f64>> {
+    let mut weights = weights.into_iter();
+    let scale = weights.next()?;
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let normalized = weights
-        .into_iter()
-        .map(|weight| weight / scale)
-        .collect::<Vec<_>>();
-    normalized
-        .iter()
-        .all(|weight| weight.is_finite() && *weight > 0.0)
-        .then_some(normalized)
+    std::iter::once(Some(1.0))
+        .chain(weights.map(|weight| {
+            let normalized = weight / scale;
+            (normalized.is_finite() && normalized > 0.0).then_some(normalized)
+        }))
+        .collect()
 }
 
 pub fn axis2_placement_3d(
@@ -1499,6 +1497,21 @@ mod tests {
             assert!((cone.reference_radius_mm - 0.5).abs() < 1e-12);
         }
         Ok(())
+    }
+
+    #[test]
+    fn rational_weight_gauge_is_scale_invariant_and_requires_positive_finite_ratios() {
+        for scale in [1.0e-200, 1.0, 1.0e200] {
+            let weights = [scale, 2.0 * scale, 0.5 * scale];
+            assert_eq!(normalize_weights(weights), Some(vec![1.0, 2.0, 0.5]));
+        }
+        assert!(normalize_weights([]).is_none());
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(normalize_weights([invalid, 1.0]).is_none());
+            assert!(normalize_weights([1.0, invalid]).is_none());
+        }
+        assert!(normalize_weights([1.0e-300, 1.0e300]).is_none());
+        assert!(normalize_weights([1.0e300, 1.0e-300]).is_none());
     }
 
     #[test]

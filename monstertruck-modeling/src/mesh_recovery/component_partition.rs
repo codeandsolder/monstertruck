@@ -6,14 +6,14 @@
 
 use super::{
     MeshRecoveryError,
-    component_groups::Groups,
     evidence::{SourceProvenance, separate_closed_components},
     input_polygon_from_ids, welded_source_polygons,
 };
 use crate::{KERNEL_EPSILON, Point3};
+use monstertruck_core::disjoint_set::DenseDisjointSet;
 use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
 use rustc_hash::FxHashMap;
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
 
 /// A geometry-only recovery partition with original polygon provenance.
 #[derive(Debug)]
@@ -30,22 +30,18 @@ pub struct RecoveryMeshComponent<'a> {
 }
 
 pub(super) fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut groups = Groups::new(polygons.len());
+    let mut groups = DenseDisjointSet::new(polygons.len());
     let mut owner = vec![None; vertex_count];
     for (id, polygon) in polygons.iter().enumerate() {
         for &vertex in polygon {
             if let Some(first) = owner[vertex] {
-                groups.join(first, id);
+                groups.union(first, id);
             } else {
                 owner[vertex] = Some(id);
             }
         }
     }
-    let mut members = BTreeMap::<usize, Vec<usize>>::new();
-    for id in 0..polygons.len() {
-        members.entry(groups.root(id)).or_default().push(id);
-    }
-    members.into_values().collect()
+    groups.components()
 }
 
 // A collapsed or otherwise invalid source facet may need the other
@@ -57,6 +53,7 @@ pub(super) fn certified_partition(
     polygons: &[Vec<usize>],
     uncertainty: f64,
 ) -> Vec<(Vec<usize>, bool)> {
+    let original_position_count = positions.len();
     let mut measured = Vec::new();
     let mut provenance = SourceProvenance::empty(polygons.len());
     let mut unresolved = Vec::new();
@@ -92,6 +89,10 @@ pub(super) fn certified_partition(
             unresolved.extend(original);
         }
     }
+    // Contact separation only appends coordinate-identical proof vertices.
+    // The returned groups reference original polygons, so the proof-only
+    // positions must not leak into the caller's original geometry.
+    positions.truncate(original_position_count);
     partitions.sort_unstable_by_key(|(ids, _)| ids[0]);
     if !unresolved.is_empty() || partitions.is_empty() {
         unresolved.sort_unstable();
@@ -100,7 +101,14 @@ pub(super) fn certified_partition(
     partitions
 }
 
-fn compact_mesh(positions: &[Point3], polygons: &[Vec<usize>], ids: &[usize]) -> PolygonMesh {
+// A compact canonical source, not a second polygon mesh. The source
+// coordinate table is already exactly welded, and a sorted subsequence
+// preserves the face-order provenance used by the public mesh interface.
+fn compact_source(
+    positions: &[Point3],
+    polygons: &[Vec<usize>],
+    ids: &[usize],
+) -> (Vec<Point3>, Vec<Vec<usize>>) {
     let mut members = ids
         .iter()
         .flat_map(|&id| polygons[id].iter().copied())
@@ -113,22 +121,48 @@ fn compact_mesh(positions: &[Point3], polygons: &[Vec<usize>], ids: &[usize]) ->
         .enumerate()
         .map(|(local, global)| (global, local))
         .collect::<FxHashMap<_, _>>();
-    let faces = Faces::from_iter(ids.iter().map(|&id| {
-        polygons[id]
-            .iter()
-            .map(|vertex| remap[vertex])
-            .collect::<Vec<_>>()
-    }));
-    // Each index was allocated together with its position. The original
-    // polygon order is already triangles, quads, then remaining n-gons;
-    // a sorted subsequence therefore retains the original local mapping.
-    PolygonMesh::new_unchecked(
-        StandardAttributes {
-            positions: local_positions,
-            ..Default::default()
-        },
-        faces,
-    )
+    let local_polygons = ids
+        .iter()
+        .map(|&id| polygons[id].iter().map(|vertex| remap[vertex]).collect())
+        .collect();
+    (local_positions, local_polygons)
+}
+
+pub(super) struct WeldedRecoveryComponent {
+    pub(super) positions: Vec<Point3>,
+    pub(super) polygons: Vec<Vec<usize>>,
+    pub(super) original_polygons: Vec<usize>,
+    pub(super) independently_closed: bool,
+}
+
+// Visit independent canonical components without creating intermediary
+// meshes. Preserve all original welded positions when no split is needed,
+// exactly as a subsequent full-source ingestion would have done.
+pub(super) fn partition_welded_source(
+    mut positions: Vec<Point3>,
+    mut polygons: Vec<Vec<usize>>,
+    uncertainty: f64,
+) -> impl ExactSizeIterator<Item = WeldedRecoveryComponent> {
+    let partitions = certified_partition(&mut positions, &polygons, uncertainty);
+    let whole = partitions.len() == 1;
+    partitions
+        .into_iter()
+        .map(move |(original_polygons, independently_closed)| {
+            let (positions, polygons) = if whole {
+                (
+                    std::mem::take(&mut positions),
+                    std::mem::take(&mut polygons),
+                )
+            } else {
+                compact_source(&positions, &polygons, &original_polygons)
+            };
+            WeldedRecoveryComponent {
+                positions,
+                polygons,
+                original_polygons,
+                independently_closed,
+            }
+        })
 }
 
 /// Separate independently closed source components before global carrier
@@ -151,26 +185,28 @@ pub fn partition_recovery_mesh(
     if !source_position_uncertainty.is_finite() || source_position_uncertainty < 0.0 {
         return Err(MeshRecoveryError::InvalidTolerance);
     }
-    let (mut positions, polygons) = welded_source_polygons(mesh)?;
-    let mut partitions =
-        certified_partition(&mut positions, &polygons, source_position_uncertainty);
-    if partitions.len() == 1 {
-        let (original_polygons, independently_closed) = partitions.remove(0);
-        return Ok(vec![RecoveryMeshComponent {
-            mesh: Cow::Borrowed(mesh),
-            original_polygons,
-            independently_closed,
-        }]);
-    }
+    let (positions, polygons) = welded_source_polygons(mesh)?;
+    let partitions = partition_welded_source(positions, polygons, source_position_uncertainty);
+    let whole = partitions.len() == 1;
     Ok(partitions
-        .into_iter()
-        .map(
-            |(original_polygons, independently_closed)| RecoveryMeshComponent {
-                mesh: Cow::Owned(compact_mesh(&positions, &polygons, &original_polygons)),
-                original_polygons,
-                independently_closed,
+        .map(|part| RecoveryMeshComponent {
+            mesh: if whole {
+                Cow::Borrowed(mesh)
+            } else {
+                // Each index was allocated together with its position. The
+                // original polygon order is triangles, quads, then remaining
+                // n-gons; a sorted subsequence retains the local mapping.
+                Cow::Owned(PolygonMesh::new_unchecked(
+                    StandardAttributes {
+                        positions: part.positions,
+                        ..Default::default()
+                    },
+                    Faces::from_iter(part.polygons),
+                ))
             },
-        )
+            original_polygons: part.original_polygons,
+            independently_closed: part.independently_closed,
+        })
         .collect())
 }
 

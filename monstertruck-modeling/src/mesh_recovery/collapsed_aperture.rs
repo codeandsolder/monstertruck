@@ -5,9 +5,9 @@
 
 use super::{
     AnalyticRecoveryError, EdgeIncidence, MeshRecoveryError, NativeComponentReport,
-    NativeMeshRecovery, NativeRecoveryOptions, candidate_mesh::assemble, input_polygon_from_ids,
-    partition_recovery_mesh, recover_native_mesh, signed_polygon_volume, source_edge_incidence,
-    welded_source_polygons,
+    NativeMeshRecovery, NativeRecoveryOptions, candidate_mesh::assemble,
+    component_partition::certified_partition, input_polygon_from_ids, recover_native_mesh,
+    signed_polygon_volume, source_edge_incidence, welded_source_polygons,
 };
 use crate::{KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
@@ -173,29 +173,27 @@ struct Contact {
 
 impl Source {
     fn new(mesh: &PolygonMesh) -> Result<Self, MeshRecoveryError> {
-        let (positions, polygons) = welded_source_polygons(mesh)?;
+        let (mut positions, polygons) = welded_source_polygons(mesh)?;
         let incidence = source_edge_incidence(polygons.iter().map(Vec::as_slice));
-        let parts = partition_recovery_mesh(mesh, 0.0)?;
+        let parts = certified_partition(&mut positions, &polygons, 0.0);
         let mut components = Vec::with_capacity(parts.len());
         let mut volumes = Vec::with_capacity(parts.len());
         let mut owner = vec![usize::MAX; polygons.len()];
-        for (id, part) in parts.into_iter().enumerate() {
-            for &polygon in &part.original_polygons {
+        for (id, (original_polygons, independently_closed)) in parts.into_iter().enumerate() {
+            for &polygon in &original_polygons {
                 owner[polygon] = id;
             }
             volumes.push(
-                part.independently_closed
+                independently_closed
                     .then(|| {
                         signed_polygon_volume(
                             &positions,
-                            part.original_polygons
-                                .iter()
-                                .map(|&i| polygons[i].as_slice()),
+                            original_polygons.iter().map(|&i| polygons[i].as_slice()),
                         )
                     })
                     .flatten(),
             );
-            components.push(part.original_polygons);
+            components.push(original_polygons);
         }
         Ok(Self {
             positions,
