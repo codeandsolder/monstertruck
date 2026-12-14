@@ -10,7 +10,7 @@ fn thin_boss(wires: Vec<Wire>, x: f64, y: f64) -> Result<Solid> {
     )?;
     Ok(builder::transformed(
         &boss,
-        Matrix4::from_translation(Vector3::new(x, y, 0.69999)),
+        Matrix4::new_translation(&Vector3::new(x, y, 0.69999)),
     ))
 }
 
@@ -42,7 +42,7 @@ fn union_with_exact_step_redox_glyph_keeps_host() -> Result<()> {
     )?;
     let host = builder::transformed(
         &host,
-        Matrix4::from_translation(Vector3::new(-6.0, -6.0, 0.0)),
+        Matrix4::new_translation(&Vector3::new(-6.0, -6.0, 0.0)),
     );
     let wire = GLYPH_WIRE.build();
     let feature = thin_boss(vec![wire], 2.811_769_740_903_599_3, 4.551_081_467_681_285)?;

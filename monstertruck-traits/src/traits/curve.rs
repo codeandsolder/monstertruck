@@ -5,7 +5,7 @@ use super::{
 use monstertruck_core::{
     assert_near,
     bounding_box::BoundingBox,
-    cgmath64::{Point2, Point3, Vector2, Vector3},
+    math::{Point2, Point3, Vector2, Vector3},
     tolerance::{KERNEL_EPSILON, Tolerance},
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -28,6 +28,19 @@ pub trait ParametricCurve: Clone {
     fn derivative(&self, t: f64) -> Self::Vector;
     /// Returns `d²P/dt²` -- the second derivative at `t`.
     fn derivative_2(&self, t: f64) -> Self::Vector;
+    /// Evaluate the point and tangent together, sharing representation-specific work.
+    #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) {
+        (self.evaluate(t), self.derivative(t))
+    }
+    /// Evaluate the point, tangent and second derivative together.
+    #[inline]
+    fn evaluate_with_second_derivatives(
+        &self,
+        t: f64,
+    ) -> (Self::Point, Self::Vector, Self::Vector) {
+        (self.evaluate(t), self.derivative(t), self.derivative_2(t))
+    }
     /// Returns the `n`-th derivative `dⁿP/dtⁿ` at `t`.
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector;
     /// Returns all derivatives at parameter `t` with order `0..=n`.
@@ -98,6 +111,17 @@ impl<C: ParametricCurve> ParametricCurve for &C {
     #[inline]
     fn derivative_2(&self, t: f64) -> Self::Vector { (*self).derivative_2(t) }
     #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) {
+        (*self).evaluate_with_first_derivative(t)
+    }
+    #[inline]
+    fn evaluate_with_second_derivatives(
+        &self,
+        t: f64,
+    ) -> (Self::Point, Self::Vector, Self::Vector) {
+        (*self).evaluate_with_second_derivatives(t)
+    }
+    #[inline]
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector { (*self).derivative_n(n, t) }
     #[inline]
     fn derivatives(&self, n: usize, t: f64) -> CurveDerivatives<Self::Vector> {
@@ -130,6 +154,17 @@ impl<C: ParametricCurve> ParametricCurve for Box<C> {
     fn derivative(&self, t: f64) -> Self::Vector { (**self).derivative(t) }
     #[inline]
     fn derivative_2(&self, t: f64) -> Self::Vector { (**self).derivative_2(t) }
+    #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) {
+        (**self).evaluate_with_first_derivative(t)
+    }
+    #[inline]
+    fn evaluate_with_second_derivatives(
+        &self,
+        t: f64,
+    ) -> (Self::Point, Self::Vector, Self::Vector) {
+        (**self).evaluate_with_second_derivatives(t)
+    }
     #[inline]
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector { (**self).derivative_n(n, t) }
     #[inline]

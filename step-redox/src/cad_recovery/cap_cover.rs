@@ -222,7 +222,7 @@ mod tests {
                 report.kernel_recovery_failures
             );
             // Exercise cap coverage independently of competing exact families.
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let source = SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .ok_or_else(|| anyhow::anyhow!("source boundary unsupported"))?;
             let fragment = recover(&source, None)?

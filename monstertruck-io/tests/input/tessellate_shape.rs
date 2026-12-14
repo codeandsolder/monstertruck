@@ -83,7 +83,7 @@ fn spherical_cap_seam_preserves_curved_face() {
                         (point.x.hypot(point.y).hypot(point.z) - radius).abs() <= KERNEL_EPSILON
                     );
                 }
-                area = (b - a).cross(c - a).magnitude().mul_add(0.5, area);
+                area = (b - a).cross(&(c - a)).norm().mul_add(0.5, area);
             }
             assert!((minimum - (radius - height)).abs() <= KERNEL_EPSILON);
             assert!((maximum - radius).abs() <= KERNEL_EPSILON);

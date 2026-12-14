@@ -1,15 +1,15 @@
 use super::{entity_ref, entity_ref_list, list_params, numeric_value};
 use crate::instances::StyleRef;
 use crate::math3::{add, cross, dot, norm, scale};
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
-    rewrite_entity_refs, set_entity_id, simple_record, simple_record_mut, visit_entity_refs,
-};
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    rewrite_entity_refs, set_entity_id, simple_record, simple_record_mut, visit_entity_refs,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Traversal {

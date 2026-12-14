@@ -5,7 +5,6 @@ use super::{
 };
 use crate::step::load::{GeometricCurveSet, GeometricSetSelect};
 use crate::step::save::{ConstStepLength, IndexSliceDisplay, LinearRevolutionFrame, StepLength};
-use monstertruck_geometry::prelude::SquareMatrix;
 
 impl save::StepFormat for SurfaceCurveAssociatedGeometry {
     fn fmt(&self, idx: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -218,13 +217,13 @@ impl save::StepFormat for GeometricCurveSet {
 mod cone_serialization_tests {
     use super::*;
     use crate::step::save::StepDisplay;
-    use monstertruck_geometry::prelude::{InnerSpace, Line, RevolutionSurface, Vector3};
+    use monstertruck_geometry::prelude::{Line, RevolutionSurface, Vector3};
 
     fn cone(p: Point3, direction: Vector3, transform: Matrix4) -> ConicalSurface {
         let local = RevolutionSurface::by_revolution(
             Line(p, p + direction),
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
         );
         Processor::with_transform(local, transform)
     }
@@ -275,12 +274,12 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         let original = cone(
             Point3::new(0.3302, 0.0, 0.0),
             Vector3::new(0.6, 0.0, 1.0),
-            Matrix4::from_scale(1.0),
+            Matrix4::new_scaling(1.0),
         );
         let converted = cone(
             Point3::new(0.3302, 0.0, 0.0),
             Vector3::new(0.6, 0.0, 1.0),
-            Matrix4::from_scale(0.1),
+            Matrix4::new_scaling(0.1),
         );
         let orig = source_linear_frame(&original).expect("circular source cone");
         let scaled = source_linear_frame(&converted).expect("scaled circular source cone");
@@ -301,7 +300,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         let transformed = cone(
             Point3::new(0.0, 0.3302, 0.4),
             Vector3::new(0.0, 0.6, 1.0),
-            Matrix4::from_nonuniform_scale(0.1, 0.1, 0.2),
+            Matrix4::new_nonuniform_scaling(&Vector3::new(0.1, 0.1, 0.2)),
         );
         let frame = source_linear_frame(&transformed).expect("circular cone with axial stretch");
         assert!((frame.radius - 0.03302).abs() < 1.0e-14);
@@ -313,10 +312,10 @@ ENDSEC;\nEND-ISO-10303-21;\n"
     fn cone_export_accepts_equivalent_nonunit_homogeneous_weight() {
         let point = Point3::new(0.3302, 0.0, 0.4);
         let generator = Vector3::new(0.6, 0.0, 1.0);
-        let mut transform = Matrix4::from_scale(0.1);
-        transform.w.x = 1.3;
-        transform.w.y = -0.4;
-        transform.w.z = 2.0;
+        let mut transform = Matrix4::new_scaling(0.1);
+        transform[(0, 3)] = 1.3;
+        transform[(1, 3)] = -0.4;
+        transform[(2, 3)] = 2.0;
         let affine = cone(point, generator, transform);
         let expected = source_linear_frame(&affine).expect("affine cone");
         for homogeneous_scale in [2.0, -3.0] {
@@ -324,11 +323,10 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             let scaled = source_linear_frame(&equivalent).expect("same affine cone");
             assert!((scaled.radius - expected.radius).abs() < 1.0e-14);
             assert!((scaled.semi_angle - expected.semi_angle).abs() < 1.0e-14);
-            assert!((scaled.location - expected.location).magnitude() < 1.0e-14);
-            assert!((scaled.axis.normalize() - expected.axis.normalize()).magnitude() < 1.0e-14);
+            assert!((scaled.location - expected.location).norm() < 1.0e-14);
+            assert!((scaled.axis.normalize() - expected.axis.normalize()).norm() < 1.0e-14);
             assert!(
-                (scaled.reference.normalize() - expected.reference.normalize()).magnitude()
-                    < 1.0e-14
+                (scaled.reference.normalize() - expected.reference.normalize()).norm() < 1.0e-14
             );
         }
     }
@@ -337,16 +335,16 @@ ENDSEC;\nEND-ISO-10303-21;\n"
     fn exact_cone_export_rejects_projective_and_nonfinite_matrices() {
         let point = Point3::new(0.3302, 0.0, 0.4);
         let generator = Vector3::new(0.6, 0.0, 1.0);
-        let mut projective = Matrix4::from_scale(1.0);
-        projective.x.w = 1.0e-14;
+        let mut projective = Matrix4::new_scaling(1.0);
+        projective[(3, 0)] = 1.0e-14;
         assert!(source_linear_frame(&cone(point, generator, projective)).is_none());
 
-        let mut nonfinite_translation = Matrix4::from_scale(1.0);
-        nonfinite_translation.w.x = f64::INFINITY;
+        let mut nonfinite_translation = Matrix4::new_scaling(1.0);
+        nonfinite_translation[(0, 3)] = f64::INFINITY;
         assert!(source_linear_frame(&cone(point, generator, nonfinite_translation)).is_none());
 
-        let mut zero_weight = Matrix4::from_scale(1.0);
-        zero_weight.w.w = 0.0;
+        let mut zero_weight = Matrix4::new_scaling(1.0);
+        zero_weight[(3, 3)] = 0.0;
         assert!(source_linear_frame(&cone(point, generator, zero_weight)).is_none());
     }
 
@@ -355,14 +353,14 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         let uneven = cone(
             Point3::new(0.3302, 0.0, 0.0),
             Vector3::new(0.6, 0.0, 1.0),
-            Matrix4::from_nonuniform_scale(0.1, 0.2, 0.1),
+            Matrix4::new_nonuniform_scaling(&Vector3::new(0.1, 0.2, 0.1)),
         );
         assert!(source_linear_frame(&uneven).is_none());
 
         let skew = cone(
             Point3::new(0.3302, 0.0, 0.0),
             Vector3::new(0.6, 0.1, 1.0),
-            Matrix4::from_scale(0.1),
+            Matrix4::new_scaling(0.1),
         );
         assert!(source_linear_frame(&skew).is_none());
     }

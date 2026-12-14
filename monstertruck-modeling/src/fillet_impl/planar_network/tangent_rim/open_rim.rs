@@ -3,9 +3,9 @@
 //! transaction to replace both rails, shorten the original terminal edges,
 //! and share the certified section with the unchanged planar carrier.
 use super::{
-    ANGULAR, Curve, Edge, EdgeId, Incidence, InnerSpace, Junction, KERNEL_EPSILON, Map, Patch,
-    Point3, RimEdge, RimOffsets, Set, Shell, Side, Surface, Vector3, Vertex, builder, line_axis,
-    replace_faces, tangent_junction, trim_generators,
+    ANGULAR, Curve, Edge, EdgeId, Incidence, Junction, KERNEL_EPSILON, Map, Patch, Point3, RimEdge,
+    RimOffsets, Set, Shell, Side, Surface, Vector3, Vertex, builder, line_axis, replace_faces,
+    tangent_junction, trim_generators,
 };
 use monstertruck_geometry::analytic_torus_plane_section::TorusPlaneSection;
 use std::f64::consts::TAU;
@@ -30,13 +30,13 @@ fn shorter_line(edge: &Edge, old: &Vertex, new: &Vertex) -> Option<Edge> {
     line_axis(edge)?;
     let (other, front) = other_vertex(edge, old)?;
     let delta = other.point() - old.point();
-    let length = delta.magnitude();
+    let length = delta.norm();
     let direction = delta / length;
     let offset = new.point() - old.point();
-    let station = offset.dot(direction);
+    let station = offset.dot(&direction);
     if station <= KERNEL_EPSILON
         || station >= length - KERNEL_EPSILON
-        || (offset - direction * station).magnitude() > KERNEL_EPSILON
+        || (offset - direction * station).norm() > KERNEL_EPSILON
     {
         return None;
     }
@@ -65,7 +65,7 @@ fn combine_shortened(original: &Edge, a: &Edge, b: &Edge) -> Option<Edge> {
     let front = choose(old_front, a.absolute_front(), b.absolute_front())?;
     let back = choose(old_back, a.absolute_back(), b.absolute_back())?;
     let direction = (old_back.point() - old_front.point()).normalize();
-    if (back.point() - front.point()).dot(direction) <= KERNEL_EPSILON {
+    if (back.point() - front.point()).dot(&direction) <= KERNEL_EPSILON {
         return None;
     }
     Some(builder::line(&front, &back))
@@ -84,15 +84,15 @@ fn cap_contact(
     line_axis(edge)?;
     let (other, _) = other_vertex(edge, vertex)?;
     let delta = other.point() - vertex.point();
-    let length = delta.magnitude();
+    let length = delta.norm();
     let axis = delta / length;
-    if axis.dot(normal).abs() > ANGULAR {
+    if axis.dot(&normal).abs() > ANGULAR {
         return None;
     }
     let radial = vertex.point() - center;
-    let projection = radial.dot(axis);
+    let projection = radial.dot(&axis);
     let perpendicular = radial - axis * projection;
-    let discriminant = radius.mul_add(radius, -perpendicular.magnitude2());
+    let discriminant = radius.mul_add(radius, -perpendicular.norm_squared());
     if !discriminant.is_finite() || discriminant <= 0. {
         return None;
     }
@@ -183,12 +183,12 @@ fn terminal(
     // axis. This admits arbitrary axial plane offsets, including planes
     // through the axis; oblique terminated side curves need a separate
     // finite conic-trimming transaction.
-    if plane.normal().dot(normal).abs() > ANGULAR {
+    if plane.normal().dot(&normal).abs() > ANGULAR {
         return None;
     }
     let cap_edge = cap_edge?;
     let side_edge = side_edge?;
-    if line_axis(side_edge)?.cross(normal).magnitude() > ANGULAR {
+    if line_axis(side_edge)?.cross(&normal).norm() > ANGULAR {
         return None;
     }
     let cap_vertex = Vertex::new(cap_contact(cap_edge, vertex, center, major, normal)?);
@@ -211,7 +211,7 @@ fn terminal(
     if branch != other_branch || (sweep.abs() - std::f64::consts::FRAC_PI_2).abs() > ANGULAR {
         return None;
     }
-    let section = if (center - plane.origin()).dot(plane.normal()).abs() <= KERNEL_EPSILON {
+    let section = if (center - plane.origin()).dot(&plane.normal()).abs() <= KERNEL_EPSILON {
         // An axial plane through the axis really is a meridian circle.
         // Keep the exact rational arc rather than approximating it.
         builder::try_circle_arc(

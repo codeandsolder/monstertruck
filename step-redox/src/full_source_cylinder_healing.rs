@@ -15,15 +15,15 @@ use crate::{
     },
     source_edge_locus::StepEdge,
     step_entities::{enumeration_bool, simple_parameters_mut},
-    step_graph::{build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs},
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, bail};
-use monstertruck_geometry::prelude::{InnerSpace, Matrix4, Point3, Transformed};
+use monstertruck_geometry::prelude::{Matrix4, Point3, Transformed};
 use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
+use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs};
 
 /// Explicit request to heal a particular source edge in its own solid.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -86,7 +86,7 @@ fn verify_scope(
             continue;
         }
         if let Some(record) =
-            crate::step_graph::indexed_entity(id, &source.entities, index).and_then(simple_record)
+            step_p21::graph::indexed_entity(id, &source.entities, index).and_then(simple_record)
         {
             let outside = match record.name.as_str() {
                 "ADVANCED_FACE" | "FACE_SURFACE" => {
@@ -201,8 +201,7 @@ fn serialized_control_error(
         ]
         .into_iter()
         .fold(1.0_f64, f64::max);
-        let deviation =
-            (64.0 * f64::EPSILON).mul_add(coordinate_scale, (actual - expected).magnitude());
+        let deviation = (64.0 * f64::EPSILON).mul_add(coordinate_scale, (actual - expected).norm());
         if !deviation.is_finite() {
             bail!("nonfinite serialized leader coordinates");
         }
@@ -224,7 +223,7 @@ fn native_entities(section: &DataSection, prepared: &PreparedRepair) -> Result<N
     if !inverse_scale.is_finite() || inverse_scale <= 0.0 {
         bail!("invalid coordinate conversion for finite STEP leader");
     }
-    leader.transform_by(Matrix4::from_scale(inverse_scale));
+    leader.transform_by(Matrix4::new_scaling(inverse_scale));
     let first = usize::try_from(leader_id)?;
     let [primary, secondary] = prepared.surfaces;
     let fragment = format!(
@@ -455,7 +454,7 @@ mod tests {
                     .evaluate(candidate.arc.sweep() * t)
                     .context("bad analytical reference")?;
                 assert!(
-                    (leader.evaluate((hi - lo).mul_add(t, lo)) - reference).magnitude()
+                    (leader.evaluate((hi - lo).mul_add(t, lo)) - reference).norm()
                         <= repair.leader_error_upper_mm
                 );
             }

@@ -2,12 +2,12 @@ use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{
     add, canonical_direction, cross, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
 };
-use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 mod miter;
 

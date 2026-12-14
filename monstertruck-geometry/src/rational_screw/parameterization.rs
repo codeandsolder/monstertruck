@@ -81,7 +81,7 @@ mod tests {
     fn exact_screw_azimuth_and_axial_registration_matches_rational_curve() -> anyhow::Result<()> {
         let origin = Point3::new(0.1, 2.0, -0.5);
         let axis = Vector3::new(1.0, 2.0, -3.0).normalize();
-        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let radial = axis.cross(&Vector3::x()).normalize();
         for angle in [-17.2, 17.2] {
             for travel in [-3.6, 3.6] {
                 let motion = RationalScrewMotion::new(origin, axis, angle, travel, 13)
@@ -96,7 +96,7 @@ mod tests {
                     assert!((motion.parameter_at_azimuth(phi).unwrap() - t).abs() < 2e-15);
                     assert!((motion.parameter_at_axial_shift(h).unwrap() - t).abs() < 2e-15);
                     let (sin, cos) = (phi * angle.signum()).sin_cos();
-                    let expected = origin + radial * cos + axis.cross(radial) * sin + axis * h;
+                    let expected = origin + radial * cos + axis.cross(&radial) * sin + axis * h;
                     assert!(expected.distance(curve.evaluate(t)) < 1e-12);
                 }
             }

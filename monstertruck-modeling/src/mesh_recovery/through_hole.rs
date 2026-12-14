@@ -14,7 +14,7 @@ use super::{
     EdgeIncidence, HashMap, MeshRecoveryError, PlanarPatch, PreparedPlanarMesh,
     RecoveredPlanarMesh, edge_key, seams::SeamChains,
 };
-use crate::{Face, InnerSpace, KERNEL_EPSILON, Point3, Shell, Solid, Vector3, Wire};
+use crate::{Face, KERNEL_EPSILON, Point3, Shell, Solid, Vector3, Wire};
 use std::collections::{HashSet, VecDeque};
 
 /// The wall is a connected portion of the source closed manifold. Validate
@@ -99,7 +99,7 @@ fn reconstruct_shell(
         else {
             return Ok(None);
         };
-        let axial = (point - centers[0]).dot(axis);
+        let axial = (point - centers[0]).dot(&axis);
         let idx = if axial.abs() <= KERNEL_EPSILON {
             0
         } else if (axial - height).abs() <= KERNEL_EPSILON {

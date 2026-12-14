@@ -46,8 +46,8 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
     use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
     use crate::cad_recovery::{SourceRecovery, recover_round_sweep_fragment};
     use crate::math3::add;
-    use crate::step_graph::build_index;
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::build_index;
     let vertices = [[0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [3.0, 6.0, 0.0]];
     let axis = [0.0, 0.0, 1.0];
     let mut corners = Vec::new();

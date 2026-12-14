@@ -138,13 +138,13 @@ impl Domain {
                 .flatten()
                 .any(|v| !v.is_finite())
             || section.iter().chain(stock).any(|p| p[0] <= KERNEL_EPSILON)
-            || !radial.magnitude().near(&1.0)
-            || radial.dot(motion.axis()).abs()
+            || !radial.norm().near(&1.0)
+            || radial.dot(&motion.axis()).abs()
                 > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
         {
             return None;
         }
-        let radial = (radial - motion.axis() * radial.dot(motion.axis())).normalize();
+        let radial = (radial - motion.axis() * radial.dot(&motion.axis())).normalize();
         let mouth = stock.iter().map(|p| p[0]).fold(0.0_f64, f64::max);
         if (section[0][0] - mouth).abs() > KERNEL_EPSILON
             || (section.last()?[0] - mouth).abs() > KERNEL_EPSILON
@@ -410,8 +410,8 @@ impl Domain {
 
     pub fn phase_of(&self, point: Point3) -> f64 {
         let delta = point - self.motion.origin();
-        let y = self.motion.axis().cross(self.radial) * self.motion.angle_rad().signum();
-        delta.dot(y).atan2(delta.dot(self.radial)).rem_euclid(TAU)
+        let y = self.motion.axis().cross(&self.radial) * self.motion.angle_rad().signum();
+        delta.dot(&y).atan2(delta.dot(&self.radial)).rem_euclid(TAU)
     }
 
     pub const fn sectors(&self) -> usize { self.phases.len() - 1 }
@@ -420,10 +420,10 @@ impl Domain {
         let (sin, cos) = (phase * self.motion.angle_rad().signum()).sin_cos();
         self.motion.origin()
             + self.motion.axis() * z
-            + (self.radial * cos + self.motion.axis().cross(self.radial) * sin) * radius
+            + (self.radial * cos + self.motion.axis().cross(&self.radial) * sin) * radius
     }
 
-    pub fn station(&self, p: Point3) -> f64 { (p - self.motion.origin()).dot(self.motion.axis()) }
+    pub fn station(&self, p: Point3) -> f64 { (p - self.motion.origin()).dot(&self.motion.axis()) }
 
     /// Classify one connected open arrangement cell. All possible boundary
     /// crossings have already been included as exact curves or generators;

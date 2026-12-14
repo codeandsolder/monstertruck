@@ -15,23 +15,21 @@ use monstertruck_modeling::builder::{
 const ANGULAR: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_cad_frame_orthogonality;
 
 fn rigid(matrix: Matrix4) -> Option<Matrix4> {
-    let values: &[f64; 16] = matrix.as_ref();
+    let values = matrix.as_slice();
     if values.iter().any(|v| !v.is_finite())
-        || [matrix.x.w, matrix.y.w, matrix.z.w]
+        || [matrix[(3, 0)], matrix[(3, 1)], matrix[(3, 2)]]
             .iter()
             .any(|x| x.abs() > ANGULAR)
-        || (matrix.w.w - 1.0).abs() > ANGULAR
+        || (matrix[(3, 3)] - 1.0).abs() > ANGULAR
     {
         return None;
     }
-    let [x, y, z] = [matrix.x, matrix.y, matrix.z].map(Vector4::truncate);
-    if [x, y, z]
-        .iter()
-        .any(|v| (v.magnitude() - 1.0).abs() > ANGULAR)
-        || x.dot(y).abs() > ANGULAR
-        || x.dot(z).abs() > ANGULAR
-        || y.dot(z).abs() > ANGULAR
-        || (x.cross(y) - z).magnitude() > ANGULAR
+    let [x, y, z] = [0, 1, 2].map(|column| matrix.fixed_view::<3, 1>(0, column).into_owned());
+    if [x, y, z].iter().any(|v| (v.norm() - 1.0).abs() > ANGULAR)
+        || x.dot(&(y)).abs() > ANGULAR
+        || x.dot(&(z)).abs() > ANGULAR
+        || y.dot(&(z)).abs() > ANGULAR
+        || (x.cross(&(y)) - z).norm() > ANGULAR
     {
         return None;
     }
@@ -59,7 +57,7 @@ fn polygon(profile: &Profile2d, placement: Matrix4) -> Option<Vec<Point3>> {
         profile
             .single_polygon_points()?
             .into_iter()
-            .map(|[x, y]| placement.transform_point(Point3::new(x, y, 0.0)))
+            .map(|[x, y]| placement.transform_point(&(Point3::new(x, y, 0.0))))
             .collect(),
     )
 }
@@ -70,14 +68,14 @@ fn meridian(points: &[Point3], motion: RationalScrewMotion) -> Option<(Vector3, 
     let axis = motion.axis();
     let radial = |p: Point3| {
         let v = p - motion.origin();
-        v - axis * v.dot(axis)
+        v - axis * v.dot(&(axis))
     };
     let direction = points
         .iter()
         .copied()
         .map(radial)
-        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
-    if direction.magnitude() <= KERNEL_EPSILON {
+        .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
+    if direction.norm() <= KERNEL_EPSILON {
         return None;
     }
     let direction = direction.normalize();
@@ -86,9 +84,9 @@ fn meridian(points: &[Point3], motion: RationalScrewMotion) -> Option<(Vector3, 
         .copied()
         .map(|p| {
             let local = p - motion.origin();
-            let z = local.dot(axis);
-            let r = local.dot(direction);
-            let fit = (local - axis * z - direction * r).magnitude();
+            let z = local.dot(&(axis));
+            let r = local.dot(&(direction));
+            let fit = (local - axis * z - direction * r).norm();
             if !r.is_finite()
                 || !z.is_finite()
                 || !fit.is_finite()
@@ -120,12 +118,12 @@ fn stock_profile(
     if (angle_rad.abs() - std::f64::consts::TAU).abs() > ANGULAR {
         return None;
     }
-    let origin = placement.transform_point(Point3::from(axis.origin_mm));
+    let origin = placement.transform_point(&(Point3::from(axis.origin_mm)));
     let axis = placement
-        .transform_vector(Vector3::from(axis.direction))
+        .transform_vector(&(Vector3::from(axis.direction)))
         .normalize();
-    if axis.cross(motion.axis()).magnitude() > ANGULAR
-        || (origin - motion.origin()).cross(motion.axis()).magnitude() > KERNEL_EPSILON
+    if axis.cross(&(motion.axis())).norm() > ANGULAR
+        || (origin - motion.origin()).cross(&(motion.axis())).norm() > KERNEL_EPSILON
     {
         return None;
     }
@@ -174,8 +172,8 @@ fn cutter_profile(
     };
     let motion = segment.screw_motion()?;
     let motion = RationalScrewMotion::new(
-        placement.transform_point(motion.origin()),
-        placement.transform_vector(motion.axis()),
+        placement.transform_point(&(motion.origin())),
+        placement.transform_vector(&(motion.axis())),
         motion.angle_rad(),
         motion.axial_travel_mm(),
         motion.spans(),

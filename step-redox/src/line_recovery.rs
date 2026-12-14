@@ -4,13 +4,13 @@ use crate::step_entities::{
     ClampedKnotLayout, cartesian_point, entity_ref, entity_ref_list, finite_numeric_list,
     integer_value, positive_integer_list, push_simple, vertex_point,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
-    simple_record,
-};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    simple_record,
+};
 
 const COLLINEAR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.line_collinear;
 const MONOTONIC_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.line_monotonic;

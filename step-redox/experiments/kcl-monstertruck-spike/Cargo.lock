@@ -400,7 +400,6 @@ dependencies = [
  "approx 0.4.0",
  "mint",
  "num-traits",
- "serde",
 ]
 
 [[package]]
@@ -2009,17 +2008,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "katexit"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccfb0b7ce7938f84a5ecbdca5d0a991e46bc9d6d078934ad5e92c5270fe547db"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "kcl-api"
 version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2402,17 +2390,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "matext4cgmath"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6541e181de37f70f0aceb25441823a3d0efa9cc1d23f475a0d3926678949178"
-dependencies = [
- "cgmath",
- "katexit",
- "num-complex",
-]
-
-[[package]]
 name = "matrixmultiply"
 version = "0.3.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2521,8 +2498,9 @@ dependencies = [
 name = "monstertruck-core"
 version = "0.4.1"
 dependencies = [
- "cgmath",
- "matext4cgmath",
+ "approx 0.5.1",
+ "nalgebra",
+ "num-traits",
  "rustc-hash",
  "serde",
  "xxhash-rust",
@@ -2571,7 +2549,6 @@ name = "monstertruck-io"
 version = "0.4.1"
 dependencies = [
  "derive_more",
- "encoding_rs",
  "jiff 1.0.3",
  "monstertruck-assembly",
  "monstertruck-core",
@@ -2617,6 +2594,7 @@ dependencies = [
  "monstertruck-mesh",
  "monstertruck-planar",
  "monstertruck-topology",
+ "num-traits",
  "rayon",
  "robust",
  "rustc-hash",
@@ -2736,6 +2714,7 @@ dependencies = [
  "num-complex",
  "num-rational",
  "num-traits",
+ "serde",
  "simba",
  "typenum",
 ]
@@ -2868,6 +2847,7 @@ checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
 dependencies = [
  "bytemuck",
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -4195,10 +4175,11 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "derive_more",
+ "encoding_rs",
  "itertools 0.15.0",
  "nom 8.0.0",
  "nom-language",
@@ -4210,7 +4191,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=4a966496e06a841c12fd9ea89eec545150ca6b87#4a966496e06a841c12fd9ea89eec545150ca6b87"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=afc32a8b7f1c824b0c52a854d107ed84c4b015dc#afc32a8b7f1c824b0c52a854d107ed84c4b015dc"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
@@ -4241,6 +4222,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "step-p21",
  "tempfile",
 ]

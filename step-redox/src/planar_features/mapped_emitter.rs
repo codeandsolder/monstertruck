@@ -7,8 +7,8 @@ use super::{
     push_simple, ref_list_param, remove_refs_from_list_param, representation_items_and_context,
     rigid_translation, simple_record, simple_record_mut, toggle_tf,
 };
-use crate::step_graph::indexed_entity_ordinal;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use step_p21::graph::indexed_entity_ordinal;
 // Emission profitability policy, not a feature-recognition condition.
 const MIN_GROUP: usize = 8;
 
