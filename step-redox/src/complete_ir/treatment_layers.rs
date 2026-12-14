@@ -862,7 +862,7 @@ mod tests {
             "merged treatment did not invert: {stop:?}"
         );
         let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = crate::cad_recovery::SourceRecovery::from_physical(
             solid.source.id,
             entities,

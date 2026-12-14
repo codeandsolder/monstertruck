@@ -4,11 +4,11 @@ use crate::{
     cad_kernel::CadKernel,
     kernel_source_load::{KernelSourceSolidLoadEvidence, SourceScope},
     kernel_topology::SourceTopologyEditor,
-    step_graph::build_index,
 };
 use anyhow::{Context, Result};
 use monstertruck_io::step::load::ParsedStepSource;
 use std::collections::HashMap;
+use step_p21::graph::build_index;
 
 /// Own the authored exchange and its index independently of the edited B-rep.
 /// Constructive tests can compare either native or STEP-derived proposals

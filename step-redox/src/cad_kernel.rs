@@ -2615,15 +2615,15 @@ pub mod monstertruck {
             let ids = entities
                 .iter()
                 .filter_map(|entity| {
-                    let record = crate::step_graph::simple_record(entity)?;
+                    let record = step_p21::graph::simple_record(entity)?;
                     (record.name == "MANIFOLD_SOLID_BREP")
-                        .then(|| crate::step_graph::entity_id(entity))
+                        .then(|| step_p21::graph::entity_id(entity))
                 })
                 .collect::<Vec<_>>();
             let [id] = ids.as_slice() else {
                 bail!("expected a single source solid");
             };
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let proof =
                 crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, &kernel)
                     .context("missing analytic reference proof")?;

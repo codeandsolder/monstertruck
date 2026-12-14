@@ -631,13 +631,13 @@ mod tests {
                 .entities
                 .iter()
                 .filter_map(|entity| {
-                    let record = crate::step_graph::simple_record(entity)?;
+                    let record = step_p21::graph::simple_record(entity)?;
                     let Parameter::List(params) = &record.parameter else {
                         return None;
                     };
                     (record.name == "ADVANCED_FACE"
                         && matches!(params.first(), Some(Parameter::String(value)) if value == name))
-                    .then(|| crate::step_graph::entity_id(entity))
+                    .then(|| step_p21::graph::entity_id(entity))
                 })
                 .collect::<Vec<_>>();
             let [id] = ids.as_slice() else {

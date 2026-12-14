@@ -5503,7 +5503,7 @@ END-ISO-10303-21;
             bail!("{name}: expected one imported solid");
         };
         let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, kernel)
             .context("missing original cap-assembly boundary proof")?;
         let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
@@ -5681,7 +5681,7 @@ END-ISO-10303-21;
                 .as_ref()
                 .context("missing native topology")?;
             let entities = &document.as_ref().data[solid.source.data_section].entities;
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
                 .context("missing independent source boundary proof")?;
             let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
@@ -6958,7 +6958,7 @@ END-ISO-10303-21;
         verify_native_coplanar_edit(&kernel, &document, solid)?;
 
         let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
             .context("partitioned solid has no original boundary proof")?;
         let normalized = recover_kernel_topology_normalized_fragment(
@@ -7028,7 +7028,7 @@ END-ISO-10303-21;
         };
         let source = solid.source;
         let entities = &document.as_ref().data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = SourceRecovery::from_physical(source.id, entities, &index, &kernel)
             .context("partitioned solid has no original boundary proof")?;
         let guess = constructive_fragment(source.id, 1)?;
@@ -7134,7 +7134,7 @@ END-ISO-10303-21;
             let mut qualified = host.clone();
             qualify_native_host_source(&mut qualified, &authored_faces);
             let section = &document.as_ref().data[loaded.source.data_section];
-            let index = crate::step_graph::build_index(&section.entities);
+            let index = step_p21::graph::build_index(&section.entities);
             let authored = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
                 .context("turning fixture has no authored faces")?
                 .into_iter()

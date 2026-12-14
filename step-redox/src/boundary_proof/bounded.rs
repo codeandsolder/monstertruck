@@ -1661,7 +1661,7 @@ mod tests {
         ENDSEC;END-ISO-10303-21;";
         let exchange = step_p21::parser::parse(input)?;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let loci = oblique_supports().each_ref().map(support_locus_key);
         for forward in [true, false] {
             let [start, end] = if forward {
@@ -1690,7 +1690,7 @@ mod tests {
         let malformed = input.replace("(1.,2.,1.)", "(1.,2.,1.01)");
         let exchange = step_p21::parser::parse(&malformed)?;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let geometry = edge(
             [R, 0, R],
             [-R, 0, -R],

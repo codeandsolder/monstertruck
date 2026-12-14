@@ -666,7 +666,7 @@ mod tests {
         );
         let (id, entities) = super::super::evaluated_step_solid(&kernel, &evaluated)?
             .ok_or_else(|| anyhow::anyhow!("reference did not emit one STEP solid"))?;
-        let index = crate::step_graph::build_index(&entities);
+        let index = step_p21::graph::build_index(&entities);
         let source = SourceRecovery::from_physical(id, &entities, &index, &kernel)
             .ok_or_else(|| anyhow::anyhow!("missing original oblique boundary proof"))?;
         let reduced = source
