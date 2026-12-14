@@ -1925,8 +1925,8 @@ mod tests {
     /// Change the plane carrier spelling without touching the source trims.
     fn rechart_planes_as_native_sweeps(entities: &mut Vec<EntityInstance>) -> Result<usize> {
         use crate::step_entities::{entity_ref, named_entity_parameters, push_point, push_simple};
-        use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
         use step_p21::ast::Parameter;
+        use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
         let index = build_index(entities);
         let plane_ids = entities
             .iter()
@@ -2022,8 +2022,8 @@ mod tests {
 
     #[test]
     fn authored_native_sweep_carriers_recover_planar_and_curved_geometry() -> Result<()> {
-        use step_p21::graph::build_index;
         use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+        use step_p21::graph::build_index;
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
             crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
         )?

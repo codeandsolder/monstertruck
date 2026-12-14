@@ -196,9 +196,7 @@ fn aligned_strip(
         .into_iter()
         .filter_map(|reverse| {
             let section = if reverse {
-                chart
-                    .section
-                    .map(|p| motion.end_transform().apply_point(p))
+                chart.section.map(|p| motion.end_transform().apply_point(p))
             } else {
                 chart.section
             };
@@ -791,9 +789,7 @@ mod tests {
             motion.spans(),
         )
         .ok_or_else(|| anyhow::anyhow!("invalid reversed screw motion"))?;
-        reversed.radial_direction = motion
-            .end_transform()
-            .apply_vector(groove.radial_direction);
+        reversed.radial_direction = motion.end_transform().apply_vector(groove.radial_direction);
         for point in &mut reversed.meridian_mm {
             point[1] += motion.axial_travel_mm();
         }

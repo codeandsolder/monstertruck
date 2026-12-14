@@ -1,8 +1,7 @@
 //! Authored unit cube with a quarter-torus channel.
 
 use monstertruck_modeling::{
-    Face, ParametricSurface3D, Point3, Result, Shell, Solid, Tolerance,
-    Vector3, Wire, builder,
+    Face, ParametricSurface3D, Point3, Result, Shell, Solid, Tolerance, Vector3, Wire, builder,
 };
 use std::f64::consts::PI;
 

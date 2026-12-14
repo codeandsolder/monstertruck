@@ -31,12 +31,7 @@ fn plate_with_round_hole() -> Result<Solid> {
         .collect::<Vec<_>>()
         .into();
     let center = Point3::new(-0.15, 0.1, 0.);
-    let hole: Wire = primitive::circle(
-        center + Vector3::x() * 0.35,
-        center,
-        Vector3::z(),
-        4,
-    );
+    let hole: Wire = primitive::circle(center + Vector3::x() * 0.35, center, Vector3::z(), 4);
     Ok(profile::solid_from_planar_profile(
         vec![outer, hole],
         Vector3::new(0., 0., 0.7),

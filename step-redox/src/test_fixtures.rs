@@ -666,11 +666,8 @@ pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadi
     let mut exchange = ParsedStepSource::parse(declared.as_bytes())?.exchange;
     let entities = &mut exchange.data[0].entities;
     let solid_id = authored_solid_id(entities)?;
-    let cases = authored_hyperbola_cases(
-        entities,
-        solid_id,
-        &step_p21::graph::build_index(entities),
-    )?;
+    let cases =
+        authored_hyperbola_cases(entities, solid_id, &step_p21::graph::build_index(entities))?;
     for (case, side) in cases.into_iter().zip([1., -1.]) {
         perturb_radial_cubic(entities, case.curve_id, [0.0003, side * 0.0004, 0.])?;
     }
