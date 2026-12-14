@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_geometry::{
-    prelude::{AffinePoint, Point3, Vector3},
+    prelude::{Point3, Vector3},
     rational_screw::RationalScrewMotion,
 };
 use monstertruck_io::step::save::{CompleteStepDisplay, StepHeaderDescriptor, StepModel};
