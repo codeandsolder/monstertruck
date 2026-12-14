@@ -3,45 +3,39 @@ use monstertruck_core::tolerance::KERNEL_EPSILON;
 use monstertruck_modeling::{
     BoundedCurve, BsplineCurve, Curve, KnotVector, NurbsCurve, Point3, algo,
 };
-use serde::Serialize;
 use step_redox::cad_ir::{Axis3, CadNode, Curve2d, Profile2d};
 
-/// Display-only samples of the recovered profile in its own millimetre plane.
-/// Each curve stays separate, including curves on interior loops.
-#[derive(Debug, Serialize)]
-pub struct ProfileSketch {
-    pub label: String,
-    pub loops: Vec<Vec<Vec<[f64; 2]>>>,
-    pub axis: Option<Axis3>,
-    pub error: Option<String>,
-}
+pub use monstertruck_inspection_model::sketch::ProfileSketch;
+use monstertruck_inspection_model::sketch::SketchAxis;
 
-impl ProfileSketch {
-    fn new(label: String, profile: &Profile2d, axis: Option<Axis3>) -> Self {
-        let loops = profile
-            .loops
-            .iter()
-            .map(|wire| wire.curves.iter().map(curve_points).collect())
-            .collect::<Result<Vec<_>>>();
-        match loops {
-            Ok(loops) => Self {
-                label,
-                loops,
-                axis,
-                error: None,
-            },
-            Err(error) => Self {
-                label,
-                loops: Vec::new(),
-                axis,
-                error: Some(error.to_string()),
-            },
-        }
+fn make_sketch(label: String, profile: &Profile2d, axis: Option<Axis3>) -> ProfileSketch {
+    let loops = profile
+        .loops
+        .iter()
+        .map(|wire| wire.curves.iter().map(curve_points).collect())
+        .collect::<Result<Vec<_>>>();
+    let axis = axis.map(|axis| SketchAxis {
+        origin_mm: axis.origin_mm,
+        direction: axis.direction,
+    });
+    match loops {
+        Ok(loops) => ProfileSketch {
+            label,
+            loops,
+            axis,
+            error: None,
+        },
+        Err(error) => ProfileSketch {
+            label,
+            loops: Vec::new(),
+            axis,
+            error: Some(error.to_string()),
+        },
     }
 }
 
 pub fn sketches(node: &CadNode) -> Vec<ProfileSketch> {
-    let base = |profile, axis| vec![ProfileSketch::new("Base sketch".into(), profile, axis)];
+    let base = |profile, axis| vec![make_sketch("Base sketch".into(), profile, axis)];
     match node {
         CadNode::Extrude { profile, .. } | CadNode::Sweep { profile, .. } => base(profile, None),
         CadNode::Revolve { profile, axis, .. } => base(profile, Some(*axis)),
@@ -49,7 +43,7 @@ pub fn sketches(node: &CadNode) -> Vec<ProfileSketch> {
             .iter()
             .enumerate()
             .map(|(index, section)| {
-                ProfileSketch::new(format!("Section {}", index + 1), &section.profile, None)
+                make_sketch(format!("Section {}", index + 1), &section.profile, None)
             })
             .collect(),
         _ => Vec::new(),
@@ -215,7 +209,13 @@ mod tests {
             .first()
             .ok_or_else(|| anyhow::anyhow!("missing profile"))?;
         assert!(sketch.error.is_none());
-        assert_eq!(sketch.axis, Some(axis));
+        assert_eq!(
+            sketch.axis,
+            Some(SketchAxis {
+                origin_mm: axis.origin_mm,
+                direction: axis.direction
+            })
+        );
         assert_eq!(sketch.loops.len(), 2);
         for (wire, radius) in sketch.loops.iter().zip([3.0, 1.0]) {
             assert!(wire[0].len() > 100);

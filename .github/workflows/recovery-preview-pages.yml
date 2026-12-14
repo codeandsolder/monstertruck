@@ -50,24 +50,26 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Resolve Monstertruck compiler
         id: monstertruck-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - name: Resolve Yarugc compiler
         id: yarugc-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           repository-path: target/recovery-preview-deps/yarugc
       - name: Install Monstertruck compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Install Yarugc compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           cache-scope: recovery-preview-website
@@ -87,6 +89,17 @@ jobs:
           printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
           tar -xzf "$archive"
           echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+      - name: Install pinned Trunk worker loader generator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/recovery-preview-tools/trunk"
+          cd "$RUNNER_TEMP/recovery-preview-tools/trunk"
+          gh release download v0.22.2 --repo trunk-rs/trunk --pattern trunk-x86_64-unknown-linux-musl.tar.gz
+          printf '%s  %s\n' 4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b trunk-x86_64-unknown-linux-musl.tar.gz | sha256sum --check
+          tar -xzf trunk-x86_64-unknown-linux-musl.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Build website
         run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
       # The hosted runner has no hardware GPU. Use Mesa Vulkan (lavapipe)
@@ -108,7 +121,7 @@ jobs:
         run: bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - name: Upload static site
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
