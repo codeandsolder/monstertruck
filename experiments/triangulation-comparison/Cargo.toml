@@ -1,0 +1,23 @@
+[package]
+name = "monstertruck-triangulation-comparison"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.2" }
+cdt = "=0.1.0"
+ghx_constrained_delaunay = "=0.3.0"
+axiolid-triangulate = "=0.3.7"
+axiolid-core = "0.3.4"
+i_triangle = "=0.52.1"
+robust = "1.2"
+rustc-hash = "2.1.3"
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 1
+lto = "thin"
