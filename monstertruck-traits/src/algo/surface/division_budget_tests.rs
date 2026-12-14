@@ -151,3 +151,63 @@ fn the_work_meter_charges_what_the_division_spends() {
         "process-wide truncation count must include this truncated division",
     );
 }
+
+/// A narrow ruled helical strip. Its long-direction endpoints are close
+/// despite a full rotation, while the transverse direction is affine.
+#[derive(Clone, Copy, Debug)]
+struct RuledHelix;
+
+impl ParametricSurface for RuledHelix {
+    type Point = Point3;
+    type Vector = Vector3;
+
+    fn evaluate(&self, u: f64, v: f64) -> Point3 { Point3::from(self.derivative_mn(0, 0, u, v)) }
+
+    fn derivative_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
+        use std::f64::consts::TAU;
+        if m > 1 {
+            return Vector3::zero();
+        }
+        let radius = if m == 0 { 0.5_f64.mul_add(u, 3.0) } else { 0.5 };
+        let order = i32::try_from(n).expect("finite test derivative order");
+        let (sine, cosine) = TAU
+            .mul_add(v, f64::from(order % 4) * std::f64::consts::FRAC_PI_2)
+            .sin_cos();
+        let scale = radius * TAU.powi(order);
+        let height = match (m, n) {
+            (0, 0) => 0.2 * v,
+            (0, 1) => 0.2,
+            _ => 0.0,
+        };
+        Vector3::new(scale * cosine, scale * sine, height)
+    }
+}
+
+#[test]
+fn helical_grid_refines_curvature_without_subdividing_exact_rulings() {
+    let surface = RuledHelix;
+    let tolerance = 0.1;
+    let result =
+        parameter_division_with_budget(&surface, ((0.0, 1.0), (0.0, 1.0)), tolerance, 4096);
+    assert!(!result.truncated);
+    let (udiv, vdiv) = result.division;
+    // Every transverse segment is exactly on the surface, even where
+    // the longitudinal curve loops back near its starting position.
+    assert_eq!(udiv, vec![0.0, 1.0]);
+    assert!(vdiv.len() > 2);
+    for pair in vdiv.windows(2) {
+        for u in [0.0, 0.5, 1.0] {
+            let start = surface.evaluate(u, pair[0]);
+            let end = surface.evaluate(u, pair[1]);
+            for i in 0..=32 {
+                let t = f64::from(i) / 32.0;
+                let v = t.mul_add(pair[1] - pair[0], pair[0]);
+                let point = start + (end - start) * t;
+                assert!(
+                    point.distance(surface.evaluate(u, v)) <= tolerance,
+                    "longitudinal interval {pair:?} exceeds physical deflection at {v}"
+                );
+            }
+        }
+    }
+}

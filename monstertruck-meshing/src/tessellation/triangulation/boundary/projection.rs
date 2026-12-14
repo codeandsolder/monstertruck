@@ -11,6 +11,7 @@
 //! is unchanged.
 
 use super::super::charted::TrimChart;
+use super::periodic::authored_periodic_pole;
 use super::{
     AffinePoint, BoundarySamples, BoundedCurve, ExactParameterBoundary2D, ExactTrimBoundary2D,
     HashMap, MetricSpace, OrientedSamples, Origin, ParameterBoundary2D, ParametricCurve3D,
@@ -222,6 +223,45 @@ impl PolyBoundaryPiece {
         .is_some()
     }
 
+    fn projected_periodic_pole<S: PreMeshableSurface>(
+        surface: &S,
+        point: SurfacePoint,
+        tolerance: f64,
+    ) -> bool {
+        let tolerance = tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON);
+        [surface.period_u(), surface.period_v()]
+            .into_iter()
+            .enumerate()
+            .any(|(axis, period)| {
+                period.is_some_and(|period| {
+                    authored_periodic_pole(surface, point, axis, period, tolerance)
+                })
+            })
+    }
+
+    fn trim_starts_at_periodic_pole<S: PreMeshableSurface, T: ExactTrimBoundary2D>(
+        chart: &TrimChart<'_, S>,
+        sp: &impl SP<S>,
+        trim: Option<&T>,
+        point: Point3,
+        tolerance: f64,
+    ) -> bool {
+        if chart.period_u().is_none() && chart.period_v().is_none() {
+            return false;
+        }
+        if Self::periodic_pole_at(chart, point, tolerance) {
+            return true;
+        }
+        trim.and_then(|trim| {
+            trim.project_boundary_point(point, None, tolerance)
+                .map(|(_, uv)| uv)
+        })
+        .or_else(|| sp(chart.original(), point, None).map(|(u, v)| Point2::new(u, v)))
+        .is_some_and(|uv| {
+            Self::projected_periodic_pole(chart, SurfacePoint::from((uv, point)), tolerance)
+        })
+    }
+
     fn from_surface_points(mut vec: Vec<SurfacePoint>) -> Option<Self> {
         vec = vec
             .into_iter()
@@ -242,6 +282,29 @@ impl PolyBoundaryPiece {
             }
             Some(Self(vec))
         }
+    }
+
+    /// The endpoints of a closed native wire represent one vertex even
+    /// when their incident curve fits differ by a small spatial residual.
+    /// Keep the first representative, including its lifted periodic copy,
+    /// instead of appending a second corner after the last edge endpoint.
+    /// A pole is different: its two UV representatives delimit a chart cut.
+    fn from_aligned_surface_points<S: PreMeshableSurface>(
+        surface: &S,
+        mut points: Vec<SurfacePoint>,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if (surface.period_u().is_some() || surface.period_v().is_some())
+            && let Some(first) = points.first().copied()
+            && let Some(last) = points.last_mut()
+            && first.point.distance(last.point)
+                <= tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON)
+            && !Self::projected_periodic_pole(surface, first, tolerance)
+            && !Self::projected_periodic_pole(surface, *last, tolerance)
+        {
+            *last = first;
+        }
+        Self::from_surface_points(points)
     }
 
     fn from_parameter_boundary<S: PreMeshableSurface>(
@@ -301,7 +364,11 @@ impl PolyBoundaryPiece {
             let chart = TrimChart::new(surface);
             if let Some(start) = boundaries.iter().position(|boundary| {
                 boundary.first().is_some_and(|uv| {
-                    Self::periodic_pole_at(&chart, chart.evaluate(uv.x, uv.y), tolerance)
+                    Self::projected_periodic_pole(
+                        &chart,
+                        SurfacePoint::from((*uv, chart.evaluate(uv.x, uv.y))),
+                        tolerance,
+                    )
                 })
             }) {
                 boundaries.rotate_left(start);
@@ -312,9 +379,9 @@ impl PolyBoundaryPiece {
                     .fold(Vec::<Point2>::new(), |mut acc, mut boundary| {
                         if !acc.is_empty() && !boundary.is_empty() {
                             let uv = boundary[0];
-                            if !Self::periodic_pole_at(
+                            if !Self::projected_periodic_pole(
                                 &chart,
-                                chart.evaluate(uv.x, uv.y),
+                                SurfacePoint::from((uv, chart.evaluate(uv.x, uv.y))),
                                 tolerance,
                             ) {
                                 boundary.remove(0);
@@ -561,10 +628,10 @@ impl PolyBoundaryPiece {
         let mut edges = wire
             .map(|(orientation, trim, curve, polyline)| (orientation, trim, curve, polyline.into()))
             .collect::<Vec<_>>();
-        if let Some(start) = edges.iter().position(|(_, _, _, polyline)| {
-            polyline
-                .first()
-                .is_some_and(|point| Self::periodic_pole_at(&chart, point, tolerance))
+        if let Some(start) = edges.iter().position(|(_, trim, _, polyline)| {
+            polyline.first().is_some_and(|point| {
+                Self::trim_starts_at_periodic_pole(&chart, sp, *trim, point, tolerance)
+            })
         }) {
             edges.rotate_left(start);
         }
@@ -629,14 +696,14 @@ impl PolyBoundaryPiece {
                     let skip = usize::from(
                         !acc.is_empty()
                             && projected.first().is_some_and(|point| {
-                                !Self::periodic_pole_at(&chart, point.point, tolerance)
+                                !Self::projected_periodic_pole(&chart, *point, tolerance)
                             }),
                     );
                     acc.extend(projected.into_iter().skip(skip));
                     Some(acc)
                 },
             )
-            .and_then(Self::from_surface_points)
+            .and_then(|points| Self::from_aligned_surface_points(&chart, points, tolerance))
     }
 
     pub(in crate::tessellation::triangulation) fn try_new_from_exact<
@@ -673,6 +740,7 @@ impl PolyBoundaryPiece {
         surface: &S,
         boundary: &[Point2],
         polyline: &OrientedSamples<'_>,
+        sp: &impl SP<S>,
         previous: Option<SurfacePoint>,
     ) -> Option<(Vec<SurfacePoint>, Option<SurfacePoint>)> {
         let mut next_previous = previous;
@@ -680,11 +748,18 @@ impl PolyBoundaryPiece {
             .into_iter()
             .zip(polyline.iter())
             .map(|(uv, point)| {
-                let (u, v) = Self::normalize_uv(
-                    surface,
-                    (uv.x, uv.y),
-                    next_previous.as_ref().map(|point| (point.x, point.y)),
-                )?;
+                let previous_uv = next_previous.map(|point| (point.x, point.y));
+                let seed = Self::normalize_trim_uv(surface, (uv.x, uv.y), previous_uv)?;
+                // UV arc-length interpolation is only a hint: the shared 3D
+                // chain may resolve curvature absent from the coarse UV chain.
+                let exact = monstertruck_geometry::prelude::KERNEL_EPSILON;
+                let verify = |candidate| {
+                    let (u, v) = Self::normalize_trim_uv(surface, candidate, Some(seed))?;
+                    (surface.evaluate(u, v).distance(point) <= exact).then_some((u, v))
+                };
+                let (u, v) = verify(seed)
+                    .or_else(|| sp(surface, point, Some(seed)).and_then(verify))
+                    .or_else(|| verified_footpoint(surface, point, seed, exact).and_then(verify))?;
                 let surface_point = SurfacePoint::from((Point2::new(u, v), point));
                 next_previous = Some(surface_point);
                 Some(surface_point)
@@ -768,7 +843,9 @@ impl PolyBoundaryPiece {
                     |mut acc, (boundary, polyline)| {
                         let boundary_piece = || {
                             boundary.as_ref().and_then(|boundary| {
-                                Self::aligned_boundary_piece(surface, boundary, &polyline, previous)
+                                Self::aligned_boundary_piece(
+                                    surface, boundary, &polyline, sp, previous,
+                                )
                             })
                         };
                         let projected_piece =
@@ -796,7 +873,13 @@ impl PolyBoundaryPiece {
                         Some(acc)
                     },
                 )
-                .and_then(Self::from_surface_points)
+                .and_then(|points| {
+                    Self::from_aligned_surface_points(
+                        surface,
+                        points,
+                        monstertruck_geometry::prelude::KERNEL_EPSILON,
+                    )
+                })
         }
     }
 

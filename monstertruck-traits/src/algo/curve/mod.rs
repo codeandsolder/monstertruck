@@ -1,6 +1,6 @@
 use super::{
-    AffinePoint, CalcOutput, HashGen, InnerProduct, KERNEL_EPSILON, LinearVector, MetricSpace,
-    ParameterRange, ParametricCurve, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
+    AffinePoint, CalcOutput, HashGen, InnerProduct, LinearVector, MetricSpace, ParameterRange,
+    ParametricCurve, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
     SurfaceParameterRange, Tolerance, Zero, newton, surface, uniform_grid,
 };
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
@@ -79,12 +79,15 @@ where
 ///
 /// # Panics
 ///
-/// `tol` must be greater than or equal to `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the curve's coordinate system.
 pub fn parameter_division<C>(curve: &C, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<C::Point>)
 where
     C: ParametricCurve,
     C::Point: AffinePoint<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>, {
-    nonpositive_tolerance!(tol);
+    assert!(
+        tol.is_finite() && tol > 0.0,
+        "sampling tolerance must be finite and positive"
+    );
     sub_parameter_division(
         curve,
         range,

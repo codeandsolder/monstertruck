@@ -10,7 +10,10 @@ use monstertruck_io::step::load::StepModelSpace;
 use crate::{
     brep,
     native_hyperbola_intersection::native_healed_intersection_curve,
-    source_edge_healing::{HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing},
+    source_edge_healing::{
+        HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing,
+        require_source_displacement_budget, require_source_repair_scope,
+    },
     source_edge_locus::StepEdge,
     step_entities::{closure_from, named_entity_parameters, simple_parameters_mut},
     step_io::write_exchange,
@@ -41,6 +44,9 @@ pub struct FullSourceHyperbolaRepair {
     pub endpoint_tolerance_mm: f64,
     /// Physical desired gap of whole-curve analytic departure bounds.
     pub target_gap_mm: f64,
+    /// Maximum admitted symmetric displacement of the complete original edge.
+    /// This is a separate, explicit source repair budget, not chord tolerance.
+    pub max_source_displacement_mm: f64,
 }
 
 /// A provenance record for one repair in one source DATA section.
@@ -61,6 +67,8 @@ pub struct FullSourceHyperbolaRepairEvidence {
     pub original_curve_same_sense: bool,
     pub healed_curve_same_sense: bool,
     pub source_to_healed_locus_separation_lower_mm: f64,
+    pub source_to_healed_locus_separation_upper_mm: f64,
+    pub max_source_displacement_mm: f64,
     pub healed_source_plane_residual_upper_mm: f64,
     pub replacement_plane_boundary: PlaneBoundaryEvidence,
 }
@@ -317,9 +325,13 @@ fn prepare_source_repair(
     request: FullSourceHyperbolaRepair,
 ) -> Result<PreparedSourceRepair> {
     let index = build_index(&source.entities);
-    if index.len() != source.entities.len() {
-        bail!("original source section has duplicated entity IDs");
-    }
+    require_source_repair_scope(
+        &source.entities,
+        &index,
+        request.solid_id,
+        request.edge_id,
+        [request.plane_face_id, request.cone_face_id],
+    )?;
     let scale = source_solid_length_scale_mm(request.solid_id, &source.entities)
         .with_context(|| format!("source scale for solid #{}", request.solid_id))?;
     let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
@@ -334,6 +346,13 @@ fn prepare_source_repair(
         endpoint_tolerance_mm: request.endpoint_tolerance_mm,
         target_gap_mm: request.target_gap_mm,
     })?;
+    require_source_displacement_budget(
+        request.edge_id,
+        candidate
+            .evidence
+            .maximum_source_to_healed_locus_separation_mm,
+        request.max_source_displacement_mm,
+    )?;
     crate::healed_edge_topology::healed_edge_with_source_vertices(
         &candidate,
         &source.entities,
@@ -453,6 +472,10 @@ fn apply_prepared_repair(
         source_to_healed_locus_separation_lower_mm: candidate
             .evidence
             .minimum_source_to_healed_locus_separation_mm,
+        source_to_healed_locus_separation_upper_mm: candidate
+            .evidence
+            .maximum_source_to_healed_locus_separation_mm,
+        max_source_displacement_mm: request.max_source_displacement_mm,
         replacement_plane_boundary,
         healed_source_plane_residual_upper_mm: candidate
             .evidence
@@ -548,6 +571,7 @@ mod tests {
             cone_face_id,
             endpoint_tolerance_mm: 1.0e-8,
             target_gap_mm: 1.0e-9,
+            max_source_displacement_mm: 0.000_3,
         }
     }
 
@@ -646,6 +670,13 @@ mod tests {
         assert!((curve.evaluate(a) - point(start)).norm() < 1.0e-8);
         assert!((curve.evaluate(b) - point(end)).norm() < 1.0e-8);
         assert!(detail.source_to_healed_locus_separation_lower_mm > 1.0e-5);
+        assert!(
+            detail.source_to_healed_locus_separation_upper_mm
+                >= detail.source_to_healed_locus_separation_lower_mm
+        );
+        assert!(
+            detail.source_to_healed_locus_separation_upper_mm <= detail.max_source_displacement_mm
+        );
         let boundary = &detail.replacement_plane_boundary;
         assert_eq!(boundary.loop_count, 1);
         assert_eq!(boundary.retained_edge_count, 17);
@@ -744,6 +775,30 @@ mod tests {
     }
 
     #[test]
+    fn source_edge_shared_by_another_face_is_not_rewritten() -> Result<()> {
+        let mut source = ParsedStepSource::parse(fixture())?;
+        let section = &mut source.exchange.data[0];
+        let index = build_index(&section.entities);
+        let repair = request(93_481);
+        // Another face uses the very same boundary loop and hence the same
+        // topological edge, even though it is outside the nominated solid.
+        let mut external_face = section.entities[index[&repair.plane_face_id]].clone();
+        let external_id = index.keys().max().copied().context("empty source")? + 1;
+        match &mut external_face {
+            EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
+                *id = external_id;
+            }
+        }
+        section.entities.push(external_face);
+        let shared = write_exchange(&source.exchange)?;
+        let Err(error) = heal_step_document(shared.as_bytes(), &[repair]) else {
+            bail!("unrelated face was altered by shared edge repair")
+        };
+        assert!(format!("{error:#}").contains(&format!("unrelated topology #{external_id}")));
+        Ok(())
+    }
+
+    #[test]
     fn changed_and_conflicting_requests_fail_without_returning_a_partial_document() {
         assert!(heal_step_document(fixture(), &[]).is_err());
         assert!(heal_step_document(fixture(), &[request(93481), request(93481)]).is_err());
@@ -752,6 +807,12 @@ mod tests {
         assert!(heal_step_document(fixture(), &[wrong_face]).is_err());
         let mut invalid = request(93481);
         invalid.endpoint_tolerance_mm = f64::NAN;
+        assert!(heal_step_document(fixture(), &[invalid]).is_err());
+        invalid = request(93481);
+        invalid.max_source_displacement_mm = 1.0e-5;
+        assert!(heal_step_document(fixture(), &[invalid]).is_err());
+        invalid = request(93481);
+        invalid.max_source_displacement_mm = f64::NAN;
         assert!(heal_step_document(fixture(), &[invalid]).is_err());
         invalid = request(93481);
         invalid.data_section = 1;

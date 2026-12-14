@@ -574,7 +574,7 @@ fn periodic_tangent_length_per_radian(
 /// derivative at one parameter alone does not prove that an entire ring
 /// collapses to a point (a periodic chart can have an isolated stationary
 /// parameter without a singular point).
-pub(super) fn sampled_periodic_collapse(
+pub(in super::super) fn sampled_periodic_collapse(
     surface: &impl PreMeshableSurface,
     axis: usize,
     uv: Point2,
@@ -591,6 +591,20 @@ pub(super) fn sampled_periodic_collapse(
         origin.distance(point)
             <= DEFAULT_NUMERICAL_TOLERANCES.mesh_periodic_section_spatial_residual
     })
+}
+
+/// Certify that an authored sample represents a collapsed periodic orbit at
+/// its actual chart parameter. Analytic carriers can extend outside nominal
+/// ranges, so range endpoints are not an exhaustive catalogue of their poles.
+pub(super) fn authored_periodic_pole(
+    surface: &impl PreMeshableSurface,
+    point: SurfacePoint,
+    axis: usize,
+    period: f64,
+    tolerance: f64,
+) -> bool {
+    surface.evaluate(point.x, point.y).distance(point.point) <= tolerance
+        && sampled_periodic_collapse(surface, axis, point.uv, period)
 }
 
 fn singular_periodic_other_parameter(

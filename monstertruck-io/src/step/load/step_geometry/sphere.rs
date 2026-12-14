@@ -43,6 +43,12 @@ impl ParametricSurface for Sphere {
     fn period_u(&self) -> Option<f64> { Some(2.0 * PI) }
 }
 impl ParametricSurface3D for Sphere {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        self.0.analytic_facet_model()
+    }
+
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 { self.0.normal(PI / 2.0 - v, u) }
 }

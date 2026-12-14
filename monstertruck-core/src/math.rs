@@ -223,9 +223,11 @@ impl<S: KernelScalar, const D: usize> ComponentWise for Point<S, D> {
 }
 
 /// Square linear mapping contract for generic transformed geometry.
-pub trait SquareLinearMap: Copy + One {
+pub trait SquareLinearMap: Copy + One + Index<(usize, usize), Output = Self::Scalar> {
     /// Coordinate scalar.
     type Scalar: KernelScalar;
+    /// Number of rows and columns.
+    const DIMENSION: usize;
     /// Determinant of the linear mapping.
     fn determinant(&self) -> Self::Scalar;
     /// Transposed mapping.
@@ -235,6 +237,7 @@ pub trait SquareLinearMap: Copy + One {
 macro_rules! square_map {
     ($($n:literal),*) => { $(impl<S:KernelScalar> SquareLinearMap for SMatrix<S,$n,$n> {
         type Scalar=S;
+        const DIMENSION: usize = $n;
         fn determinant(&self)->S { SMatrix::determinant(self) }
         fn transpose(&self)->Self { SMatrix::transpose(self) }
     })* };

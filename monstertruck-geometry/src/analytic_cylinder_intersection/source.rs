@@ -7,7 +7,7 @@
 
 use super::{CylinderCarrier, CylinderIntersectionArc, IntersectionBranch};
 use crate::{
-    analytic_curve_incidence::valid,
+    analytic_curve_incidence::clamped_continuous,
     analytic_radial_deviation::{RadialDeviationBounds, bound_nurbs_radial_deviation},
     prelude::*,
 };
@@ -130,25 +130,6 @@ impl BoundedSourceIntersection {
             separation_upper,
         })
     }
-}
-
-pub(super) fn clamped_continuous(curve: &BsplineCurve<Vector4>) -> bool {
-    if !valid(curve) {
-        return false;
-    }
-    let degree = curve.degree();
-    let knots = curve.knot_vector();
-    let count = curve.control_points().len();
-    let lo = knots[degree];
-    let hi = knots[count];
-    let same = |a: f64, b: f64| {
-        a.total_cmp(&b).is_eq() || a.abs().to_bits() == 0 && b.abs().to_bits() == 0
-    };
-    knots.iter().take(degree + 1).all(|&k| same(k, lo))
-        && knots.iter().skip(count).all(|&k| same(k, hi))
-        && knots[degree + 1] > lo
-        && knots[count - 1] < hi
-        && !(degree + 1..count).any(|i| same(knots[i - degree], knots[i]))
 }
 
 pub(super) fn euclidean_controls(curve: &BsplineCurve<Vector4>) -> Option<Vec<Point3>> {

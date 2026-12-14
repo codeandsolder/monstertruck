@@ -172,6 +172,61 @@ pub fn proof_bezier_spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<ProofBezi
 
 use monstertruck_core::interval::Interval;
 
+fn binomials(degree: usize) -> Option<Vec<Interval>> {
+    let degree = u32::try_from(degree).ok()?;
+    let mut result = vec![Interval::point(1.0)];
+    for i in 0..degree {
+        let next = result
+            .last()?
+            .scale(f64::from(degree - i))
+            .checked_div(Interval::point(f64::from(i + 1)))?;
+        result.push(next);
+    }
+    Some(result)
+}
+
+pub fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
+    let left = binomials(a)?;
+    let right = binomials(b)?;
+    let combined = binomials(a.checked_add(b)?)?;
+    left.iter()
+        .enumerate()
+        .map(|(i, x)| {
+            right
+                .iter()
+                .enumerate()
+                .map(|(j, y)| {
+                    x.mul_outward(*y)
+                        .checked_div(combined[i + j])?
+                        .intersection(Interval::range(0.0, 1.0))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Multiply two scalar Bernstein polynomials with the supplied product weights.
+pub fn interval_product(
+    a: &[Interval],
+    b: &[Interval],
+    weights: &[Vec<Interval>],
+) -> Option<Vec<Interval>> {
+    if a.is_empty()
+        || b.is_empty()
+        || weights.len() != a.len()
+        || weights.iter().any(|row| row.len() != b.len())
+    {
+        return None;
+    }
+    let mut result = vec![Interval::point(0.0); a.len() + b.len() - 1];
+    for (i, &x) in a.iter().enumerate() {
+        for (j, &y) in b.iter().enumerate() {
+            result[i + j] = result[i + j].add_outward(x.mul_outward(y).mul_outward(weights[i][j]));
+        }
+    }
+    result.iter().all(|v| v.finite()).then_some(result)
+}
+
 /// Four outward-rounded homogeneous Cartesian coefficients (X, Y, Z, W).
 pub type IntervalControl = [Interval; 4];
 
@@ -188,18 +243,9 @@ impl IntervalBezierSpan {
     /// Subdivide at the exact local midpoint by outward-rounded de Casteljau.
     #[must_use = "both subspans together enclose the complete original span"]
     pub fn split(&self) -> Option<[Self; 2]> {
-        let mut work = self.values.clone();
-        let mut first = vec![*work.first()?];
-        let mut last = vec![*work.last()?];
-        for count in (1..work.len()).rev() {
-            for i in 0..count {
-                work[i] =
-                    std::array::from_fn(|k| work[i][k].add_outward(work[i + 1][k]).scale(0.5));
-            }
-            first.push(work[0]);
-            last.push(work[count - 1]);
-        }
-        last.reverse();
+        let [first, last] = subdivide_controls(&self.values, |a, b| {
+            Some(std::array::from_fn(|k| a[k].add_outward(b[k]).scale(0.5)))
+        })?;
         let middle = self.parameter[0].midpoint(self.parameter[1]);
         Some([
             Self {
@@ -212,6 +258,71 @@ impl IntervalBezierSpan {
             },
         ])
     }
+}
+
+fn subdivide_controls(
+    values: &[IntervalControl],
+    blend: impl Fn(IntervalControl, IntervalControl) -> Option<IntervalControl>,
+) -> Option<[Vec<IntervalControl>; 2]> {
+    let mut work = values.to_vec();
+    let mut first = vec![*work.first()?];
+    let mut last = vec![*work.last()?];
+    for count in (1..work.len()).rev() {
+        for i in 0..count {
+            work[i] = blend(work[i], work[i + 1])?;
+        }
+        first.push(work[0]);
+        last.push(work[count - 1]);
+    }
+    last.reverse();
+    Some([first, last])
+}
+
+fn subdivide_at(
+    values: &[IntervalControl],
+    [left, right]: [f64; 2],
+    cut: f64,
+) -> Option<[Vec<IntervalControl>; 2]> {
+    if same_algebraic_knot(cut, left) {
+        return Some([vec![*values.first()?; values.len()], values.to_vec()]);
+    }
+    if same_algebraic_knot(cut, right) {
+        return Some([values.to_vec(), vec![*values.last()?; values.len()]]);
+    }
+    let alpha = interval_alpha(cut, left, right)?;
+    subdivide_controls(values, |a, b| Some(interval_affine_blend(a, b, alpha)))
+}
+
+/// Restrict an already enclosed Bernstein span to an exact input subinterval.
+/// A zero-width subinterval is its constant one-sided boundary value.
+pub fn restrict_controls(
+    values: &[IntervalControl],
+    source: [f64; 2],
+    target: [f64; 2],
+) -> Option<Vec<IntervalControl>> {
+    if !([source[0], source[1], target[0], target[1]]
+        .into_iter()
+        .all(f64::is_finite)
+        && source[0] <= target[0]
+        && target[0] <= target[1]
+        && target[1] <= source[1]
+        && source[0] < source[1])
+    {
+        return None;
+    }
+    if source
+        .into_iter()
+        .zip(target)
+        .all(|(a, b)| same_algebraic_knot(a, b))
+    {
+        return Some(values.to_vec());
+    }
+    if same_algebraic_knot(target[0], source[1]) {
+        return Some(vec![*values.last()?; values.len()]);
+    }
+    let [_, right] = subdivide_at(values, source, target[0])?;
+    let [restricted, _] = subdivide_at(&right, [target[0], source[1]], target[1])?;
+    Some(restricted)
 }
 
 /// Exact active partition of a validated B-spline axis.
@@ -351,17 +462,32 @@ fn interval_blend(
     left: f64,
     right: f64,
 ) -> Option<IntervalControl> {
+    Some(interval_affine_blend(
+        a,
+        b,
+        interval_alpha(parameter, left, right)?,
+    ))
+}
+
+fn interval_alpha(parameter: f64, left: f64, right: f64) -> Option<Interval> {
     let left = Interval::point(left);
-    let alpha = Interval::point(parameter)
+    Interval::point(parameter)
         .sub_outward(left)
         .checked_div(Interval::point(right).sub_outward(left))?
-        .intersection(Interval::range(0.0, 1.0))?;
-    Some(std::array::from_fn(|i| {
+        .intersection(Interval::range(0.0, 1.0))
+}
+
+fn interval_affine_blend(
+    a: IntervalControl,
+    b: IntervalControl,
+    alpha: Interval,
+) -> IntervalControl {
+    std::array::from_fn(|i| {
         let hull = a[i].union(b[i]);
         a[i].add_outward(b[i].sub_outward(a[i]).mul_outward(alpha))
             .intersection(hull)
             .unwrap_or(hull)
-    }))
+    })
 }
 
 /// Enclose every active Bézier span of the actual homogeneous curve.
@@ -430,29 +556,150 @@ pub fn certify_rational_curve_subdivision<'a>(
             }
             let index = *indices.get(parent)?;
             let original = blossom(&points, knots, index, degree, [a, b], interval_blend)?;
-            let old = RationalControlBounds::from_controls(original.iter())?;
-            let new = RationalControlBounds::from_controls(child.values.iter())?;
-            let mut delta = [Interval::point(0.0); 4];
-            for (p, q) in original.iter().zip(&child.values) {
-                for axis in 0..4 {
-                    delta[axis] = delta[axis].union(q[axis].sub_outward(p[axis]));
-                }
-            }
-            // In homogeneous coordinates Q/W_new - P/W_old equals
-            // ((Q-P) - (P/W_old)*(W_new-W_old))/W_new.
-            // Bernstein convex hulls bound every term on the whole span.
-            let mut squared = Interval::point(0.0);
-            for axis in 0..3 {
-                let residual = delta[axis]
-                    .sub_outward(old.position[axis].mul_outward(delta[3]))
-                    .checked_div(new.weight)?;
-                squared = squared.add_outward(residual.square());
-            }
-            maximum = maximum.max(squared.sqrt()?.hi);
+            maximum = maximum.max(rational_control_difference(&original, &child.values)?);
             cursor = b;
         }
     }
     (same_algebraic_knot(cursor, end) && maximum.is_finite()).then_some(maximum)
+}
+
+/// A stored finite restriction of a positive rational spline.
+///
+/// Every original knot interval in the restriction is represented, with an
+/// independent affine parameter map. The error bounds the complete ordered
+/// locus, including coefficient rounding and shared endpoints.
+pub struct RationalCurveRestriction {
+    pub curve: crate::prelude::NurbsCurve<Vector4>,
+    pub maximum_error: f64,
+}
+
+/// Restrict a continuous homogeneous rational curve without tolerant cuts.
+///
+/// The result has integer Bezier knot stations and can follow either direction.
+/// A discontinuous homogeneous interior join is not a single continuous trim.
+#[must_use = "the stored curve and its complete restriction error must be checked"]
+pub fn restrict_rational_curve(
+    source: &BsplineCurve<Vector4>,
+    [lo, hi]: [f64; 2],
+    forward: bool,
+) -> Option<RationalCurveRestriction> {
+    use crate::prelude::{KnotVector, NurbsCurve};
+    let knots = source.knot_vector().as_ref();
+    let points = source
+        .control_points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
+        .collect::<Vec<_>>();
+    if !(lo.is_finite()
+        && hi.is_finite()
+        && lo < hi
+        && points
+            .iter()
+            .all(|p| p.iter().all(|v| v.finite()) && p[3].lo > 0.0))
+    {
+        return None;
+    }
+    let (degree, indices) = span_layout(knots, points.len())?;
+    if lo < knots[*indices.first()?] || hi > knots[*indices.last()? + 1] {
+        return None;
+    }
+    let mut spans = Vec::new();
+    if indices
+        .windows(2)
+        .any(|pair| pair[1] - pair[0] > degree && lo < knots[pair[1]] && knots[pair[1]] < hi)
+    {
+        return None;
+    }
+    for index in indices {
+        let a = lo.max(knots[index]);
+        let b = hi.min(knots[index + 1]);
+        if a < b {
+            spans.push(blossom(
+                &points,
+                knots,
+                index,
+                degree,
+                [a, b],
+                interval_blend,
+            )?);
+        }
+        if b >= hi {
+            break;
+        }
+    }
+    if !forward {
+        spans.reverse();
+        for span in &mut spans {
+            span.reverse();
+        }
+    }
+    let count = spans.len();
+    if count == 0 {
+        return None;
+    }
+    let mut controls = Vec::new();
+    let mut output_knots = vec![0.0; degree + 1];
+    let mut maximum_error = 0.0_f64;
+    for (i, span) in spans.iter().enumerate() {
+        let mut stored = span
+            .iter()
+            .map(|p| Vector4::from(p.map(Interval::mid)))
+            .collect::<Vec<_>>();
+        if let Some(last) = controls.last() {
+            stored[0] = *last;
+        }
+        let exact = stored
+            .iter()
+            .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
+            .collect::<Vec<_>>();
+        maximum_error = maximum_error.max(rational_control_difference(span, &exact)?);
+        controls.extend(stored.into_iter().skip(usize::from(i != 0)));
+        let end = f64::from(u32::try_from(i + 1).ok()?);
+        output_knots.extend(std::iter::repeat_n(
+            end,
+            degree + usize::from(i + 1 == count),
+        ));
+    }
+    let curve = NurbsCurve::new(
+        BsplineCurve::new(KnotVector::try_from(output_knots).ok()?, controls).ok()?,
+    );
+    Some(RationalCurveRestriction {
+        curve,
+        maximum_error,
+    })
+}
+
+/// Bound the pointwise displacement of two positive rational control nets in
+/// the same basis (Bernstein or B-spline). All control coefficients may be
+/// interval-enclosed, so this also covers extraction and storage arithmetic.
+pub fn rational_control_difference(
+    original: &[IntervalControl],
+    replacement: &[IntervalControl],
+) -> Option<f64> {
+    if original.len() != replacement.len() {
+        return None;
+    }
+    let old = RationalControlBounds::from_controls(original.iter())?;
+    RationalControlBounds::from_controls(replacement.iter())?;
+    // Write the displacement as a convex combination with the replacement's
+    // positive rational basis weights. Keep each control's numerator and
+    // denominator paired; a global minimum weight would needlessly magnify
+    // uniform Cartesian translations of nonuniformly weighted curves.
+    original
+        .iter()
+        .zip(replacement)
+        .try_fold(0.0_f64, |maximum, (p, q)| {
+            let weight_delta = q[3].sub_outward(p[3]);
+            let mut squared = Interval::point(0.0);
+            for k in 0..3 {
+                let error = q[k]
+                    .sub_outward(p[k])
+                    .sub_outward(old.position[k].mul_outward(weight_delta))
+                    .checked_div(q[3])?;
+                squared = squared.add_outward(error.square());
+            }
+            Some(maximum.max(squared.sqrt()?.hi))
+        })
 }
 
 /// Positive rational control-hull bounds shared by curve and surface proofs.
@@ -527,6 +774,41 @@ mod tests {
     use crate::prelude::{KnotVector, NurbsCurve, ParametricCurve};
 
     fn p(x: f64, y: f64, z: f64, w: f64) -> Vector4 { Vector4::new(x, y, z, w) }
+
+    #[test]
+    fn restricted_rational_curve_keeps_narrow_spans_and_reversed_order() {
+        let source = BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.0, 0.4, 0.4 + 1e-9, 1.0, 1.0, 1.0]),
+            vec![
+                p(0.0, 0.0, 0.0, 1.0),
+                p(1.0, 2.0, 0.0, 2.0),
+                p(2.0, -1.0, 0.0, 1.0),
+                p(3.0, 1.0, 0.0, 1.5),
+                p(4.0, 0.0, 0.0, 1.0),
+            ],
+        );
+        let original = NurbsCurve::new(source.clone());
+        let stations: [f64; 4] = [0.2, 0.4, 0.4 + 1e-9, 0.7];
+        for forward in [true, false] {
+            let trim =
+                restrict_rational_curve(&source, [0.2, 0.7], forward).expect("valid restriction");
+            assert!(trim.maximum_error < 1e-10);
+            for i in 0..3 {
+                for j in 0..=10 {
+                    let t = f64::from(j) / 10.0;
+                    let a =
+                        original.evaluate((stations[i + 1] - stations[i]).mul_add(t, stations[i]));
+                    let u = f64::from(u32::try_from(i).unwrap()) + t;
+                    let b = trim.curve.evaluate(if forward { u } else { 3.0 - u });
+                    // At very narrow spans binary64 parameter evaluation has
+                    // limited resolution, independent of the exact basis proof.
+                    assert!((a - b).norm() < 1e-6);
+                }
+            }
+        }
+        assert!(restrict_rational_curve(&source, [-0.1, 0.5], true).is_none());
+        assert!(restrict_rational_curve(&source, [0.5, 0.5], true).is_none());
+    }
 
     #[test]
     fn subdivision_certificate_covers_rational_knots_and_rejects_lost_domain() {
