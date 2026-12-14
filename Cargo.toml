@@ -98,7 +98,7 @@ wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "=0.3.80"
 web-sys = "0.3"
 web-time = "1"
-wgpu = "30"
+wgpu = "31"
 winit = "0.30"
 
 # Internal crates
@@ -137,9 +137,6 @@ opt-level = "z"
 [patch.crates-io]
 robust = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/robust-exact-predicates" }
 quick-xml = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "vtkio-xml-security-v0.0.1" }
-# Cadmpeg core and container must share one Git family identity with the codecs.
-cadmpeg-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
-cadmpeg-container = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
 png = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ksp-image-codecs" }
 zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "1ec3a5612ee28803a7756fa52bd013389507a2db" }
 # Published family: spade and gpu-allocator use the same Hashbrown as wgpu.

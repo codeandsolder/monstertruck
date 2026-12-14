@@ -10,9 +10,9 @@
 //! [`Processor`]: monstertruck_geometry::prelude::Processor
 //! [`Plane`]: monstertruck_modeling::Plane
 
-use cadmpeg_ir::features::FinitePoint3;
 use cadmpeg_ir::math::{Point3 as IrPoint3, Vector3 as IrVector3};
 use cadmpeg_ir::transform::Transform as IrTransform;
+use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use monstertruck_modeling::{Matrix4, Point3, Vector3};
 
