@@ -77,7 +77,7 @@ pub(super) fn assert_repaired_shell(
         let mut count = 0;
         for tri in mesh.faces().triangle_iter() {
             let [a, b, c] = tri.map(|v| mesh.positions()[v.pos]);
-            let triangle_area = 0.5 * (b - a).cross(c - a).magnitude();
+            let triangle_area = 0.5 * (b - a).cross(&(c - a)).norm();
             ensure!(
                 triangle_area.is_finite() && triangle_area > 0.0,
                 "degenerate triangle in repaired source"

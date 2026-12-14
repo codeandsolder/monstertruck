@@ -66,7 +66,7 @@ fn all_eight_rational_complex_layouts_preserve_weights_and_kind() {
             table
                 .push_instance(&entity)
                 .expect("recognized rational layout");
-            assert!(table.dummy.is_empty(), "{surface:?} {basis}");
+            assert!(table.opaque.is_empty(), "{surface:?} {basis}");
             if surface {
                 let holder = table
                     .rational_b_spline_surface
@@ -152,9 +152,9 @@ fn missing_label_or_unknown_rational_layout_never_creates_a_typed_holder() {
         let mut table = Table::default();
         table
             .push_instance(&entity)
-            .expect("unrecognized layout falls back to dummy");
+            .expect("unrecognized layout falls back to opaque");
         assert!(table.rational_b_spline_curve.is_empty());
         assert!(table.rational_b_spline_surface.is_empty());
-        assert!(table.dummy.contains_key(&101));
+        assert!(table.opaque.contains_key(&101));
     }
 }

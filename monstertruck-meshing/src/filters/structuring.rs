@@ -1,4 +1,4 @@
-use super::{Adjacency, Faces, InnerSpace, PolygonMesh, Vector3, Vertex, nonpositive_tolerance};
+use super::{Adjacency, Faces, PolygonMesh, Vector3, Vertex, nonpositive_tolerance};
 
 /// triangulation, quadrangulation, give a structure
 pub trait StructuringFilter {
@@ -187,13 +187,13 @@ impl SubStructureFilter for PolygonMesh {
             return None;
         }
         let [a, b, c, d] = vertices.map(|v| self.positions()[v.pos]);
-        let normal = (c - a).cross(d - a).normalize();
-        let distance = (b - a).dot(normal).abs();
+        let normal = (c - a).cross(&(d - a)).normalize();
+        let distance = (b - a).dot(&normal).abs();
         if !distance.is_finite() || distance > plane_tol {
             return None;
         }
         let edges = [b - a, c - b, d - c, a - d];
-        if !(0..4).all(|i| edges[i].cross(edges[(i + 1) % 4]).dot(normal) > 0.0) {
+        if !(0..4).all(|i| edges[i].cross(&(edges[(i + 1) % 4])).dot(&normal) > 0.0) {
             return None;
         }
         let [e0, e1, e2, e3] = edges;
@@ -227,7 +227,5 @@ trait CosAngle {
 }
 
 impl CosAngle for Vector3 {
-    fn cos_angle(self, other: Self) -> f64 {
-        self.dot(other) / (self.magnitude() * other.magnitude())
-    }
+    fn cos_angle(self, other: Self) -> f64 { self.dot(&other) / (self.norm() * other.norm()) }
 }

@@ -42,21 +42,21 @@ fn rim(domain: &Domain, edge: &Edge, station: usize) -> Option<RimUse> {
 fn local_frame(domain: &Domain) -> Matrix4 {
     let x = domain.radial;
     let z = domain.motion.axis();
-    let y = z.cross(x);
-    Matrix4::from_cols(
-        x.extend(0.0),
-        y.extend(0.0),
-        z.extend(0.0),
+    let y = z.cross(&x);
+    Matrix4::from_columns(&[
+        x.push(0.0),
+        y.push(0.0),
+        z.push(0.0),
         domain.motion.origin().to_homogeneous(),
-    )
+    ])
 }
 
 fn local_bounds(face: &Face, domain: &Domain) -> Option<crate::BoundingBox<Point3>> {
-    let inverse = local_frame(domain).invert()?;
+    let inverse = local_frame(domain).try_inverse()?;
     let surface = face.surface().transformed(inverse);
     let hull = crate::bounding::face_boundary_hull(face).map(|p| {
         p.into_iter()
-            .map(|p| inverse.transform_point(p))
+            .map(|p| inverse.transform_point(&p))
             .collect::<Vec<_>>()
     });
     crate::bounding::certified_surface_bounding_box(&surface, hull.as_deref())
@@ -69,7 +69,7 @@ fn local_bounds(face: &Face, domain: &Domain) -> Option<crate::BoundingBox<Point
 fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool> {
     use monstertruck_core::interval::Interval;
     use monstertruck_geometry::proof_interval_bezier_spans;
-    let inverse = local_frame(domain).invert()?;
+    let inverse = local_frame(domain).try_inverse()?;
     let curve = edge.curve().transformed(inverse);
     let mut hull = Vec::new();
     if crate::bounding::push_curve_hull(&curve, &mut hull).is_some()
@@ -138,21 +138,21 @@ fn linear_revolution_radius(
     let a = domain.motion.axis();
     let o = domain.motion.origin();
     let [lo, hi] = [bounds.min(), bounds.max()];
-    let center = (lo.to_vec() + hi.to_vec()) * 0.5;
+    let center = (lo.coords + hi.coords) * 0.5;
     let half = (hi - lo) * 0.5;
     let d = Vector3::new(
-        direction.dot(domain.radial),
-        direction.dot(a.cross(domain.radial)),
-        direction.dot(a),
+        direction.dot(&domain.radial),
+        direction.dot(&a.cross(&domain.radial)),
+        direction.dot(&a),
     );
     let offset = axis_origin - o;
     let origin = Vector3::new(
-        offset.dot(domain.radial),
-        offset.dot(a.cross(domain.radial)),
-        offset.dot(a),
+        offset.dot(&domain.radial),
+        offset.dot(&a.cross(&domain.radial)),
+        offset.dot(&a),
     );
     // Dot product extrema over the complete certified local AABB.
-    let middle = (center - origin).dot(d);
+    let middle = (center - origin).dot(&d);
     let spread = half
         .z
         .mul_add(d.z.abs(), half.y.mul_add(d.y.abs(), half.x * d.x.abs()));
@@ -194,7 +194,7 @@ fn separated(face: &Face, domain: &Domain) -> Option<bool> {
         .map(monstertruck_geometry::analytic_carrier::AnalyticCarrier::support);
     let a = domain.motion.axis();
     let origin = domain.motion.origin();
-    let offset = |p: Point3| (p - origin).cross(a).magnitude();
+    let offset = |p: Point3| (p - origin).cross(&a).norm();
     // Complete analytic surfaces already supply a radial enclosure even
     // if their trims carry intersection wrappers without a finite hull.
     let global = match support {

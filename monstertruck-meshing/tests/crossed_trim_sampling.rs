@@ -47,7 +47,7 @@ fn pierced_prism(hole_min: f64) -> Solid<Point3, Curve, Surface> {
         None,
     );
     let face = Face::new_unchecked(vec![outer, hole], Surface::Plane(Plane::xy()));
-    builder::extrude(&face, Vector3::unit_z())
+    builder::extrude(&face, Vector3::z())
 }
 
 #[test]

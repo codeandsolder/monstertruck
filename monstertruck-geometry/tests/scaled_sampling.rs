@@ -5,7 +5,8 @@ use monstertruck_geometry::prelude::*;
 
 #[test]
 fn scaled_circle_respects_world_space_chord() -> anyhow::Result<()> {
-    let curve = Processor::with_transform(UnitCircle::<Point3>::new(), Matrix4::from_scale(1000.0));
+    let curve =
+        Processor::with_transform(UnitCircle::<Point3>::new(), Matrix4::new_scaling(1000.0));
     let tolerance = 0.0001;
     let range = (0.0, 0.1);
     let divisions = [
@@ -32,7 +33,7 @@ fn scaled_circle_respects_world_space_chord() -> anyhow::Result<()> {
 fn scaled_sphere_respects_world_space_chord() {
     let surface = Processor::with_transform(
         Sphere::new(Point3::origin(), 1.0),
-        Matrix4::from_scale(1000.0),
+        Matrix4::new_scaling(1000.0),
     );
     let tolerance = 0.0001;
     let range = ((1.5, 1.52), (0.0, 0.02));

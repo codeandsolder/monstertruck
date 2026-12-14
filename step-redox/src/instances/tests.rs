@@ -637,7 +637,7 @@ fn repeated_native_solid_fixture_with_rotation(
             .collect::<HashMap<_, _>>();
         for source in &seed {
             let mut copy = source.clone();
-            crate::step_graph::rewrite_entity_refs(&mut copy, &aliases);
+            step_p21::graph::rewrite_entity_refs(&mut copy, &aliases);
             if rotate_last
                 && offset == 20_000
                 && let Some(record) = simple_record_mut(&mut copy)

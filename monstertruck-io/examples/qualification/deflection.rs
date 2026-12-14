@@ -160,7 +160,7 @@ impl FaceAudit {
         index: usize,
     ) {
         let [a, b, c] = triangle;
-        let area2 = (b - a).cross(c - a).magnitude2();
+        let area2 = (b - a).cross(&(c - a)).norm_squared();
         if !area2.is_finite() {
             self.counts.unmeasured += 1;
             return;
@@ -374,7 +374,9 @@ mod tests {
             center: Point3::origin(),
             radius: 1.0,
         })
-        .transformed(Matrix4::from_nonuniform_scale(2.0, 3.0, 4.0))
+        .transformed(Matrix4::new_nonuniform_scaling(&Vector3::new(
+            2.0, 3.0, 4.0,
+        )))
         .expect("invertible embedding");
         let carrier = AuditCarrier::new(model);
         // The first point has local radius 0.8. The inverse norm

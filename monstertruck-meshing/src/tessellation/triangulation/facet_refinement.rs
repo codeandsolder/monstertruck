@@ -3,8 +3,8 @@
 //! marked edges split in every incident triangle, including periodic aliases.
 
 use super::{
-    Faces, HashMap, InnerSpace, MetricSpace, Point3, PolygonMesh, PreMeshableSurface,
-    StandardVertex, Vector2, algo,
+    Faces, HashMap, MetricSpace, Point3, PolygonMesh, PreMeshableSurface, StandardVertex, Vector2,
+    algo,
 };
 use monstertruck_core::analytic_support::AnalyticFacetModel;
 use monstertruck_geometry::meridian_carrier::measure_analytic_facet;
@@ -42,8 +42,8 @@ fn plan_refinement(
         let points = triangle.map(|vertex| mesh.positions()[vertex.pos]);
         // Collapsed triangles are not filled facets.
         if (points[1] - points[0])
-            .cross(points[2] - points[0])
-            .magnitude2()
+            .cross(&(points[2] - points[0]))
+            .norm_squared()
             == 0.0
             || !exceeds(model, points, tolerance)
         {

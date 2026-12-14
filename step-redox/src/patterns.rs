@@ -8,16 +8,16 @@ use crate::step_entities::{
     cartesian_point, direction_components, entity_ref, entity_ref_list, push_simple,
     styled_items_by_target as style_records_by_target,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, simple_record,
-    simple_record_mut,
-};
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, simple_record,
+    simple_record_mut,
+};
 
 const ORIENTATION_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_orientation;
 
@@ -1063,7 +1063,7 @@ fn rewrite_reused_pattern_item(
     style: u64,
 ) -> Result<(u64, u64)> {
     let current_index = build_index(entities);
-    let entity = crate::step_graph::indexed_entity_mut(item, entities, &current_index)
+    let entity = step_p21::graph::indexed_entity_mut(item, entities, &current_index)
         .ok_or_else(|| anyhow::anyhow!("mapped item disappeared during rewrite"))?;
     let record =
         simple_record_mut(entity).ok_or_else(|| anyhow::anyhow!("mapped item became complex"))?;
@@ -1112,7 +1112,7 @@ fn rewrite_pattern_references(
     new_styles: &[u64],
 ) -> Result<()> {
     let current_index = build_index(entities);
-    let entity = crate::step_graph::indexed_entity_mut(
+    let entity = step_p21::graph::indexed_entity_mut(
         pattern.parent_representation,
         entities,
         &current_index,

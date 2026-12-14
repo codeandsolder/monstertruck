@@ -3,10 +3,10 @@ use super::{COORD_TOL_MM, entity_ref, entity_ref_list, list_params};
 use crate::brep::OrientedEdgeUse;
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::periodic_chains::coincident_edge_residual;
-use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::Parameter;
+use step_p21::graph::entity_ref_value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EdgeWeld {

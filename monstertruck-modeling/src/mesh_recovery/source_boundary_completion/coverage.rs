@@ -3,7 +3,7 @@
 //! uses exact represented convex interpolation and the interval distance
 //! to every corner of an adaptively subdivided original triangle.
 
-use crate::{InnerSpace, Point3};
+use crate::Point3;
 use monstertruck_core::interval::Interval;
 
 type BoxPoint = [Interval; 3];
@@ -38,7 +38,7 @@ impl Witness {
         Self {
             triangle,
             parameters,
-            distance: (query - witness).magnitude2(),
+            distance: (query - witness).norm_squared(),
         }
     }
 
@@ -53,13 +53,19 @@ fn nearest(triangle: [Point3; 3], query: Point3) -> Witness {
     let [first, second, third] = triangle;
     let [baseline, diagonal, offset] = [second - first, third - first, query - first];
     let (uu, uv, vv) = (
-        baseline.dot(baseline),
-        baseline.dot(diagonal),
-        diagonal.dot(diagonal),
+        baseline.dot(&baseline),
+        baseline.dot(&diagonal),
+        diagonal.dot(&diagonal),
     );
     let denominator = uu.mul_add(vv, -uv * uv);
-    let alpha = offset.dot(baseline).mul_add(vv, -offset.dot(diagonal) * uv) / denominator;
-    let beta = offset.dot(diagonal).mul_add(uu, -offset.dot(baseline) * uv) / denominator;
+    let alpha = offset
+        .dot(&baseline)
+        .mul_add(vv, -offset.dot(&diagonal) * uv)
+        / denominator;
+    let beta = offset
+        .dot(&diagonal)
+        .mul_add(uu, -offset.dot(&baseline) * uv)
+        / denominator;
     if alpha >= 0.0 && beta >= 0.0 && alpha + beta <= 1.0 {
         // Nested lerps ensure the represented witness is genuinely inside
         // the triangle even if the approximate barycentric solve rounded.
@@ -78,9 +84,9 @@ fn nearest(triangle: [Point3; 3], query: Point3) -> Witness {
     }
     let parameter = |start: Point3, end: Point3| {
         let edge = end - start;
-        let length = edge.magnitude2();
+        let length = edge.norm_squared();
         if length > 0.0 {
-            ((query - start).dot(edge) / length).clamp(0.0, 1.0)
+            ((query - start).dot(&edge) / length).clamp(0.0, 1.0)
         } else {
             0.0
         }

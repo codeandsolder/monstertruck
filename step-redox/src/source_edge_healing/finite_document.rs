@@ -3,7 +3,6 @@
 use crate::{
     brep::BSplineSupport,
     step_entities::{enumeration_bool, simple_parameters_mut},
-    step_graph::{build_index, entity_id, entity_ref_value, visit_entity_refs},
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, bail};
@@ -14,6 +13,7 @@ use monstertruck_io::step::{
 };
 use std::collections::HashSet;
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
+use step_p21::graph::{build_index, entity_id, entity_ref_value, visit_entity_refs};
 
 pub struct SerializedIntersection {
     pub entities: Vec<EntityInstance>,
@@ -146,7 +146,7 @@ pub fn physical_spline(spline: &BSplineSupport, scale: f64) -> Result<(NurbsCurv
     let mut curve = spline
         .rational_curve()
         .context("invalid positive rational spline")?;
-    curve.transform_by(Matrix4::from_scale(scale));
+    curve.transform_by(Matrix4::new_scaling(scale));
     let bound = cartesian_conversion_error(&curve, spline, scale)?;
     Ok((curve, bound))
 }

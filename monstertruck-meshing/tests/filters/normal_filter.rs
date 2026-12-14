@@ -36,10 +36,10 @@ fn normalize_normals_test() {
     .expect("fixture mesh is valid");
     mesh.normalize_normals();
 
-    assert!(mesh.normals()[0].magnitude().near(&1.0));
-    assert!(!mesh.normals()[1].magnitude().near(&1.0));
-    assert!(!mesh.normals()[2].magnitude().near(&1.0));
-    assert!(mesh.normals()[3].magnitude().near(&1.0));
+    assert!(mesh.normals()[0].norm().near(&1.0));
+    assert!(!mesh.normals()[1].norm().near(&1.0));
+    assert!(!mesh.normals()[2].norm().near(&1.0));
+    assert!(mesh.normals()[3].norm().near(&1.0));
 
     let mut iter = mesh.face_iter();
     let face = iter.next().unwrap();
@@ -116,7 +116,7 @@ fn naive_normals_append_and_overwrite_mixed_polygons() -> anyhow::Result<()> {
                 Point3::new(1.0, 2.0, 0.0),
                 Point3::new(0.0, 1.0, 0.0),
             ],
-            normals: vec![Vector3::unit_x()],
+            normals: vec![Vector3::x()],
             uv_coords: vec![Vector2::new(0.25, 0.75)],
         },
         Faces::from_iter([
@@ -133,10 +133,7 @@ fn naive_normals_append_and_overwrite_mixed_polygons() -> anyhow::Result<()> {
     )?;
     let original = mesh.clone();
     mesh.add_naive_normals(false);
-    assert_eq!(
-        mesh.normals(),
-        &[Vector3::unit_x(), Vector3::unit_z(), Vector3::unit_z()]
-    );
+    assert_eq!(mesh.normals(), &[Vector3::x(), Vector3::z(), Vector3::z()]);
     assert_eq!(
         mesh.tri_faces()[0].map(|v| v.nor),
         [Some(0), Some(1), Some(1)]
@@ -145,10 +142,7 @@ fn naive_normals_append_and_overwrite_mixed_polygons() -> anyhow::Result<()> {
     assert_eq!(mesh.quad_faces()[0].map(|v| v.nor), [Some(0); 4]);
     assert!(mesh.other_faces()[0].iter().all(|v| v.nor == Some(2)));
     mesh.add_naive_normals(true);
-    assert_eq!(
-        mesh.normals(),
-        &[Vector3::unit_z(), -Vector3::unit_z(), Vector3::unit_z()]
-    );
+    assert_eq!(mesh.normals(), &[Vector3::z(), -Vector3::z(), Vector3::z()]);
     assert_eq!(mesh.tri_faces()[0].map(|v| v.nor), [Some(0); 3]);
     assert_eq!(mesh.tri_faces()[1].map(|v| v.nor), [None; 3]);
     assert_eq!(mesh.quad_faces()[0].map(|v| v.nor), [Some(1); 4]);
@@ -174,7 +168,7 @@ fn naive_normals_overwrite_is_atomic_with_retained_invalid_reference() -> anyhow
                 Point3::new(1.0, 0.0, 0.0),
                 Point3::new(0.0, 1.0, 0.0),
             ],
-            normals: vec![Vector3::unit_x(), Vector3::unit_y()],
+            normals: vec![Vector3::x(), Vector3::y()],
             ..Default::default()
         },
         Faces::from_iter([
@@ -186,10 +180,7 @@ fn naive_normals_overwrite_is_atomic_with_retained_invalid_reference() -> anyhow
     mesh.add_naive_normals(true);
     assert_eq!(mesh, before);
     mesh.add_naive_normals(false);
-    assert_eq!(
-        mesh.normals(),
-        &[Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()]
-    );
+    assert_eq!(mesh.normals(), &[Vector3::x(), Vector3::y(), Vector3::z()]);
     assert_eq!(mesh.tri_faces()[0].map(|v| v.nor), [Some(2); 3]);
     assert_eq!(mesh.tri_faces()[1].map(|v| v.nor), [Some(1); 3]);
     Ok(())
@@ -217,9 +208,9 @@ fn add_smooth_normals() -> anyhow::Result<()> {
     let iter0 = naive_sphere.faces().face_iter().flatten();
     let iter1 = sphere.faces().face_iter().flatten();
     for (v0, v1) in iter0.zip(iter1) {
-        let p0 = naive_sphere.positions()[v0.pos].to_vec();
+        let p0 = naive_sphere.positions()[v0.pos].coords;
         let n0 = naive_sphere.normals()[v0.nor.unwrap()];
-        let p1 = sphere.positions()[v1.pos].to_vec();
+        let p1 = sphere.positions()[v1.pos].coords;
         let n1 = sphere.normals()[v1.nor.unwrap()];
         assert_eq!(v0.pos, v1.pos);
         assert_eq!(p0, p1);

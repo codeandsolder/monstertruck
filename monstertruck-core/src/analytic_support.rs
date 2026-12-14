@@ -1,6 +1,6 @@
 //! Analytic support data shared by geometry certificates and meshing traits.
 
-use crate::cgmath64::{InnerSpace, Matrix3, Matrix4, Point3, SquareMatrix, Transform, Vector3};
+use crate::math::{GeometryTransform, Matrix3, Matrix4, Point3, Vector3};
 
 /// Unoriented analytic support in 3D physical coordinates.
 ///
@@ -90,22 +90,22 @@ impl AnalyticFacetModel {
     #[must_use = "Use the local point for carrier evaluation."]
     pub fn local_point(&self, point: Point3) -> Point3 {
         self.world_to_local
-            .map_or(point, |matrix| matrix.transform_point(point))
+            .map_or(point, |matrix| matrix.apply_point(point))
     }
 
     /// Compose an invertible affine embedding. A perspective transform does
     /// not preserve filled triangles and is not accepted.
     #[must_use = "Use the transformed model to preserve the physical embedding."]
     pub fn transformed(self, transform: Matrix4) -> Option<Self> {
-        if (0..4).any(|column| (0..4).any(|row| !transform[column][row].is_finite()))
-            || [transform.x.w, transform.y.w, transform.z.w]
+        if transform.iter().any(|coefficient| !coefficient.is_finite())
+            || [transform[(3, 0)], transform[(3, 1)], transform[(3, 2)]]
                 .into_iter()
                 .any(|coefficient| coefficient != 0.0)
-            || transform.w.w == 0.0
+            || transform[(3, 3)] == 0.0
         {
             return None;
         }
-        let matrix = transform / transform.w.w;
+        let matrix = transform / transform[(3, 3)];
         let linear = linear_part(matrix);
         let scale = operator_norm_upper(linear);
         if !scale.is_finite() || scale <= 0.0 {
@@ -113,19 +113,18 @@ impl AnalyticFacetModel {
         }
         // Normalize before inversion: a tiny but well-conditioned uniform
         // scale must not be rejected as a singular matrix.
-        let inv = (linear / scale).invert()? / scale;
-        let translation = -(inv * matrix.w.truncate());
-        let inverse = Matrix4::from_cols(
-            inv.x.extend(0.0),
-            inv.y.extend(0.0),
-            inv.z.extend(0.0),
-            translation.extend(1.0),
-        );
+        let inv = (linear / scale).try_inverse()? / scale;
+        let translation = -(inv * matrix.fixed_view::<3, 1>(0, 3));
+        let mut inverse = Matrix4::identity();
+        inverse.fixed_view_mut::<3, 3>(0, 0).copy_from(&inv);
+        inverse.fixed_view_mut::<3, 1>(0, 3).copy_from(&translation);
         let world_to_local = self.world_to_local.map_or(inverse, |local| local * inverse);
         let scale = self.scale * scale;
         if !scale.is_finite()
             || scale <= 0.0
-            || (0..4).any(|column| (0..4).any(|row| !world_to_local[column][row].is_finite()))
+            || world_to_local
+                .iter()
+                .any(|coefficient| !coefficient.is_finite())
         {
             return None;
         }
@@ -137,16 +136,10 @@ impl AnalyticFacetModel {
     }
 }
 
-fn linear_part(matrix: Matrix4) -> Matrix3 {
-    Matrix3::from_cols(
-        matrix.x.truncate(),
-        matrix.y.truncate(),
-        matrix.z.truncate(),
-    )
-}
+fn linear_part(matrix: Matrix4) -> Matrix3 { matrix.fixed_view::<3, 3>(0, 0).into_owned() }
 
 fn operator_norm_upper(linear: Matrix3) -> f64 {
-    let columns = [linear.x, linear.y, linear.z];
+    let columns = [linear.column(0), linear.column(1), linear.column(2)];
     // Gershgorin's bound on the largest eigenvalue of A^T A. Unlike
     // Frobenius scaling this is tight for orthogonal scaled axes.
     let scale = columns
@@ -154,7 +147,7 @@ fn operator_norm_upper(linear: Matrix3) -> f64 {
         .map(|column| {
             columns
                 .iter()
-                .map(|other| column.dot(*other).abs())
+                .map(|other| column.dot(other).abs())
                 .sum::<f64>()
         })
         .fold(0.0_f64, f64::max)

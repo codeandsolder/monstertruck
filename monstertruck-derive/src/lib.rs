@@ -623,6 +623,8 @@ pub fn derive_parametric_curve(input: TokenStream) -> TokenStream {
                 fn evaluate(&self, t: f64) -> Self::Point,
                 fn derivative(&self, t: f64) -> Self::Vector,
                 fn derivative_2(&self, t: f64) -> Self::Vector,
+                fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector),
+                fn evaluate_with_second_derivatives(&self, t: f64) -> (Self::Point, Self::Vector, Self::Vector),
                 fn derivative_n(&self, n: usize, t: f64) -> Self::Vector,
                 fn derivatives(&self, n: usize, t: f64) -> monstertruck_traits::__private::CurveDerivatives<Self::Vector>,
                 fn parameter_range(&self,) -> monstertruck_traits::ParameterRange,
@@ -656,6 +658,8 @@ pub fn derive_parametric_curve(input: TokenStream) -> TokenStream {
                     fn evaluate(&self, t: f64) -> Self::Point { self.0.evaluate(t) }
                     fn derivative(&self, t: f64) -> Self::Vector { self.0.derivative(t) }
                     fn derivative_2(&self, t: f64) -> Self::Vector { self.0.derivative_2(t) }
+                    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) { self.0.evaluate_with_first_derivative(t) }
+                    fn evaluate_with_second_derivatives(&self, t: f64) -> (Self::Point, Self::Vector, Self::Vector) { self.0.evaluate_with_second_derivatives(t) }
                     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector { self.0.derivative_n(n, t) }
                     fn derivatives(&self, n: usize, t: f64) -> monstertruck_traits::__private::CurveDerivatives<Self::Vector> { self.0.derivatives(n, t) }
                     fn parameter_range(&self) -> monstertruck_traits::ParameterRange { self.0.parameter_range() }

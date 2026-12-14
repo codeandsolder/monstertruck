@@ -125,7 +125,7 @@ impl MeshMetrics {
                 metrics.invalid = true;
                 continue;
             };
-            let area = (b - a).cross(c - a).magnitude() * 0.5;
+            let area = (b - a).cross(&(c - a)).norm() * 0.5;
             if !area.is_finite() {
                 metrics.invalid = true;
             } else if area == 0.0 {

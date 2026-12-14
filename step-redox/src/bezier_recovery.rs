@@ -1,11 +1,11 @@
 use crate::step_entities::{
     ClampedKnotLayout, entity_ref_list, finite_numeric_list, integer_value, positive_integer_list,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, indexed_entity, simple_record, simple_record_mut,
-};
 use std::collections::HashMap;
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{
+    ReferenceGraph, build_index, indexed_entity, simple_record, simple_record_mut,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BezierRecoveryStats {

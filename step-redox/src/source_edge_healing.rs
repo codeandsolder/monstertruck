@@ -9,7 +9,6 @@ use monstertruck_io::step::load::StepModelSpace;
 use crate::brep::{self, SurfaceSupport};
 use crate::source_edge_locus::{StepEdge, complete_bspline_edge, incident_edge_plane};
 use crate::step_entities::{enumeration_bool, named_entity_parameters, vertex_point};
-use crate::step_graph::{build_index, entity_ref_value};
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_cone_hyperbola_uv::{ConeHyperbolaUv, ConeUvTrim};
 use monstertruck_geometry::analytic_plane_cone_hyperbola::{
@@ -19,10 +18,10 @@ use monstertruck_geometry::analytic_plane_deviation::{
     PlaneDeviationBounds, bound_nurbs_plane_deviation,
 };
 use monstertruck_geometry::prelude::{
-    InnerSpace, Matrix4, Point2, Point3, Processor, Transformed, TrimmedCurve, UnitHyperbola,
-    Vector3,
+    Matrix4, Point2, Point3, Processor, Transformed, TrimmedCurve, UnitHyperbola, Vector3,
 };
 use serde::Serialize;
+use step_p21::graph::{build_index, entity_ref_value};
 
 mod cylinder_intersection;
 /// Bounded repair of source spline-extrusion/cylinder intersection edges.
@@ -70,15 +69,15 @@ pub(crate) fn require_source_repair_scope(
     if index.len() != entities.len() {
         bail!("original source section contains duplicate entity IDs");
     }
-    let graph = crate::step_graph::ReferenceGraph::new(entities);
+    let graph = step_p21::graph::ReferenceGraph::new(entities);
     let mut visited = std::collections::HashSet::new();
     let mut pending = vec![edge_id];
     while let Some(id) = pending.pop() {
         if !visited.insert(id) {
             continue;
         }
-        if let Some(record) = crate::step_graph::indexed_entity(id, entities, index)
-            .and_then(crate::step_graph::simple_record)
+        if let Some(record) = step_p21::graph::indexed_entity(id, entities, index)
+            .and_then(step_p21::graph::simple_record)
         {
             let outside = match record.name.as_str() {
                 "ADVANCED_FACE" | "FACE_SURFACE" => !faces.contains(&id),
@@ -362,8 +361,8 @@ fn verified_source_conical_chart(
     let cone_uv_end = cone_uv
         .cone_evaluate(Point2::new(cone_uv_trim.end[0], cone_uv_trim.end[1]))
         .ok_or_else(|| anyhow!("conical chart cannot evaluate source end"))?;
-    let conical_uv_start_endpoint_residual_mm = (cone_uv_start - source_start_mm).magnitude();
-    let conical_uv_end_endpoint_residual_mm = (cone_uv_end - source_end_mm).magnitude();
+    let conical_uv_start_endpoint_residual_mm = (cone_uv_start - source_start_mm).norm();
+    let conical_uv_end_endpoint_residual_mm = (cone_uv_end - source_end_mm).norm();
     if !conical_uv_start_endpoint_residual_mm.is_finite()
         || !conical_uv_end_endpoint_residual_mm.is_finite()
         || conical_uv_start_endpoint_residual_mm > endpoint_tolerance_mm
@@ -451,7 +450,7 @@ fn source_hyperbola_locus_bounds(
     let scale = request.source_coordinate_scale_mm;
     let mut source_curve =
         complete_bspline_edge(request.source, request.endpoint_tolerance_mm / scale)?;
-    source_curve.transform_by(Matrix4::from_scale(scale));
+    source_curve.transform_by(Matrix4::new_scaling(scale));
     let normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
     let plane_bound = bound_nurbs_plane_deviation(
         &source_curve,
@@ -589,7 +588,7 @@ pub fn propose_plane_cone_hyperbola_healing(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monstertruck_geometry::prelude::{InnerSpace, ParametricCurve};
+    use monstertruck_geometry::prelude::ParametricCurve;
     use monstertruck_io::step::save::StepDisplay;
 
     #[test]
@@ -657,7 +656,7 @@ mod tests {
                     .analytic
                     .evaluate(t)
                     .ok_or_else(|| anyhow!("hyperbola evaluation failed"))?;
-                assert!((cone - hyperbola).magnitude() < 1.0e-10);
+                assert!((cone - hyperbola).norm() < 1.0e-10);
             }
             let original_plane_separation = (evidence.source_plane_max_deviation_lower_mm
                 - evidence.healed_source_plane_max_residual_mm)
@@ -682,8 +681,8 @@ mod tests {
                 .analytic
                 .evaluate(candidate.trim.end_parameter)
                 .ok_or_else(|| anyhow!("invalid analytic ending vertex"))?;
-            assert!((first - actual_first).magnitude() < 1.0e-10);
-            assert!((last - actual_last).magnitude() < 1.0e-10);
+            assert!((first - actual_first).norm() < 1.0e-10);
+            assert!((last - actual_last).norm() < 1.0e-10);
             let serialized = StepDisplay::new(&curve, 900).to_string();
             assert!(serialized.contains("HYPERBOLA("));
             assert!(serialized.contains("AXIS2_PLACEMENT_3D("));

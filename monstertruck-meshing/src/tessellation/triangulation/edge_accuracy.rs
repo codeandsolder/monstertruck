@@ -112,7 +112,7 @@ mod tests {
     use super::*;
     use monstertruck_core::analytic_support::AnalyticSupport;
     use monstertruck_geometry::prelude::{
-        EuclideanSpace, MetricSpace, ParametricCurve, Point3, UnitCircle, Vector3,
+        AffinePoint, MetricSpace, ParametricCurve, Point3, UnitCircle, Vector3,
     };
     use std::f64::consts::FRAC_PI_2;
 
@@ -128,7 +128,7 @@ mod tests {
         });
         let plane = AnalyticFacetModel::new(AnalyticSupport::Plane {
             origin: Point3::origin(),
-            normal: Vector3::unit_z(),
+            normal: Vector3::z(),
         });
         let tolerance = 0.05;
         let refined = refined_chain(&curve, &coarse, &[&sphere, &plane], tolerance)

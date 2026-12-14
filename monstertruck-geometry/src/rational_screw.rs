@@ -37,7 +37,7 @@ impl RationalScrewMotion {
         axial_travel_mm: f64,
         spans: usize,
     ) -> Option<Self> {
-        let magnitude = axis.magnitude();
+        let magnitude = axis.norm();
         let step = angle_rad / usize_to_f64(spans);
         spans.checked_mul(2)?.checked_add(4)?;
         if !finite_point(origin)
@@ -87,9 +87,9 @@ impl RationalScrewMotion {
     /// Rigid transform of the initial section to the final section.
     #[must_use = "The returned transform places the final section."]
     pub fn end_transform(self) -> Matrix4 {
-        Matrix4::from_translation(self.origin.to_vec() + self.axis * self.axial_travel_mm)
-            * Matrix4::from_axis_angle(self.axis, Rad(self.angle_rad))
-            * Matrix4::from_translation(-self.origin.to_vec())
+        Matrix4::new_translation(&(self.origin.coords + self.axis * self.axial_travel_mm))
+            * Matrix4::from_axis_angle(&Unit::new_unchecked(self.axis), self.angle_rad)
+            * Matrix4::new_translation(&-self.origin.coords)
     }
 
     /// Bound the axial difference between this rational path and the
@@ -130,11 +130,11 @@ impl RationalScrewMotion {
             (0.5 * self.angle_rad / usize_to_f64(self.spans)).cos()
         };
         let local = point - self.origin;
-        let axial = self.axis.dot(local);
+        let axial = self.axis.dot(&local);
         let radial = local - self.axis * axial;
         let pole = self.origin
             + self.axis * self.axial_travel_mm.mul_add(fraction, axial)
-            + (radial * cos + self.axis.cross(radial) * sin) / weight;
+            + (radial * cos + self.axis.cross(&radial) * sin) / weight;
         finite_point(pole).then_some((pole, weight))
     }
 
@@ -185,7 +185,7 @@ impl RationalScrewMotion {
     }
 }
 
-const fn finite_point(point: Point3) -> bool {
+fn finite_point(point: Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
@@ -242,7 +242,7 @@ fn bezier_partition(knots: &KnotVector, spans: usize) -> bool {
 }
 
 fn axis_from_cross(cross: Vector3) -> Option<Vector3> {
-    let magnitude = cross.magnitude();
+    let magnitude = cross.norm();
     (magnitude.is_finite() && magnitude > 0.0).then(|| cross / magnitude)
 }
 
@@ -264,8 +264,8 @@ fn row_axis_candidates(points: &[Point3]) -> impl Iterator<Item = Vector3> {
     [differences, sags].into_iter().filter_map(|vectors| {
         let cross = vectors
             .windows(2)
-            .map(|d| d[0].cross(d[1]))
-            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
+            .map(|d| d[0].cross(&d[1]))
+            .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
         axis_from_cross(cross)
     })
 }
@@ -281,13 +281,13 @@ fn shared_axis_candidates(rows: &[Vec<Point3>; 2]) -> impl Iterator<Item = Vecto
     // For axial sections the section itself supplies the axis; orient it
     // using the rotation of the nondegenerate rail.
     let section = b[0] - a[0];
-    let rotation = [sag(a).cross(chord(a)), sag(b).cross(chord(b))]
+    let rotation = [sag(a).cross(&chord(a)), sag(b).cross(&chord(b))]
         .into_iter()
-        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))
+        .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
         .unwrap_or_else(Vector3::zero);
     [
-        axis_from_cross(rail_sag.cross(rail_chord)),
-        axis_from_cross(section * section.dot(rotation).signum()),
+        axis_from_cross(rail_sag.cross(&rail_chord)),
+        axis_from_cross(section * section.dot(&rotation).signum()),
     ]
     .into_iter()
     .flatten()
@@ -305,12 +305,12 @@ fn propose_motion(
     }
     let step = 2.0 * midpoint_weight.acos();
     let chord = points[2] - points[0];
-    let transverse = chord - axis * axis.dot(chord);
+    let transverse = chord - axis * axis.dot(&chord);
     // Invert the circular chord relation in the axis plane. The half-angle
     // form avoids cancellation of cos(step)-1 for short angular increments.
-    let radial = (transverse + axis.cross(transverse) / (step * 0.5).tan()) * -0.5;
+    let radial = (transverse + axis.cross(&transverse) / (step * 0.5).tan()) * -0.5;
     let origin = points[0] - radial;
-    let travel = axis.dot(*points.last()? - points[0]);
+    let travel = axis.dot(&(*points.last()? - points[0]));
     RationalScrewMotion::new(origin, axis, step * usize_to_f64(spans), travel, spans)
 }
 
@@ -612,7 +612,7 @@ mod tests {
     fn short_screw_strips_recover_from_shared_rail_evidence() -> anyhow::Result<()> {
         let origin = Point3::new(4.0, -2.0, 7.0);
         let axis = Vector3::new(1.0, -2.0, 3.0).normalize();
-        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let radial = axis.cross(&Vector3::x()).normalize();
         for spans in [1, 2] {
             for angle in [-0.8, 0.8] {
                 let motion = RationalScrewMotion::new(origin, axis, angle, -0.5, spans)
@@ -638,7 +638,7 @@ mod tests {
                         assert_eq!(recovered.sweep_along_u, sweep_along_u);
                         assert_eq!(recovered.motion.spans(), spans);
                         assert!((recovered.motion.pitch_mm() - motion.pitch_mm()).abs() < 1.0e-9);
-                        assert!(recovered.motion.axis().dot(axis).abs() > 1.0 - 1.0e-12);
+                        assert!(recovered.motion.axis().dot(&axis).abs() > 1.0 - 1.0e-12);
                         let recovered_profile = BsplineCurve::new(
                             KnotVector::bezier_knot(1),
                             recovered
@@ -673,7 +673,7 @@ mod tests {
     fn screw_recognition_is_invariant_to_redundant_knot_insertion() -> anyhow::Result<()> {
         let origin = Point3::new(4.0, -2.0, 7.0);
         let axis = Vector3::new(1.0, -2.0, 3.0).normalize();
-        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let radial = axis.cross(&Vector3::x()).normalize();
         let motion = RationalScrewMotion::new(origin, axis, 2.4, 1.2, 3).expect("motion");
         let profile = BsplineCurve::new(
             KnotVector::bezier_knot(1),
@@ -740,7 +740,7 @@ mod tests {
     -> anyhow::Result<()> {
         let origin = Point3::new(4.0, -2.0, 7.0);
         let axis = Vector3::new(1.0, -2.0, 3.0).normalize();
-        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let radial = axis.cross(&Vector3::x()).normalize();
         let motion = RationalScrewMotion::new(origin, axis, -2.5 * std::f64::consts::TAU, -3.0, 20)
             .expect("valid screw");
         let profile = BsplineCurve::new(
@@ -758,7 +758,7 @@ mod tests {
             assert_eq!(recovered.sweep_along_u, sweep_along_u);
             assert_eq!(recovered.motion.spans(), 20);
             assert!((recovered.motion.pitch_mm() - motion.pitch_mm()).abs() < 1.0e-9);
-            assert!(recovered.motion.axis().dot(axis).abs() > 1.0 - 1.0e-12);
+            assert!(recovered.motion.axis().dot(&axis).abs() > 1.0 - 1.0e-12);
             net.swap_axes();
         }
         net.control_points_mut().nth(7).expect("interior pole").x += 0.02;

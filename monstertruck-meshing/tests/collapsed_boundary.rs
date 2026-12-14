@@ -31,7 +31,7 @@ fn lens_prism() -> Solid<Point3, Curve, Surface> {
     .into_iter()
     .collect();
     let face = Face::new_unchecked(vec![wire], Surface::Plane(Plane::xy()));
-    builder::extrude(&face, Vector3::unit_z())
+    builder::extrude(&face, Vector3::z())
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn triangular_prism() -> Solid<Point3, Curve, Surface> {
         })
         .collect();
     let face = Face::new_unchecked(vec![wire], Surface::Plane(Plane::xy()));
-    builder::extrude(&face, Vector3::unit_z())
+    builder::extrude(&face, Vector3::z())
 }
 
 #[test]

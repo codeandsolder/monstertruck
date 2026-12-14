@@ -35,7 +35,7 @@ impl Unit {
                 let base_unit = section
                     .entities
                     .iter()
-                    .map(crate::step_graph::entity_id)
+                    .map(step_p21::graph::entity_id)
                     .max()
                     .context("missing entities")?
                     .checked_add(1)
@@ -139,7 +139,7 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
     )?;
     let mut missing = entities.clone();
     missing.retain(|entity| {
-        !crate::step_graph::simple_record(entity)
+        !step_p21::graph::simple_record(entity)
             .is_some_and(|record| record.name.ends_with("_REPRESENTATION"))
     });
     let result = compare_analytic_boundaries(id, &entities, id, &missing);
@@ -156,7 +156,7 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
     let mut conflicting = entities.clone();
     let unit = entities
         .iter()
-        .map(crate::step_graph::entity_id)
+        .map(step_p21::graph::entity_id)
         .max()
         .context("missing entities")?
         .checked_add(1)
@@ -222,11 +222,11 @@ fn metric_recognizers_reject_partial_or_repeated_shell_members() -> Result<()> {
     let direction = original
         .iter()
         .find(|entity| simple_record(entity).is_some_and(|record| record.name == "DIRECTION"))
-        .map(crate::step_graph::entity_id)
+        .map(step_p21::graph::entity_id)
         .context("source direction")?;
     for extra in [face, direction] {
         let mut malformed = original.clone();
-        let shell = crate::step_graph::simple_record_mut(&mut malformed[index[&shell_id]])
+        let shell = step_p21::graph::simple_record_mut(&mut malformed[index[&shell_id]])
             .context("shell record")?;
         let Parameter::List(params) = &mut shell.parameter else {
             anyhow::bail!("shell parameters");

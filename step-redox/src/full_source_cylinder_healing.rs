@@ -20,15 +20,15 @@ use crate::{
         require_source_repair_scope,
     },
     source_edge_locus::StepEdge,
-    step_graph::{build_index, entity_id},
 };
 use anyhow::{Context, Result, bail};
-use monstertruck_geometry::prelude::{InnerSpace, Matrix4, Point3, Transformed};
+use monstertruck_geometry::prelude::{Matrix4, Point3, Transformed};
 #[cfg(test)]
 use monstertruck_io::step::load::ParsedStepSource;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::{DataSection, EntityInstance};
+use step_p21::graph::{build_index, entity_id};
 
 /// Explicit request to heal a particular source edge in its own solid.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -167,8 +167,7 @@ fn serialized_control_error(
         ]
         .into_iter()
         .fold(1.0_f64, f64::max);
-        let deviation =
-            (64.0 * f64::EPSILON).mul_add(coordinate_scale, (actual - expected).magnitude());
+        let deviation = (64.0 * f64::EPSILON).mul_add(coordinate_scale, (actual - expected).norm());
         if !deviation.is_finite() {
             bail!("nonfinite serialized leader coordinates");
         }
@@ -186,7 +185,7 @@ fn native_entities(
     if !inverse_scale.is_finite() || inverse_scale <= 0.0 {
         bail!("invalid coordinate conversion for finite STEP leader");
     }
-    leader.transform_by(Matrix4::from_scale(inverse_scale));
+    leader.transform_by(Matrix4::new_scaling(inverse_scale));
     let native = serialize_intersection(section, prepared.surfaces, &leader)?;
     let index = build_index(&native.entities);
     let control_error =
@@ -384,7 +383,7 @@ mod tests {
                     .evaluate(candidate.arc.sweep() * t)
                     .context("bad analytical reference")?;
                 assert!(
-                    (leader.evaluate((hi - lo).mul_add(t, lo)) - reference).magnitude()
+                    (leader.evaluate((hi - lo).mul_add(t, lo)) - reference).norm()
                         <= repair.leader_error_upper_mm
                 );
             }

@@ -2,19 +2,19 @@
 //! Both authored trim insertion and interior grid insertion use the same
 //! immutable snapshot and exact narrow-phase predicate.
 
-use super::{Cdt, FixedVertexHandle, InnerSpace, MetricSpace, Origin, Point2, Triangulation};
+use super::{Cdt, FixedVertexHandle, MetricSpace, Origin, Point2, Triangulation};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use std::iter;
 
 fn boundary_segment_parameter(point: Point2, front: Point2, back: Point2) -> Option<f64> {
     let segment = back - front;
-    let denom = segment.dot(segment);
+    let denom = segment.dot(&segment);
     if denom.so_small() {
         None
     } else {
         let offset = point - front;
-        let parameter = offset.dot(segment) / denom;
+        let parameter = offset.dot(&segment) / denom;
         let projected = front + segment * parameter;
         (parameter > 0.0
             && parameter < 1.0

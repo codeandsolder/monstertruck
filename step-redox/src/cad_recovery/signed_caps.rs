@@ -404,10 +404,10 @@ mod tests {
         brep,
         cad_ir::{CadNode, Primitive, RigidTransform},
         cad_kernel::monstertruck::MonstertruckKernel,
-        step_graph::build_index,
     };
     use anyhow::Context;
     use monstertruck_io::step::load::{ParsedStepSource, StepModelSpace};
+    use step_p21::graph::build_index;
 
     #[test]
     fn source_side_channel_recovers_as_editable_prism_difference() -> Result<()> {

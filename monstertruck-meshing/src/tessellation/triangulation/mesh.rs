@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 
 use super::grid_topology::{covers_period, position_identities};
 use super::{
-    Cdt, CdtEdge, EuclideanSpace, Faces, FixedVertexHandle, HashMap, InnerFaceIterator, InnerSpace,
-    Instant, KERNEL_EPSILON, MIN_ALLOWED_VALUE, MetricSpace, Origin, ParametricSurface3D, Point2,
-    Point3, PolygonMesh, PreMeshableSurface, SPoint2, StandardAttributes, StandardVertex,
+    AffinePoint, Cdt, CdtEdge, Faces, FixedVertexHandle, HashMap, InnerFaceIterator, Instant,
+    KERNEL_EPSILON, MIN_ALLOWED_VALUE, MetricSpace, Origin, ParametricSurface3D, Point2, Point3,
+    PolygonMesh, PreMeshableSurface, SPoint2, StandardAttributes, StandardVertex,
     StructuringFilter, TessellationPrimitiveMode, TessellationPrimitiveOptions, Triangulation,
     Vector2, Vector3, VertexIterator, array, boundary, log_mesh_trace,
 };
@@ -489,13 +489,13 @@ fn quad_area(quad: [Point3; 4]) -> f64 {
 }
 
 fn triangle_area(point0: Point3, point1: Point3, point2: Point3) -> f64 {
-    let vector0 = point1.to_vec() - point0.to_vec();
-    let vector1 = point2.to_vec() - point0.to_vec();
-    vector0.cross(vector1).magnitude() * 0.5
+    let vector0 = point1.position_vector() - point0.position_vector();
+    let vector1 = point2.position_vector() - point0.position_vector();
+    vector0.cross(&vector1).norm() * 0.5
 }
 
 fn unit_edge(edge: Vector3) -> Option<Vector3> {
-    let length = edge.magnitude();
+    let length = edge.norm();
     (length.is_finite() && length > 0.0).then(|| edge / length)
 }
 
@@ -509,11 +509,11 @@ fn is_convex_quad(quad: [Point3; 4]) -> bool {
         return false;
     };
     let edges = [a, b, c, d];
-    let turns = std::array::from_fn::<_, 4, _>(|i| edges[i].cross(edges[(i + 1) % 4]));
+    let turns = std::array::from_fn::<_, 4, _>(|i| edges[i].cross(&(edges[(i + 1) % 4])));
     let Some(normal) = turns
         .iter()
         .copied()
-        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))
+        .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
         .and_then(unit_edge)
     else {
         return false;
@@ -521,7 +521,7 @@ fn is_convex_quad(quad: [Point3; 4]) -> bool {
     let angular_slack = 64.0 * f64::EPSILON;
     turns
         .into_iter()
-        .all(|turn| turn.dot(normal) >= -angular_slack)
+        .all(|turn| turn.dot(&normal) >= -angular_slack)
 }
 
 fn corner_angle(quad: [Point3; 4], index: usize) -> Option<f64> {
@@ -530,9 +530,9 @@ fn corner_angle(quad: [Point3; 4], index: usize) -> Option<f64> {
     let outgoing = unit_edge(quad[(index + 1) % 4] - current)?;
     Some(
         incoming
-            .cross(outgoing)
-            .magnitude()
-            .atan2(incoming.dot(outgoing)),
+            .cross(&outgoing)
+            .norm()
+            .atan2(incoming.dot(&outgoing)),
     )
 }
 
@@ -585,7 +585,9 @@ fn create_centroid_vertex(
     let point0 = mesh.positions()[vertex0.pos];
     let point1 = mesh.positions()[vertex1.pos];
     let point2 = mesh.positions()[vertex2.pos];
-    let position = Point3::from_vec((point0.to_vec() + point1.to_vec() + point2.to_vec()) / 3.0);
+    let position = Point3::from(
+        (point0.position_vector() + point1.position_vector() + point2.position_vector()) / 3.0,
+    );
     let position_index = mesh.positions().len();
     mesh.push_position(position);
 
@@ -630,14 +632,14 @@ fn create_centroid_vertex(
 }
 
 fn blend_normals(normal0: Vector3, normal1: Vector3, normal_blend_angle: f64) -> Vector3 {
-    let cosine = normal0.dot(normal1);
+    let cosine = normal0.dot(&normal1);
     let min_cosine = f64::cos(normal_blend_angle);
     let blended = if cosine < min_cosine {
         normal0
     } else {
         normal0 + normal1
     };
-    let magnitude = blended.magnitude();
+    let magnitude = blended.norm();
     if magnitude.so_small() {
         normal0
     } else {

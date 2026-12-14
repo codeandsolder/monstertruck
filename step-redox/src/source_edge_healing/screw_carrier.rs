@@ -17,7 +17,6 @@ use crate::{
     brep::{self, CurveSupport, SurfaceSupport},
     source_edge_locus::StepEdge,
     step_entities::named_entity_parameters,
-    step_graph::{build_index, entity_id},
 };
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_geometry::{
@@ -33,6 +32,7 @@ use monstertruck_geometry::{
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use step_p21::ast::DataSection;
+use step_p21::graph::{build_index, entity_id};
 
 /// Explicit source identities and independent physical budgets for a repair.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -123,9 +123,9 @@ impl Carrier {
     ) -> Result<ScrewMeridianCarrier> {
         let motion = strip.motion;
         let delta = self.origin - motion.origin();
-        let alignment = self.axis.dot(motion.axis());
+        let alignment = self.axis.dot(&motion.axis());
         let slope = self.slope * alignment.signum();
-        let intercept = slope.mul_add(-delta.dot(motion.axis()), self.radius);
+        let intercept = slope.mul_add(-delta.dot(&motion.axis()), self.radius);
         let [a, b] = section;
         let travel = motion.axial_travel_mm();
         let mut lo = a[1].min(b[1]) + travel.min(0.0);
@@ -135,12 +135,12 @@ impl Carrier {
             span.is_finite() && span > 0.0,
             "degenerate screw strip domain"
         );
-        let scale = span.max(a[0]).max(b[0]).max(delta.magnitude()).max(1.0);
+        let scale = span.max(a[0]).max(b[0]).max(delta.norm()).max(1.0);
         ensure!(
             self.axis
-                .cross(motion.axis())
-                .magnitude()
-                .mul_add(scale, delta.cross(motion.axis()).magnitude())
+                .cross(&motion.axis())
+                .norm()
+                .mul_add(scale, delta.cross(&motion.axis()).norm())
                 <= tolerance,
             "source carrier is not coaxial with screw strip within repair budget"
         );
@@ -181,15 +181,15 @@ fn construct_intersection(
     let motion = strip.motion;
     let axis = motion.axis();
     let initial = strip.section[0] - motion.origin();
-    let radial = initial - axis * initial.dot(axis);
+    let radial = initial - axis * initial.dot(&axis);
     ensure!(
-        radial.magnitude() > request.carrier_tolerance_mm,
+        radial.norm() > request.carrier_tolerance_mm,
         "degenerate screw meridian radius"
     );
     let radial = radial.normalize();
     let section = strip.section.map(|p| {
         let d = p - motion.origin();
-        [d.dot(radial), d.dot(axis)]
+        [d.dot(&radial), d.dot(&axis)]
     });
     ensure!(
         section.iter().all(|p| p[0] > 0.0),
@@ -340,7 +340,7 @@ fn apply(
         construct_intersection(strip, carrier, endpoints, &physical_original, request)?;
     let leader = &intersection.curve;
     let mut source_units = leader.clone();
-    source_units.transform_by(Matrix4::from_scale(scale.recip()));
+    source_units.transform_by(Matrix4::new_scaling(scale.recip()));
     let native = serialize_intersection(destination, surfaces, &source_units)?;
     let native_index = build_index(&native.entities);
     let CurveSupport::BSpline(serialized) = brep::curve_support(

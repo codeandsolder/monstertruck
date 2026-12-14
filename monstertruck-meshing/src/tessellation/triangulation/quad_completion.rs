@@ -1,7 +1,7 @@
 //! Conforming completion of an all-quadrilateral shell.
 
 use super::{
-    EuclideanSpace, MeshedCompressedShell, MeshedShell, PolygonMesh, PolylineCurve,
+    AffinePoint, MeshedCompressedShell, MeshedShell, PolygonMesh, PolylineCurve,
     TessellationPrimitiveMode, TessellationPrimitiveOptions, mesh::subdivide_polygons_to_quads,
 };
 use itertools::Itertools;

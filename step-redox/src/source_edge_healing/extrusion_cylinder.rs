@@ -16,7 +16,6 @@ use crate::{
     brep::{self, BSplineSupport, CurveSupport, SurfaceSupport},
     source_edge_locus::{StepEdge, directed_spline_trim_residual},
     step_entities::named_entity_parameters,
-    step_graph::{build_index, entity_id},
 };
 use anyhow::{Context, Result, bail};
 use monstertruck_core::interval::Interval;
@@ -31,6 +30,7 @@ use monstertruck_io::step::load::{StepModelSpace, units::source_solid_length_sca
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::DataSection;
+use step_p21::graph::{build_index, entity_id};
 
 /// Explicit extrusion-cylinder repair and serialization budgets.
 ///
@@ -298,7 +298,7 @@ fn apply(
     } = prepared;
     let scale = evidence.source_coordinate_scale_mm;
     let mut source_units = leader.curve.clone();
-    source_units.transform_by(Matrix4::from_scale(scale.recip()));
+    source_units.transform_by(Matrix4::new_scaling(scale.recip()));
     let native = serialize_intersection(destination, evidence.original_surface_ids, &source_units)?;
     let index = build_index(&native.entities);
     let CurveSupport::BSpline(serialized) = brep::curve_support(

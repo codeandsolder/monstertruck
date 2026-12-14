@@ -54,11 +54,11 @@ fn midpoint_pole(controls: &[IntervalControl]) -> Option<Point3> {
 
 fn fraction(start: Point3, end: Point3, point: Point3) -> Option<f64> {
     let direction = end - start;
-    let length2 = direction.magnitude2();
+    let length2 = direction.norm_squared();
     if !(length2.is_finite() && length2 > 0.0) {
         return None;
     }
-    let fraction = (point - start).dot(direction) / length2;
+    let fraction = (point - start).dot(&direction) / length2;
     fraction.is_finite().then(|| fraction.clamp(0.0, 1.0))
 }
 
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn finite_strip_witness_measures_complete_intersection_and_displacement() {
         let origin = Point3::new(1.0, 2.0, -3.0);
-        let axis = Vector3::unit_z();
-        let radial = Vector3::unit_x();
+        let axis = Vector3::z();
+        let radial = Vector3::x();
         let motion =
             RationalScrewMotion::new(origin, axis, 3.0 * std::f64::consts::TAU, 2.0, 24).unwrap();
         let section = [[2.0, 0.0], [3.0, 0.5]];
@@ -244,7 +244,7 @@ mod tests {
         .unwrap();
         assert!(bound < 1e-10, "exact intersection strip error {bound}");
         let mut shifted = intersection.curve.clone();
-        shifted.transform_by(Matrix4::from_translation(Vector3::unit_z() * 0.1));
+        shifted.transform_by(Matrix4::new_translation(&Vector3::z() * 0.1));
         assert!(
             bound_screw_strip_curve_incidence(strip, &shifted, intersection.motion_range).unwrap()
                 > 0.01

@@ -221,7 +221,7 @@ fn profile_station(profile: &NurbsCurve<Vector4>, target: Point3) -> Option<f64>
         profile.knot_vector().as_ref(),
         profile.control_points().len(),
     )?;
-    let distance = |t: f64| (profile.evaluate(t) - target).magnitude2();
+    let distance = |t: f64| (profile.evaluate(t) - target).norm_squared();
     let seed = knots
         .iter()
         .copied()
@@ -335,7 +335,7 @@ fn root_error(frame: &Frame, controls: &[IntervalControl], sign: f64) -> Option<
             Some(lower.min(x.checked_div(w)?.scale(sign).lo))
         })?;
     let transverse = y.iter().zip(&w).try_fold(0.0_f64, |upper, (&y, &w)| {
-        Some(upper.max(y.checked_div(w)?.magnitude()))
+        Some(upper.max(y.checked_div(w)?.norm()))
     })?;
     let root = frame.root(Interval::range(-transverse, transverse))?;
     if branch <= 0.0 {
@@ -353,7 +353,7 @@ fn root_error(frame: &Frame, controls: &[IntervalControl], sign: f64) -> Option<
         .map(|((&x, y), w)| {
             x.add_outward(y)
                 .sub_outward(w.mul_outward(frame.radius_squared))
-                .magnitude()
+                .norm()
         })
         .fold(0.0_f64, f64::max);
     // x²+y²-R² = (|x|-root)(|x|+root), with positive denominator
@@ -643,19 +643,19 @@ mod tests {
                 &profile,
                 Vector3::new(1.0, 0.0, 0.5),
                 Point3::origin(),
-                Vector3::unit_z(),
+                Vector3::z(),
                 2.0,
                 [on_branch(start), on_branch(end)],
                 options(),
             )
             .unwrap();
             assert!(leader.maximum_error <= 1e-8);
-            assert!((leader.curve.front() - on_branch(start)).magnitude() < 1e-8);
-            assert!((leader.curve.back() - on_branch(end)).magnitude() < 1e-8);
+            assert!((leader.curve.front() - on_branch(start)).norm() < 1e-8);
+            assert!((leader.curve.back() - on_branch(end)).norm() < 1e-8);
             for i in 0..=1000 {
                 let p = leader.curve.evaluate(f64::from(i) / 1000.0);
                 assert!(p.y >= start.min(end) - 1e-8 && p.y <= start.max(end) + 1e-8);
-                assert!((p - on_branch(p.y)).magnitude() <= leader.maximum_error + 1e-12);
+                assert!((p - on_branch(p.y)).norm() <= leader.maximum_error + 1e-12);
                 assert!(0.5_f64.mul_add(-p.x, p.z).abs() <= leader.profile_error + 1e-12);
             }
         }
@@ -669,9 +669,9 @@ mod tests {
         assert!(
             lift_extrusion_cylinder(
                 &profile,
-                Vector3::unit_z(),
+                Vector3::z(),
                 Point3::origin(),
-                Vector3::unit_z(),
+                Vector3::z(),
                 2.0,
                 [a, b],
                 options()
@@ -683,7 +683,7 @@ mod tests {
                 &profile,
                 Vector3::new(1.0, 0.0, 0.5),
                 Point3::origin(),
-                Vector3::unit_z(),
+                Vector3::z(),
                 2.0,
                 [a, Point3::new(-b.x, b.y, -b.z)],
                 options()

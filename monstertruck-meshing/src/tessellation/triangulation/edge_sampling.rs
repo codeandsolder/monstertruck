@@ -8,8 +8,8 @@ use super::ParametricSurface3D;
 use super::edge_accuracy::{refine_incident_chains, refined_chain};
 use super::{
     CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedTrimmedFace,
-    Edge, HashMap, InnerSpace, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve,
-    PolylineableCurve, PreMeshableSurface, SP, Shell, Vector3,
+    Edge, HashMap, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve, PolylineableCurve,
+    PreMeshableSurface, SP, Shell, Vector3,
     boundary::{BoundarySamples, OrientedSamples, PolyBoundaryPiece, needs_boundary_refinement},
     sample_curve_with_min_points,
 };
@@ -33,9 +33,9 @@ impl BoundaryRank {
             let delta = point - origin;
             let epsilon2 = KERNEL_EPSILON * KERNEL_EPSILON;
             if let Some(axis) = self.axis {
-                axis.cross(delta).magnitude2() > epsilon2 * axis.magnitude2()
+                axis.cross(&delta).norm_squared() > epsilon2 * axis.norm_squared()
             } else {
-                if delta.magnitude2() > epsilon2 {
+                if delta.norm_squared() > epsilon2 {
                     self.axis = Some(delta);
                 }
                 false

@@ -28,7 +28,7 @@ impl CircularArcFrame {
         start: Point3,
         tolerance: f64,
     ) -> Option<Self> {
-        let length = normal.magnitude();
+        let length = normal.norm();
         if !length.is_finite()
             || length <= 0.0
             || !radius.is_finite()
@@ -40,9 +40,9 @@ impl CircularArcFrame {
         }
         let normal = normal / length;
         let offset = start - center;
-        let axial = offset.dot(normal);
+        let axial = offset.dot(&normal);
         let radial = offset - normal * axial;
-        let length = radial.magnitude();
+        let length = radial.norm();
         if !length.is_finite() || length <= 0.0 || axial.hypot(length - radius) > tolerance {
             return None;
         }
@@ -51,7 +51,7 @@ impl CircularArcFrame {
             center,
             normal,
             x,
-            y: normal.cross(x),
+            y: normal.cross(&x),
             radius,
             tolerance,
         })
@@ -73,7 +73,7 @@ impl CircularArcFrame {
             (-self.center.y).mul_add(point[3], point[1]),
             (-self.center.z).mul_add(point[3], point[2]),
         );
-        let ray = [offset.dot(self.x), offset.dot(self.y)];
+        let ray = [offset.dot(&self.x), offset.dot(&self.y)];
         let length = ray[0].hypot(ray[1]);
         (length.is_finite() && length > 0.0).then(|| ray.map(|v| v / length))
     }
@@ -263,21 +263,21 @@ pub fn propose_circle(curve: &BsplineCurve<Vector4>, tolerance: f64) -> Option<C
     let u = witnesses
         .iter()
         .map(|p| *p - first)
-        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
+        .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
     let v = witnesses.iter().map(|p| *p - first).max_by(|a, b| {
-        u.cross(*a)
-            .magnitude2()
-            .total_cmp(&u.cross(*b).magnitude2())
+        u.cross(a)
+            .norm_squared()
+            .total_cmp(&u.cross(b).norm_squared())
     })?;
-    let normal = u.cross(v);
-    let denominator = 2.0 * normal.magnitude2();
+    let normal = u.cross(&v);
+    let denominator = 2.0 * normal.norm_squared();
     if !denominator.is_finite() || denominator <= 0.0 {
         return None;
     }
     let displacement =
-        (v.cross(normal) * u.magnitude2() + normal.cross(u) * v.magnitude2()) / denominator;
+        (v.cross(&normal) * u.norm_squared() + normal.cross(&u) * v.norm_squared()) / denominator;
     let center = first + displacement;
-    let radius = displacement.magnitude();
+    let radius = displacement.norm();
     (radius.is_finite() && radius > 0.0).then_some(CircleProposal {
         center,
         normal: normal.normalize(),

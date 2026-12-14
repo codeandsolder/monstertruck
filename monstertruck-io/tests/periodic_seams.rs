@@ -106,7 +106,7 @@ fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::
                 .triangle_iter()
                 .map(|tri| {
                     let [a, b, c] = tri.map(|v| stitched.positions()[v.pos]);
-                    0.5 * (b - a).cross(c - a).magnitude()
+                    0.5 * (b - a).cross(&(c - a)).norm()
                 })
                 .sum();
             assert!(area.is_finite() && area > 0.0);
@@ -409,7 +409,7 @@ fn assert_half_cone_geometry(
                     .all(|p| p.x <= 59.384_373_707_781_975 + KERNEL_EPSILON),
                 "opposite half-cone #{source_face}: {settings}"
             );
-            0.5 * (b - a).cross(c - a).magnitude()
+            0.5 * (b - a).cross(&(c - a)).norm()
         })
         .sum();
     // An inscribed conical fan with the largest allowed chord angle
@@ -484,7 +484,7 @@ fn spherical_cap_meets_filled_facet_tolerance_in_every_mode() -> anyhow::Result<
                 .sqrt();
             let maximum = triangles()
                 .flatten()
-                .map(|point| (point - center).magnitude())
+                .map(|point| (point - center).norm())
                 .fold(0.0, f64::max);
             let deviation = (radius - minimum).max(maximum - radius);
             assert!(
