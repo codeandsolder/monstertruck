@@ -1,7 +1,7 @@
 use crate::math2::rotate_quarter_xy as rotate_xy;
 use crate::numeric::{exact_usize_to_f64, rounded_f64_to_i64};
 use crate::step_entities::{
-    cartesian_point, closure_from, named_entity_parameters, nth_entity_ref, number,
+    cartesian_point, closure_from, named_entity_parameters, number, vertex_point,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::cmp::Ordering;
@@ -9,6 +9,12 @@ use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 use step_p21::graph::EntityRecords;
 use step_p21::graph::{entity_ref_value, indexed_entity, simple_record};
+use step_schema_cad::{
+    CAD_WIRE,
+    ap214e3::automotive_design::attributes::{
+        connected_face_set, edge, edge_curve, face, face_bound, face_surface, oriented_edge, path,
+    },
+};
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ShapeKey {
@@ -49,29 +55,31 @@ pub fn solid_identity(
     let mut edge_geometry_ids = Vec::new();
 
     for &id in &closure {
-        let Some(record) = simple_record(indexed_entity(id, entities, index)?) else {
+        let entity = indexed_entity(id, entities, index)?;
+        let Some(record) = simple_record(entity) else {
             continue;
         };
         match record.name.as_str() {
             "ADVANCED_FACE" => {
-                face_geometry_ids.push(nth_entity_ref(&record.parameter, 2)?);
+                face_geometry_ids.push(entity_ref_value(
+                    CAD_WIRE.attribute(entity, face_surface::FACE_GEOMETRY)?,
+                )?);
             }
             "EDGE_CURVE" => {
                 edge_count += 1;
-                edge_geometry_ids.push(nth_entity_ref(&record.parameter, 3)?);
+                edge_geometry_ids.push(entity_ref_value(
+                    CAD_WIRE.attribute(entity, edge_curve::EDGE_GEOMETRY)?,
+                )?);
             }
             "EDGE_LOOP" => {
-                let Parameter::List(params) = &record.parameter else {
-                    return None;
-                };
-                let Parameter::List(edge_uses) = params.get(1)? else {
+                let Parameter::List(edge_uses) = CAD_WIRE.attribute(entity, path::EDGE_LIST)?
+                else {
                     return None;
                 };
                 oriented_edge_count += edge_uses.len();
             }
             "VERTEX_POINT" => {
-                let point = nth_entity_ref(&record.parameter, 1)?;
-                vertex_points.push(cartesian_point(point, entities, index)?);
+                vertex_points.push(vertex_point(id, entities, index)?);
             }
             _ => {}
         }
@@ -162,11 +170,7 @@ pub fn semantic_solid_closure(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<HashSet<u64>> {
-    let root_record = simple_record(indexed_entity(root, entities, index)?)?;
-    if root_record.name != "MANIFOLD_SOLID_BREP" {
-        return None;
-    }
-    let shell_id = nth_entity_ref(&root_record.parameter, 1)?;
+    let shell_id = crate::brep::manifold_shell(root, entities, index)?;
     let face_ids = manifold_solid_face_ids(root, entities, index)?;
 
     let mut closure = HashSet::new();
@@ -183,19 +187,13 @@ pub fn manifold_solid_face_ids(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
-    let root_record = simple_record(indexed_entity(root, entities, index)?)?;
-    if root_record.name != "MANIFOLD_SOLID_BREP" {
+    let shell_id = crate::brep::manifold_shell(root, entities, index)?;
+    let shell = indexed_entity(shell_id, entities, index)?;
+    if simple_record(shell)?.name != "CLOSED_SHELL" {
         return None;
     }
-    let shell_id = nth_entity_ref(&root_record.parameter, 1)?;
-    let shell_record = simple_record(indexed_entity(shell_id, entities, index)?)?;
-    if shell_record.name != "CLOSED_SHELL" {
-        return None;
-    }
-    let Parameter::List(shell_params) = &shell_record.parameter else {
-        return None;
-    };
-    let Parameter::List(member_refs) = shell_params.get(1)? else {
+    let Parameter::List(member_refs) = CAD_WIRE.attribute(shell, connected_face_set::CFS_FACES)?
+    else {
         return None;
     };
 
@@ -236,18 +234,16 @@ pub fn face_topology_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
-    if record.name != "ADVANCED_FACE" {
+    let entity = indexed_entity(face_id, entities, index)?;
+    if simple_record(entity)?.name != "ADVANCED_FACE" {
         return None;
     }
-    let Parameter::List(params) = &record.parameter else {
+    let attribute = |slot| CAD_WIRE.attribute(entity, slot);
+    let Parameter::List(bound_refs) = attribute(face::BOUNDS)? else {
         return None;
     };
-    let Parameter::List(bound_refs) = params.get(1)? else {
-        return None;
-    };
-    let surface_id = entity_ref_value(params.get(2)?)?;
-    let same_sense = parameter_literal_signature(params.get(3)?)?;
+    let surface_id = entity_ref_value(attribute(face_surface::FACE_GEOMETRY)?)?;
+    let same_sense = parameter_literal_signature(attribute(face_surface::SAME_SENSE)?)?;
 
     let mut bounds = Vec::with_capacity(bound_refs.len());
     for bound_ref in bound_refs {
@@ -281,15 +277,14 @@ fn bound_topology_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(indexed_entity(bound_id, entities, index)?)?;
+    let entity = indexed_entity(bound_id, entities, index)?;
+    let record = simple_record(entity)?;
     if record.name != "FACE_OUTER_BOUND" && record.name != "FACE_BOUND" {
         return None;
     }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let loop_id = entity_ref_value(params.get(1)?)?;
-    let orientation = parameter_literal_signature(params.get(2)?)?;
+    let loop_id = entity_ref_value(CAD_WIRE.attribute(entity, face_bound::BOUND)?)?;
+    let orientation =
+        parameter_literal_signature(CAD_WIRE.attribute(entity, face_bound::ORIENTATION)?)?;
     let loop_sig = edge_loop_signature(loop_id, entities, index, center, quarter)?;
     Some(format!("{}({orientation};{loop_sig})", record.name))
 }
@@ -301,14 +296,11 @@ fn edge_loop_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(indexed_entity(loop_id, entities, index)?)?;
-    if record.name != "EDGE_LOOP" {
+    let entity = indexed_entity(loop_id, entities, index)?;
+    if simple_record(entity)?.name != "EDGE_LOOP" {
         return None;
     }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let Parameter::List(edge_refs) = params.get(1)? else {
+    let Parameter::List(edge_refs) = CAD_WIRE.attribute(entity, path::EDGE_LIST)? else {
         return None;
     };
 
@@ -342,19 +334,18 @@ pub fn resolve_edge_curve_use(
         if !seen.insert(current) {
             return None;
         }
-        let record = simple_record(indexed_entity(current, entities, index)?)?;
-        match record.name.as_str() {
-            "EDGE_CURVE" => return Some((current, forward)),
+        let entity = indexed_entity(current, entities, index)?;
+        match simple_record(entity)?.name.as_str() {
+            "EDGE_CURVE" => {
+                CAD_WIRE.component(entity, "EDGE_CURVE")?;
+                return Some((current, forward));
+            }
             "ORIENTED_EDGE" => {
-                let Parameter::List(params) = &record.parameter else {
-                    return None;
-                };
-                current = entity_ref_value(params.get(3)?)?;
-                let orientation = match params.get(4)? {
-                    Parameter::Enumeration(value) if value == "T" => true,
-                    Parameter::Enumeration(value) if value == "F" => false,
-                    _ => return None,
-                };
+                current =
+                    entity_ref_value(CAD_WIRE.attribute(entity, oriented_edge::EDGE_ELEMENT)?)?;
+                let orientation = crate::step_entities::enumeration_bool(
+                    CAD_WIRE.attribute(entity, oriented_edge::ORIENTATION)?,
+                )?;
                 if !orientation {
                     forward = !forward;
                 }
@@ -375,11 +366,12 @@ pub fn oriented_edge_signature(
     let (edge_id, forward) = resolve_edge_curve_use(oriented_id, entities, index)?;
     let orientation = if forward { ".T." } else { ".F." };
 
-    let edge_params = named_entity_parameters(edge_id, "EDGE_CURVE", entities, index)?;
-    let start_id = entity_ref_value(edge_params.get(1)?)?;
-    let end_id = entity_ref_value(edge_params.get(2)?)?;
-    let curve_id = entity_ref_value(edge_params.get(3)?)?;
-    let same_sense = parameter_literal_signature(edge_params.get(4)?)?;
+    let entity = indexed_entity(edge_id, entities, index)?;
+    let attribute = |slot| CAD_WIRE.attribute(entity, slot);
+    let start_id = entity_ref_value(attribute(edge::EDGE_START)?)?;
+    let end_id = entity_ref_value(attribute(edge::EDGE_END)?)?;
+    let curve_id = entity_ref_value(attribute(edge_curve::EDGE_GEOMETRY)?)?;
+    let same_sense = parameter_literal_signature(attribute(edge_curve::SAME_SENSE)?)?;
 
     let mut start = vertex_signature(start_id, entities, index, center, quarter)?;
     let mut end = vertex_signature(end_id, entities, index, center, quarter)?;
@@ -416,12 +408,7 @@ fn vertex_signature(
     center: [f64; 3],
     quarter: u8,
 ) -> Option<String> {
-    let record = simple_record(indexed_entity(vertex_id, entities, index)?)?;
-    if record.name != "VERTEX_POINT" {
-        return None;
-    }
-    let point_id = nth_entity_ref(&record.parameter, 1)?;
-    let point = cartesian_point(point_id, entities, index)?;
+    let point = vertex_point(vertex_id, entities, index)?;
     let q = transform_point(point, center, quarter)?;
     Some(format!("P({},{},{})", q[0], q[1], q[2]))
 }
