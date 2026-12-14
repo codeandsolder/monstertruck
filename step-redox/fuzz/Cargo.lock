@@ -1371,6 +1371,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "step-p21",
+ "step-schema-cad",
  "tempfile",
 ]
 

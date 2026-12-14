@@ -817,3 +817,35 @@ fn malformed_complex_relationships_and_splines_return_errors() -> anyhow::Result
     );
     Ok(())
 }
+
+#[test]
+fn schema_projected_holders_preserve_values_and_report_malformed_arity() -> anyhow::Result<()> {
+    let data: DataSection = r"DATA;
+#1=MANIFOLD_SOLID_BREP('solid',#20);
+#2=DEFINITIONAL_REPRESENTATION('definition',(#21),#22);
+#3=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('part',$,#23,.MADE.);
+#4=MANIFOLD_SOLID_BREP('bad',#20,$);
+#5=DEFINITIONAL_REPRESENTATION('bad',(#21));
+#6=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('bad',$,#23);
+ENDSEC;"
+        .parse()?;
+    let table = Table::from_data_section(&data);
+    let solid = &table.manifold_solid_brep[&1];
+    assert_eq!(solid.label, "solid");
+    assert_eq!(solid.outer, PlaceHolder::Ref(Name::Entity(20)));
+    assert!(solid.voids.is_empty());
+    let definition = &table.definitional_representation[&2];
+    assert_eq!(definition.label, "definition");
+    assert_eq!(
+        definition.context_of_items,
+        PlaceHolder::Ref(Name::Entity(22))
+    );
+    let formation = &table.product_definition_formation[&3];
+    assert_eq!(formation.id, "part");
+    assert_eq!(formation.of_product, PlaceHolder::Ref(Name::Entity(23)));
+    assert!(!table.manifold_solid_brep.contains_key(&4));
+    assert!(!table.definitional_representation.contains_key(&5));
+    assert!(!table.product_definition_formation.contains_key(&6));
+    assert_eq!(table.entity_report.total_shape_unexpected(), 3);
+    Ok(())
+}

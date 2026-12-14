@@ -416,10 +416,12 @@ impl Table {
             "ORIENTED_CLOSED_SHELL" => {
                 self.push_oriented(id, instance, record, OrientedKind::ClosedShell)
             }
-            "MANIFOLD_SOLID_BREP" => self.push_manifold_solid(id, record),
-            "DEFINITIONAL_REPRESENTATION" => self.push_definitional_representation(id, record),
+            "MANIFOLD_SOLID_BREP" => self.push_manifold_solid(id, instance, record),
+            "DEFINITIONAL_REPRESENTATION" => {
+                self.push_definitional_representation(id, instance, record)
+            }
             "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
-                self.push_product_formation_with_source(id, record)
+                self.push_product_formation_with_source(id, instance, record)
             }
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
                 let kind = match record.name.as_str() {
@@ -524,83 +526,108 @@ impl Table {
         Ok(())
     }
 
-    fn push_manifold_solid(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() == 2
-        {
-            self.manifold_solid_brep.insert(
+    fn push_manifold_solid(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{manifold_solid_brep, representation_item},
+        };
+        let [Some(label), Some(outer)] = [representation_item::NAME, manifold_solid_brep::OUTER]
+            .map(|slot| CAD_WIRE.attribute(instance, slot))
+        else {
+            self.note_unexpected_shape(
+                &record.name,
                 id,
-                ManifoldSolidBrepHolder {
-                    label: Deserialize::deserialize(&params[0])?,
-                    outer: Deserialize::deserialize(&params[1])?,
-                    voids: Vec::new(),
-                },
+                "a schema-compatible record",
+                &record.parameter,
             );
-        } else {
-            self.note_unexpected_shape("MANIFOLD_SOLID_BREP", id, "a list of 2", &record.parameter);
-        }
+            return Ok(());
+        };
+        self.manifold_solid_brep.insert(
+            id,
+            ManifoldSolidBrepHolder {
+                label: Deserialize::deserialize(label)?,
+                outer: Deserialize::deserialize(outer)?,
+                voids: Vec::new(),
+            },
+        );
         Ok(())
     }
 
     fn push_definitional_representation(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         record: &Record,
     ) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() == 3
-        {
-            self.definitional_representation.insert(
-                id,
-                DefinitionalRepresentationHolder {
-                    label: Deserialize::deserialize(&params[0])?,
-                    representation_item: Deserialize::deserialize(&params[1])?,
-                    context_of_items: match &params[2] {
-                        Parameter::Ref(x) => PlaceHolder::Ref(x.clone()),
-                        _ => PlaceHolder::Owned(OpaqueEntityHolder {
-                            entity_type: match &params[2] {
-                                Parameter::Typed { keyword, .. } => keyword.to_string(),
-                                _ => "<inline context>".into(),
-                            },
-                        }),
-                    },
-                },
-            );
-        } else {
+        use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::representation};
+        let [Some(label), Some(items), Some(context)] = [
+            representation::NAME,
+            representation::ITEMS,
+            representation::CONTEXT_OF_ITEMS,
+        ]
+        .map(|slot| CAD_WIRE.attribute(instance, slot)) else {
             self.note_unexpected_shape(
-                "DEFINITIONAL_REPRESENTATION",
+                &record.name,
                 id,
-                "a list of 3",
+                "a schema-compatible record",
                 &record.parameter,
             );
-        }
+            return Ok(());
+        };
+        self.definitional_representation.insert(
+            id,
+            DefinitionalRepresentationHolder {
+                label: Deserialize::deserialize(label)?,
+                representation_item: Deserialize::deserialize(items)?,
+                context_of_items: match context {
+                    Parameter::Ref(name) => PlaceHolder::Ref(name.clone()),
+                    _ => PlaceHolder::Owned(OpaqueEntityHolder {
+                        entity_type: match context {
+                            Parameter::Typed { keyword, .. } => keyword.to_string(),
+                            _ => "<inline context>".into(),
+                        },
+                    }),
+                },
+            },
+        );
         Ok(())
     }
 
     fn push_product_formation_with_source(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         record: &Record,
     ) -> step_p21::error::Result<()> {
-        if let Parameter::List(params) = &record.parameter
-            && params.len() >= 3
-        {
-            self.product_definition_formation.insert(
-                id,
-                ProductDefinitionFormationHolder {
-                    id: Deserialize::deserialize(&params[0])?,
-                    description: Deserialize::deserialize(&params[1])?,
-                    of_product: Deserialize::deserialize(&params[2])?,
-                },
-            );
-        } else {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::product_definition_formation as formation,
+        };
+        let [Some(identifier), Some(description), Some(product)] =
+            [formation::ID, formation::DESCRIPTION, formation::OF_PRODUCT]
+                .map(|slot| CAD_WIRE.attribute(instance, slot))
+        else {
             self.note_unexpected_shape(
-                "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
+                &record.name,
                 id,
-                "a list of 3 or more",
+                "a schema-compatible record",
                 &record.parameter,
             );
-        }
+            return Ok(());
+        };
+        self.product_definition_formation.insert(
+            id,
+            ProductDefinitionFormationHolder {
+                id: Deserialize::deserialize(identifier)?,
+                description: Deserialize::deserialize(description)?,
+                of_product: Deserialize::deserialize(product)?,
+            },
+        );
         Ok(())
     }
 

@@ -9,7 +9,12 @@ use step_p21::graph::{AppendEntityRecords, EntityRecords};
 use step_p21::graph::{
     entity_ref_value, indexed_entity, simple_record, simple_record_mut, visit_entity_refs,
 };
+use step_p21::schema::WireAttribute;
 pub use step_p21::source::number;
+use step_schema_cad::{
+    CAD_WIRE,
+    ap214e3::automotive_design::attributes::{cartesian_point, direction, edge, vertex_point},
+};
 
 /// Fetch the positional parameters of a simple STEP entity of the requested type.
 /// Complex entities, malformed parameter lists, and stale IDs fail closed.
@@ -54,12 +59,12 @@ pub fn simple_parameters_mut<'a>(
 /// Read an exactly three-component STEP coordinate tuple of the required entity kind.
 fn coordinate_components(
     id: u64,
-    name: &str,
+    slot: WireAttribute,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
-    let params = named_entity_parameters(id, name, entities, index)?;
-    let Parameter::List(components) = params.get(1)? else {
+    let entity = indexed_entity(id, entities, index)?;
+    let Parameter::List(components) = CAD_WIRE.attribute(entity, slot)? else {
         return None;
     };
     let [x, y, z] = components.as_slice() else {
@@ -73,7 +78,7 @@ pub fn cartesian_point(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
-    coordinate_components(id, "CARTESIAN_POINT", entities, index)
+    coordinate_components(id, cartesian_point::COORDINATES, entities, index)
 }
 
 pub fn direction_components(
@@ -81,7 +86,7 @@ pub fn direction_components(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
-    coordinate_components(id, "DIRECTION", entities, index)
+    coordinate_components(id, direction::DIRECTION_RATIOS, entities, index)
 }
 
 pub fn vertex_point(
@@ -89,14 +94,9 @@ pub fn vertex_point(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
-    let record = simple_record(indexed_entity(vertex_id, entities, index)?)?;
-    if record.name != "VERTEX_POINT" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)
+    let entity = indexed_entity(vertex_id, entities, index)?;
+    let geometry = CAD_WIRE.attribute(entity, vertex_point::VERTEX_GEOMETRY)?;
+    cartesian_point(entity_ref_value(geometry)?, entities, index)
 }
 
 pub fn enumeration_bool(parameter: &Parameter) -> Option<bool> {
@@ -269,10 +269,11 @@ pub fn edge_vertices(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<[u64; 2]> {
-    let params = named_entity_parameters(edge, "EDGE_CURVE", entities, index)?;
+    let entity = indexed_entity(edge, entities, index)?;
+    CAD_WIRE.component(entity, "EDGE_CURVE")?;
     Some([
-        entity_ref_value(params.get(1)?)?,
-        entity_ref_value(params.get(2)?)?,
+        entity_ref_value(CAD_WIRE.attribute(entity, edge::EDGE_START)?)?,
+        entity_ref_value(CAD_WIRE.attribute(entity, edge::EDGE_END)?)?,
     ])
 }
 
@@ -459,6 +460,32 @@ mod coordinate_lookup_tests {
     }
 
     #[test]
+    fn generated_geometry_slots_resolve_complex_records_and_reject_wrong_arity()
+    -> anyhow::Result<()> {
+        let entities = [
+            "#1=(CARTESIAN_POINT((1.,2.,3.)) GEOMETRIC_REPRESENTATION_ITEM() POINT() REPRESENTATION_ITEM(''));",
+            "#2=(DIRECTION((0.,0.,1.)) GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM(''));",
+            "#3=(GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') TOPOLOGICAL_REPRESENTATION_ITEM() VERTEX() VERTEX_POINT(#1));",
+            "#4=(EDGE(#3,#3) EDGE_CURVE(#9,.T.) GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') TOPOLOGICAL_REPRESENTATION_ITEM());",
+            "#5=CARTESIAN_POINT('',(1.,2.,3.),$);",
+            "#6=EDGE_CURVE('',#3,#3);",
+            "#7=ORIENTED_EDGE('',*,*,#4,.T.);",
+        ].into_iter().map(str::parse::<EntityInstance>).collect::<Result<Vec<_>, _>>()?;
+        let index = step_p21::graph::build_index(&entities);
+        assert_eq!(cartesian_point(1, &entities, &index), Some([1.0, 2.0, 3.0]));
+        assert_eq!(
+            direction_components(2, &entities, &index),
+            Some([0.0, 0.0, 1.0])
+        );
+        assert_eq!(vertex_point(3, &entities, &index), Some([1.0, 2.0, 3.0]));
+        assert_eq!(edge_vertices(4, &entities, &index), Some([3, 3]));
+        assert_eq!(cartesian_point(5, &entities, &index), None);
+        assert_eq!(edge_vertices(6, &entities, &index), None);
+        assert_eq!(edge_vertices(7, &entities, &index), None);
+        Ok(())
+    }
+
+    #[test]
     fn in_bounds_stale_indices_cannot_substitute_other_entities() {
         let entities = vec![
             entity(
@@ -497,6 +524,8 @@ mod coordinate_lookup_tests {
                         Parameter::String(String::new()),
                         entity_ref(10),
                         entity_ref(10),
+                        entity_ref(30),
+                        Parameter::Enumeration("T".into()),
                     ]),
                 },
             },
