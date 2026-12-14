@@ -4,7 +4,6 @@ use crate::math3::mul;
 use crate::math3::{cross, dot, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -13,6 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 mod discovery;
 pub(crate) mod resize_proof;

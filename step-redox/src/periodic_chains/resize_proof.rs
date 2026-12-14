@@ -30,7 +30,7 @@ pub struct PeriodicResizeBoundaryProof {
 }
 
 pub fn read_solid(entities: &[EntityInstance], id: u64) -> Result<ReducedSolid> {
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
     let space = units.model_space(id)?;
     let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(

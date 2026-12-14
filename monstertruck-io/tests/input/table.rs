@@ -723,24 +723,12 @@ fn face_and_shell_entities(table: &mut Table) {
 }
 
 fn unknown_entity_records(table: &mut Table) {
-    table.dummy = HashMap::from_iter(vec![
-            (
-                999,
-                DummyHolder {
-                    record: "Record { name: \"HOGE\", parameter: List([String(\"Dummy\"), Ref(Entity(110)), Integer(3)]) }".to_string(),
-                    is_simple: true,
-                }
-            ),
-            (
-                33,
-                DummyHolder {
-                    record: "[Record { name: \"GEOMETRIC_REPRESENTATION_CONTEXT\", parameter: List([Integer(2)]) }, \
-Record { name: \"PARAMETRIC_REPRESENTATION_CONTEXT\", parameter: List([]) }, \
-Record { name: \"REPRESENTATION_CONTEXT\", parameter: List([String(\"2D SPACE\"), String(\"\")]) }]".to_string(),
-                    is_simple: false,
-                }
-            )
-        ]);
+    table.opaque = HashMap::from([
+        (999, OpaqueEntityHolder { entity_type: "HOGE".into() }),
+        (33, OpaqueEntityHolder {
+            entity_type: "GEOMETRIC_REPRESENTATION_CONTEXT+PARAMETRIC_REPRESENTATION_CONTEXT+REPRESENTATION_CONTEXT".into(),
+        }),
+    ]);
 }
 
 #[test]

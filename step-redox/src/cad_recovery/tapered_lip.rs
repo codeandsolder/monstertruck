@@ -510,8 +510,9 @@ pub(super) fn detect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{solid_extrusions::detect_signed_cap_pairs, step_graph::build_index};
+    use crate::solid_extrusions::detect_signed_cap_pairs;
     use anyhow::{Context, ensure};
+    use step_p21::graph::build_index;
 
     fn authored_lip() -> Result<LipProposal> {
         use crate::test_fixtures::{TAPERED_LIP_HOST, authored_channel_host_caps};

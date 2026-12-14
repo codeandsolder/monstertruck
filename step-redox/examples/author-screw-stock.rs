@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_geometry::{
-    prelude::{EuclideanSpace, Point3, Vector3},
+    prelude::{AffinePoint, Point3, Vector3},
     rational_screw::RationalScrewMotion,
 };
 use monstertruck_io::step::save::{CompleteStepDisplay, StepHeaderDescriptor, StepModel};
@@ -21,11 +21,11 @@ fn main() -> Result<()> {
     // are entirely outside the finite stock at the start and end.
     let section = [[3.5, 5.2], [2.8, 5.4], [2.8, 5.6], [3.5, 5.8]];
     let stock = [[2.7, 1.0], [3.5, 1.8], [3.5, 4.2], [2.7, 5.0]];
-    let motion = RationalScrewMotion::new(Point3::origin(), Vector3::unit_z(), -5.0 * TAU, -5., 40)
+    let motion = RationalScrewMotion::new(Point3::origin(), Vector3::z(), -5.0 * TAU, -5., 40)
         .context("regular screw motion")?;
     let solid = rational_screw_stock_partition(
         motion,
-        Vector3::unit_x(),
+        Vector3::x(),
         &section,
         &stock,
         ScrewStockPartition::RemainingStock,

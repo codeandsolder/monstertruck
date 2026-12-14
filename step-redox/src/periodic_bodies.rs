@@ -2,12 +2,12 @@ use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3, scale};
 use crate::numeric::exact_usize_to_f64;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 use crate::patterns::{InstancePattern, linear_pattern_sites, shape_item_parents};
 

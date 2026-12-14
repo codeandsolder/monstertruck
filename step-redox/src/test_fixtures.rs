@@ -21,7 +21,7 @@ pub const SCREW_GROOVE: &[u8] =
 pub fn authored_screw_strip_faces(entities: &[step_p21::ast::EntityInstance]) -> Result<Vec<u64>> {
     use step_p21::ast::EntityInstance;
     let solid_id = authored_solid_id(entities)?;
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let faces = crate::brep::strict_closed_shell_faces(solid_id, entities, &index)
         .map_err(anyhow::Error::msg)?;
     let mut strips = faces
@@ -105,7 +105,7 @@ pub fn place_authored_fixture(
     };
     authored_solid_id(&section.entities)?;
     for entity in &mut section.entities {
-        let Some(record) = crate::step_graph::simple_record_mut(entity) else {
+        let Some(record) = step_p21::graph::simple_record_mut(entity) else {
             continue;
         };
         ensure!(
@@ -184,13 +184,13 @@ pub fn contradictory_strip_senses(
     let &[solid] = ids.as_slice() else {
         anyhow::bail!("expected one authored solid");
     };
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let mut strips = crate::brep::strict_closed_shell_faces(solid, entities, &index)
         .map_err(anyhow::Error::msg)?
         .into_iter()
         .filter(|&face| {
             crate::brep::face_surface(face, entities, &index)
-                .and_then(|surface| crate::step_graph::simple_record(&entities[index[&surface]]))
+                .and_then(|surface| step_p21::graph::simple_record(&entities[index[&surface]]))
                 .is_some_and(|record| record.name == "B_SPLINE_SURFACE_WITH_KNOTS")
         })
         .collect::<Vec<_>>();
@@ -201,7 +201,7 @@ pub fn contradictory_strip_senses(
     );
     strips.truncate(count);
     for &face in &strips {
-        let record = crate::step_graph::simple_record_mut(&mut entities[index[&face]])
+        let record = step_p21::graph::simple_record_mut(&mut entities[index[&face]])
             .context("authored strip face")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("face parameter list");
@@ -222,7 +222,7 @@ fn authored_spline_edge_curves(
     entities: &[step_p21::ast::EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
 ) -> Vec<(u64, u64)> {
-    use crate::step_graph::{entity_id, entity_ref_value, simple_record};
+    use step_p21::graph::{entity_id, entity_ref_value, simple_record};
     entities
         .iter()
         .filter_map(|entity| {
@@ -254,7 +254,7 @@ pub struct AuthoredCapDisagreement {
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub fn authored_cap_disagreement(precision_mm: f64) -> Result<AuthoredCapDisagreement> {
     use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
-    use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
+    use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
     let exact = std::str::from_utf8(BATCHED_SPLINE_RELIEFS)?;
     ensure!(
         exact.contains("LENGTH_MEASURE(1.E-07)"),
@@ -360,7 +360,7 @@ fn perturb_cylinder_intersections(
     axial_amplitude: f64,
 ) -> Result<AuthoredCylinderDisagreement> {
     use crate::step_entities::{cartesian_point, entity_ref, named_entity_parameters, push_point};
-    use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
+    use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
     let exact = std::str::from_utf8(bytes)?;
     ensure!(
         exact.contains("LENGTH_MEASURE(1.E-07)"),
@@ -596,7 +596,7 @@ pub fn perturb_radial_cubic(
     displacement: [f64; 3],
 ) -> Result<()> {
     use crate::step_entities::{cartesian_point, entity_ref, push_point};
-    use crate::step_graph::{build_index, entity_id, entity_ref_value};
+    use step_p21::graph::{build_index, entity_id, entity_ref_value};
     let index = build_index(entities);
     let curve_position = index[&curve_id];
     let poles = |entity: &step_p21::ast::EntityInstance| -> Result<Vec<Parameter>> {
@@ -669,7 +669,7 @@ pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadi
     let cases = authored_hyperbola_cases(
         entities,
         solid_id,
-        &crate::step_graph::build_index(entities),
+        &step_p21::graph::build_index(entities),
     )?;
     for (case, side) in cases.into_iter().zip([1., -1.]) {
         perturb_radial_cubic(entities, case.curve_id, [0.0003, side * 0.0004, 0.])?;
@@ -728,7 +728,7 @@ fn authored_plane_stations(bytes: &[u8], planes: &[([f64; 3], f64)]) -> Result<(
     let source = ParsedStepSource::parse(bytes)?.exchange;
     let entities = &source.data[0].entities;
     let solid_id = authored_solid_id(entities)?;
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let reduced = crate::reduced_brep::ReducedSolid::from_step(
         solid_id,
         entities,
@@ -917,7 +917,7 @@ fn authored_prism_caps(
     solid_id: u64,
     height: f64,
 ) -> Result<std::collections::BTreeSet<u64>> {
-    let index = crate::step_graph::build_index(section);
+    let index = step_p21::graph::build_index(section);
     let reduced = crate::reduced_brep::ReducedSolid::from_step(
         solid_id,
         section,

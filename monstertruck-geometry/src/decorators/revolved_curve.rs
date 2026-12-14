@@ -1,13 +1,13 @@
 use super::{
-    Angle, Bound, BoundedCurve, BoundedSurface, BsplineCurve, Debug, EuclideanSpace,
-    INCLUDE_CURVE_TRIALS, IncludeCurve, InnerSpace, Invertible, Matrix3, NurbsCurve, Origin,
-    PRESEARCH_DIVISION, ParameterDivision1D, ParameterDivision2D, ParameterRange,
-    ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3, Rad, Revolution,
-    RevolutionSurface, SearchNearestParameter, SearchParameter, SearchParameterHint1D,
-    SearchParameterHint2D, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector2, Vector3,
-    Vector4, Zero, algo,
+    AffinePoint, Bound, BoundedCurve, BoundedSurface, BsplineCurve, Debug, INCLUDE_CURVE_TRIALS,
+    IncludeCurve, Invertible, Matrix3, NurbsCurve, Origin, PRESEARCH_DIVISION, ParameterDivision1D,
+    ParameterDivision2D, ParameterRange, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
+    Point2, Point3, Revolution, RevolutionSurface, SearchNearestParameter, SearchParameter,
+    SearchParameterHint1D, SearchParameterHint2D, SurfaceParameter, SurfaceParameterRange,
+    Tolerance, Vector2, Vector3, Vector4, Zero, algo,
 };
 use crate::{nearest_periodic_angle, parameter_hint_point};
+use monstertruck_core::{Rotation3, Unit};
 use monstertruck_traits::ParametricCurve as ParametricCurveTrait;
 use std::f64::consts::PI;
 
@@ -19,7 +19,9 @@ impl Revolution {
         }
     }
     #[inline]
-    fn rotation_matrix(self, v: f64) -> Matrix3 { Matrix3::from_axis_angle(self.axis, Rad(v)) }
+    fn rotation_matrix(self, v: f64) -> Matrix3 {
+        Rotation3::from_axis_angle(&Unit::new_unchecked(self.axis), v).into_inner()
+    }
     #[inline]
     fn invert(&mut self) { self.axis *= -1.0; }
     #[inline]
@@ -28,45 +30,45 @@ impl Revolution {
         self
     }
     #[inline]
-    fn contains(self, p: Point3) -> bool { (p - self.origin).cross(self.axis).so_small() }
+    fn contains(self, p: Point3) -> bool { (p - self.origin).cross(&self.axis).so_small() }
     /// Decompose a displacement or derivative into its axial coordinate and
     /// perpendicular component in the revolution frame.
     #[inline]
     fn split_vector(&self, vector: Vector3) -> (f64, Vector3) {
-        let axial = vector.dot(self.axis);
+        let axial = vector.dot(&self.axis);
         (axial, vector - axial * self.axis)
     }
     #[inline]
     fn proj_point(&self, point: Point3) -> Point2 {
         let (axial, transverse) = self.split_vector(point - self.origin);
-        Point2::new(axial, transverse.magnitude())
+        Point2::new(axial, transverse.norm())
     }
     #[inline]
     fn proj_vector(&self, point: Point3, tangent: Vector3) -> Vector2 {
         let displacement = point - self.origin;
-        let radius = self.split_vector(displacement).1.magnitude();
+        let radius = self.split_vector(displacement).1.norm();
         let (axial_speed, transverse_speed) = self.split_vector(tangent);
-        Vector2::new(axial_speed, displacement.dot(transverse_speed) / radius)
+        Vector2::new(axial_speed, displacement.dot(&transverse_speed) / radius)
     }
     #[inline]
     fn proj_vector2(&self, point: Point3, tangent: Vector3, acceleration: Vector3) -> Vector2 {
         let displacement = point - self.origin;
-        let radius = self.split_vector(displacement).1.magnitude();
+        let radius = self.split_vector(displacement).1.norm();
         let (axial_acceleration, transverse_acceleration) = self.split_vector(acceleration);
         let (_, transverse_speed) = self.split_vector(tangent);
-        let radial_rate_change = (transverse_speed.dot(transverse_speed)
-            + displacement.dot(transverse_acceleration))
+        let radial_rate_change = (transverse_speed.dot(&transverse_speed)
+            + displacement.dot(&transverse_acceleration))
             / radius;
         let norm_correction =
-            displacement.dot(transverse_speed).powi(2) / (radius * radius * radius);
+            displacement.dot(&transverse_speed).powi(2) / (radius * radius * radius);
         Vector2::new(axial_acceleration, radial_rate_change - norm_correction)
     }
     #[inline]
     fn proj_angle(&self, source: Point3, target: Point3) -> f64 {
         let source_radial = self.split_vector(source - self.origin).1.normalize();
         let target_radial = self.split_vector(target - self.origin).1.normalize();
-        let angle = source_radial.dot(target_radial).clamp(-1.0, 1.0).acos();
-        if source_radial.cross(target_radial).dot(self.axis) >= 0.0 {
+        let angle = source_radial.dot(&target_radial).clamp(-1.0, 1.0).acos();
+        if source_radial.cross(&target_radial).dot(&self.axis) >= 0.0 {
             angle
         } else {
             2.0f64.mul_add(PI, -angle)
@@ -80,14 +82,14 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     #[inline]
     fn derivative_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
         let center = match (m, n) {
-            (0, 0) => self.origin().to_vec(),
+            (0, 0) => self.origin().position_vector(),
             _ => Vector3::zero(),
         };
         let generator_derivative = match m {
             0 => self.curve.evaluate(u) - self.origin(),
             _ => self.curve.derivative_n(m, u),
         };
-        let rotation_derivative = from_axis_angle_derivation(n, self.axis(), Rad(v));
+        let rotation_derivative = monstertruck_core::axis_angle_derivative(n, self.axis(), v);
         rotation_derivative * generator_derivative + center
     }
     #[inline]
@@ -103,7 +105,7 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     #[inline]
     fn derivative_v(&self, u: f64, v: f64) -> Vector3 {
         let generator_derivative = self.curve.evaluate(u) - self.origin();
-        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        let rotation_derivative = monstertruck_core::axis_angle_derivative(1, self.axis(), v);
         rotation_derivative * generator_derivative
     }
     #[inline]
@@ -113,13 +115,13 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     #[inline]
     fn derivative_vv(&self, u: f64, v: f64) -> Vector3 {
         let generator_derivative = self.curve.evaluate(u) - self.origin();
-        let rotation_derivative = from_axis_angle_derivation(2, self.axis(), Rad(v));
+        let rotation_derivative = monstertruck_core::axis_angle_derivative(2, self.axis(), v);
         rotation_derivative * generator_derivative
     }
     #[inline]
     fn derivative_uv(&self, u: f64, v: f64) -> Vector3 {
         let generator_derivative = self.curve.derivative(u);
-        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        let rotation_derivative = monstertruck_core::axis_angle_derivative(1, self.axis(), v);
         rotation_derivative * generator_derivative
     }
     #[inline]
@@ -152,11 +154,11 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricSurface3D for RevolutionSurf
         // generator tangent, oriented into the bounded generator domain.
         let angular_tangent = match endpoint_side {
             Some(side) if self.revolution.contains(self.curve.evaluate(u)) => {
-                self.axis().cross(generator_tangent) * side
+                self.axis().cross(&generator_tangent) * side
             }
             _ => self.derivative_v(u, v),
         };
-        generator_tangent.cross(angular_tangent).normalize()
+        generator_tangent.cross(&angular_tangent).normalize()
     }
 }
 
@@ -278,7 +280,7 @@ impl<C: ParametricCurve3D + BoundedCurve> ProjectedCurve<C> {
             transverse.push(self.revolution.split_vector(derivative).1 / factorial);
         }
 
-        let axial = self.curve.derivative_n(n, t).dot(axis);
+        let axial = self.curve.derivative_n(n, t).dot(&axis);
         let Some(leading_order) = transverse.iter().position(|value| !value.so_small()) else {
             return Vector2::new(axial, 0.0);
         };
@@ -288,7 +290,7 @@ impl<C: ParametricCurve3D + BoundedCurve> ProjectedCurve<C> {
         let mut squared = vec![0.0; radial_order + 1];
         for order in 0..=radial_order {
             squared[order] = (0..=order)
-                .map(|i| shifted[i].dot(shifted[order - i]))
+                .map(|i| shifted[i].dot(&shifted[order - i]))
                 .sum();
         }
 
@@ -326,7 +328,7 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
     #[inline]
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector {
         match n {
-            0 => self.evaluate(t).to_vec(),
+            0 => self.evaluate(t).position_vector(),
             1 => self.derivative(t),
             2 => self.derivative_2(t),
             _ => self.derivative_n_from_jet(n, t),
@@ -343,7 +345,7 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
         // has a finite one-sided limit even though the two-sided formula is 0/0.
         if let Some(sign) = self.fixed_endpoint_sign(t) {
             let (axial, transverse) = self.revolution.split_vector(derivative);
-            return Vector2::new(axial, sign * transverse.magnitude());
+            return Vector2::new(axial, sign * transverse.norm());
         }
         self.revolution.proj_vector(point, derivative)
     }
@@ -356,15 +358,15 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
             let (_, transverse) = self.revolution.split_vector(derivative);
             let (axial_acceleration, transverse_acceleration) =
                 self.revolution.split_vector(derivative_2);
-            let transverse_speed = transverse.magnitude();
+            let transverse_speed = transverse.norm();
             let radial_acceleration = if transverse_speed > 0.0 {
-                sign * transverse.dot(transverse_acceleration) / transverse_speed
+                sign * transverse.dot(&transverse_acceleration) / transverse_speed
             } else if transverse_speed.is_nan() {
                 f64::NAN
             } else {
                 // If the transverse first derivative also vanishes, the first
                 // non-zero radial term is quadratic: |a_perp| * dt^2 / 2.
-                transverse_acceleration.magnitude()
+                transverse_acceleration.norm()
             };
             return Vector2::new(axial_acceleration, radial_acceleration);
         }
@@ -423,9 +425,9 @@ impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
     ///     KnotVector::bezier_knot(1),
     ///     vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 0.0, 1.0)],
     /// );
-    /// let surface0 = RevolutionSurface::by_revolution(line.clone(), Point3::origin(), Vector3::unit_y());
+    /// let surface0 = RevolutionSurface::by_revolution(line.clone(), Point3::origin(), Vector3::y());
     /// assert!(surface0.is_front_fixed());
-    /// let surface1 = RevolutionSurface::by_revolution(line, Point3::new(1.0, 0.0, 0.0), Vector3::unit_y());
+    /// let surface1 = RevolutionSurface::by_revolution(line, Point3::new(1.0, 0.0, 0.0), Vector3::y());
     /// assert!(!surface1.is_front_fixed());
     /// ```
     #[inline]
@@ -438,9 +440,9 @@ impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
     ///     KnotVector::bezier_knot(1),
     ///     vec![Point3::new(0.0, 0.0, 1.0), Point3::new(0.0, 0.0, 0.0)],
     /// );
-    /// let surface0 = RevolutionSurface::by_revolution(line.clone(), Point3::origin(), Vector3::unit_y());
+    /// let surface0 = RevolutionSurface::by_revolution(line.clone(), Point3::origin(), Vector3::y());
     /// assert!(surface0.is_back_fixed());
-    /// let surface1 = RevolutionSurface::by_revolution(line, Point3::new(1.0, 0.0, 0.0), Vector3::unit_y());
+    /// let surface1 = RevolutionSurface::by_revolution(line, Point3::new(1.0, 0.0, 0.0), Vector3::y());
     /// assert!(!surface1.is_back_fixed());
     /// ```
     #[inline]
@@ -521,7 +523,7 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
         let (t0, t1) = self.curve.range_tuple();
         let on_axis = move |o: Point3, normal: Vector3| {
             let op = point - o;
-            op.cross(self.revolution.axis).so_small() && op.dot(normal) >= 0.0
+            op.cross(&self.revolution.axis).so_small() && op.dot(&normal) >= 0.0
         };
         if self.is_front_fixed() && on_axis(self.curve.front(), self.normal(t0, 0.0)) {
             Some((t0, pole_angle(hint, true)))
@@ -673,36 +675,6 @@ where C: ParametricCurve3D + ParameterDivision1D<Point = Point3>
     }
 }
 
-fn from_axis_angle_derivation(n: usize, axis: Vector3, angle: Rad<f64>) -> Matrix3 {
-    let (s, c) = Rad::sin_cos(angle);
-    let (s, c) = match n % 4 {
-        0 => (s, c),
-        1 => (c, -s),
-        2 => (-s, -c),
-        _ => (-c, s),
-    };
-    let one_minus_cosine_derivative = match n {
-        0 => 1.0 - c,
-        _ => -c,
-    };
-
-    #[expect(clippy::deprecated_cfg_attr, reason = "rustfmt_skip is formatter-only and intentionally scoped through cfg_attr")]
-    #[cfg_attr(rustfmt, rustfmt_skip)]
-    Matrix3::new(
-        (one_minus_cosine_derivative * axis.x).mul_add(axis.x, c),
-        f64::mul_add(s, axis.z, one_minus_cosine_derivative * axis.x * axis.y),
-        f64::mul_add(s, -axis.y, one_minus_cosine_derivative * axis.x * axis.z),
-
-        f64::mul_add(s, -axis.z, one_minus_cosine_derivative * axis.x * axis.y),
-        (one_minus_cosine_derivative * axis.y).mul_add(axis.y, c),
-        f64::mul_add(s, axis.x, one_minus_cosine_derivative * axis.y * axis.z),
-
-        f64::mul_add(s, axis.y, one_minus_cosine_derivative * axis.x * axis.z),
-        f64::mul_add(s, -axis.x, one_minus_cosine_derivative * axis.y * axis.z),
-        (one_minus_cosine_derivative * axis.z).mul_add(axis.z, c),
-    )
-}
-
 #[cfg(test)]
 use crate::prelude::{KnotVector, assert_near};
 
@@ -720,7 +692,7 @@ mod tests {
             (Line(pole, rim), 0.0, 1.0e-3),
             (Line(rim, pole), 1.0, 1.0 - 1.0e-3),
         ] {
-            let surface = RevolutionSurface::by_revolution(profile, pole, Vector3::unit_z());
+            let surface = RevolutionSurface::by_revolution(profile, pole, Vector3::z());
             for angle in [0.0, 0.7, 2.2, 4.1] {
                 assert_near!(
                     surface.normal(endpoint, angle),
@@ -741,8 +713,7 @@ mod tests {
             (Line(axis_point, other_point), (0.0, 3.0)),
             (Line(other_point, axis_point), (1.0, 4.0)),
         ] {
-            let surface =
-                RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+            let surface = RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::z());
             let generic = v2::SearchParameter::<v2::SurfaceParameter<f64>>::search_parameter(
                 &surface, axis_point, range, 10,
             )
@@ -765,7 +736,7 @@ mod tests {
         let surface = RevolutionSurface::by_revolution(
             Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)),
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         );
         let angle = 20.0f64.mul_add(PI, 0.2);
         let point = surface.evaluate(0.35, angle);
@@ -805,14 +776,14 @@ mod tests {
         );
         let projected = ProjectedCurve {
             curve,
-            revolution: Revolution::new(Point3::origin(), Vector3::unit_y()),
+            revolution: Revolution::new(Point3::origin(), Vector3::y()),
         };
         let t = 0.43;
         let h = 1.0e-5;
         let exact = projected.derivative_n(3, t);
         let finite_difference =
             (projected.derivative_2(t + h) - projected.derivative_2(t - h)) / (2.0 * h);
-        assert!((exact - finite_difference).magnitude() < 1.0e-4);
+        assert!((exact - finite_difference).norm() < 1.0e-4);
     }
 
     #[test]
@@ -823,7 +794,7 @@ mod tests {
         );
         let projected = ProjectedCurve {
             curve,
-            revolution: Revolution::new(Point3::origin(), Vector3::unit_z()),
+            revolution: Revolution::new(Point3::origin(), Vector3::z()),
         };
         assert_near!(projected.derivative_n(3, 0.0), Vector2::zero());
         assert_near!(projected.derivative_n(4, 0.0), Vector2::zero());

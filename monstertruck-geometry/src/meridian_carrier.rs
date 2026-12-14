@@ -99,7 +99,7 @@ impl From<AnalyticCarrier> for SurfaceCarrier {
             },
             AnalyticSupport::Sphere { center, radius } => Self::CircularRevolution {
                 axial_center: center,
-                axis: Vector3::unit_z(),
+                axis: Vector3::z(),
                 radial_center: 0.0,
                 profile_radius: radius,
             },
@@ -150,7 +150,7 @@ impl SurfaceCarrier {
             return None;
         }
         match self {
-            Self::Plane { origin, normal } => Some((normal, (point - origin).dot(normal))),
+            Self::Plane { origin, normal } => Some((normal, (point - origin).dot(&normal))),
             Self::LinearRevolution {
                 origin,
                 axis,
@@ -158,9 +158,9 @@ impl SurfaceCarrier {
                 slope,
             } => {
                 let delta = point - origin;
-                let z = delta.dot(axis);
+                let z = delta.dot(&axis);
                 let radial = delta - axis * z;
-                let rho = radial.magnitude();
+                let rho = radial.norm();
                 if rho <= 0.0 {
                     return None;
                 }
@@ -178,12 +178,12 @@ impl SurfaceCarrier {
             } => {
                 let delta = point - axial_center;
                 if radial_center == 0.0 {
-                    let rho = delta.magnitude();
+                    let rho = delta.norm();
                     return (rho > 0.0).then(|| (delta / rho, rho - profile_radius));
                 }
-                let z = delta.dot(axis);
+                let z = delta.dot(&axis);
                 let radial = delta - axis * z;
-                let rho = radial.magnitude();
+                let rho = radial.norm();
                 let distance = z.hypot(rho - radial_center);
                 if rho <= 0.0 || distance <= 0.0 {
                     return None;
@@ -218,12 +218,12 @@ impl SurfaceCarrier {
             return None;
         }
         if radial_center == 0.0 {
-            let distance = (axial_center - origin).dot(normal);
+            let distance = (axial_center - origin).dot(&normal);
             let circle_center = axial_center - normal * distance;
             let radius = circle_chord_radius(profile_radius, distance)?;
             let offset = reference - circle_center;
-            let transverse = offset - normal * offset.dot(normal);
-            let direction = if transverse.magnitude() > 0.0 {
+            let transverse = offset - normal * offset.dot(&normal);
+            let direction = if transverse.norm() > 0.0 {
                 transverse.normalize()
             } else {
                 normal_basis(normal).0
@@ -234,20 +234,20 @@ impl SurfaceCarrier {
             ]);
         }
         let relative = reference - axial_center;
-        let transverse = relative - axis * relative.dot(axis);
-        let length = transverse.magnitude();
+        let transverse = relative - axis * relative.dot(&axis);
+        let length = transverse.norm();
         if !length.is_finite() || length <= 0.0 {
             return None;
         }
         let radial = transverse / length;
-        let radial_coeff = radial.dot(normal);
-        let axial_coeff = axis.dot(normal);
+        let radial_coeff = radial.dot(&normal);
+        let axial_coeff = axis.dot(&normal);
         let projected_length = radial_coeff.hypot(axial_coeff);
         if projected_length <= 64.0 * f64::EPSILON {
             return None;
         }
         let center = axial_center + radial * radial_center;
-        let distance = (center - origin).dot(normal) / projected_length;
+        let distance = (center - origin).dot(&normal) / projected_length;
         let projected =
             radial * (radial_coeff / projected_length) + axis * (axial_coeff / projected_length);
         let along =
@@ -266,8 +266,8 @@ impl SurfaceCarrier {
         }
         match self {
             Self::Plane { origin, normal } if unit(normal) => {
-                let a = (start - origin).dot(normal).abs();
-                let b = (end - origin).dot(normal).abs();
+                let a = (start - origin).dot(&normal).abs();
+                let b = (end - origin).dot(&normal).abs();
                 if !a.is_finite() || !b.is_finite() {
                     return None;
                 }
@@ -296,9 +296,9 @@ impl SurfaceCarrier {
                     }
                 }
                 // The minimum radial distance may occur inside a chord.
-                let denominator = b.radial.magnitude2();
+                let denominator = b.radial.norm_squared();
                 if denominator > 0.0 {
-                    let t = (-a.radial.dot(b.radial) / denominator).clamp(0.0, 1.0);
+                    let t = (-a.radial.dot(&b.radial) / denominator).clamp(0.0, 1.0);
                     witness = witness.max(a.add_scaled(b, t).error());
                 }
                 radial_residual(maximum, witness, minimum_radius)
@@ -327,7 +327,7 @@ impl SurfaceCarrier {
         match self {
             Self::Plane { origin, normal } if unit(normal) => {
                 let max = points.iter().try_fold(0.0_f64, |max, &p| {
-                    let distance = (p - origin).dot(normal).abs();
+                    let distance = (p - origin).dot(&normal).abs();
                     distance.is_finite().then_some(max.max(distance))
                 })?;
                 Some(max)
@@ -426,13 +426,13 @@ impl SurfaceCarrier {
             return None;
         }
         let relative = first - center;
-        let radial = relative - normal * relative.dot(normal);
-        let length = radial.magnitude();
+        let radial = relative - normal * relative.dot(&normal);
+        let length = radial.norm();
         if length <= 0.0 || !length.is_finite() {
             return None;
         }
         let u = radial * (radius / length);
-        let v = normal.cross(u);
+        let v = normal.cross(&u);
         CircularProfile::new(axial_center, axis, radial_center, profile_radius)?.circle_over(
             center,
             u,
@@ -462,8 +462,8 @@ impl SurfaceCarrier {
         let (basis_u, basis_v) = (basis_u * radius, basis_v * radius);
         match self {
             Self::Plane { origin, normal } if unit(normal) => {
-                let error = (center - origin).dot(normal).abs()
-                    + basis_u.dot(normal).hypot(basis_v.dot(normal));
+                let error = (center - origin).dot(&normal).abs()
+                    + basis_u.dot(&normal).hypot(basis_v.dot(&normal));
                 residual(error, error, None)
             }
             Self::LinearRevolution {
@@ -507,7 +507,7 @@ impl SurfaceCarrier {
 /// Check the unit-direction invariant without silently changing the geometry.
 #[must_use = "the direction must be unit length for the analytic bounds"]
 pub fn unit(axis: Vector3) -> bool {
-    (0.0..=64.0 * f64::EPSILON).contains(&(axis.magnitude2() - 1.0).abs())
+    (0.0..=64.0 * f64::EPSILON).contains(&(axis.norm_squared() - 1.0).abs())
 }
 
 // Factor the difference of squares and scale before multiplying. This keeps
@@ -566,7 +566,7 @@ struct RadialTerm {
 
 impl RadialTerm {
     fn new(delta: Vector3, axis: Vector3, radius: f64, slope: f64) -> Self {
-        let axial = delta.dot(axis);
+        let axial = delta.dot(&axis);
         Self {
             radial: delta - axis * axial,
             expected: slope.mul_add(axial, radius),
@@ -575,7 +575,7 @@ impl RadialTerm {
 
     fn form(self, other: Self) -> f64 {
         self.expected
-            .mul_add(-other.expected, self.radial.dot(other.radial))
+            .mul_add(-other.expected, self.radial.dot(&other.radial))
     }
 
     fn add_scaled(self, other: Self, scale: f64) -> Self {
@@ -585,7 +585,7 @@ impl RadialTerm {
         }
     }
 
-    fn error(self) -> f64 { (self.radial.magnitude() - self.expected).abs() }
+    fn error(self) -> f64 { (self.radial.norm() - self.expected).abs() }
 }
 
 /// Deterministic orthonormal transverse basis for a unit axis.
@@ -593,12 +593,12 @@ impl RadialTerm {
 pub fn normal_basis(axis: Vector3) -> (Vector3, Vector3) {
     // Select a transverse reference away from the axis for conditioning.
     let reference = if axis.z.abs() <= 0.75 {
-        Vector3::unit_z()
+        Vector3::z()
     } else {
-        Vector3::unit_x()
+        Vector3::x()
     };
-    let u = axis.cross(reference).normalize();
-    let v = axis.cross(u);
+    let u = axis.cross(&reference).normalize();
+    let v = axis.cross(&u);
     (u, v)
 }
 
@@ -610,8 +610,8 @@ mod tests {
         AnalyticCarrier::linear_revolution(
             Line(first, second),
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
-            Matrix4::from_scale(1.0),
+            Vector3::z(),
+            Matrix4::new_scaling(1.0),
             true,
         )
     }
@@ -625,13 +625,13 @@ mod tests {
             let height = 0.049_999_96 * scale;
             let carrier = SurfaceCarrier::CircularRevolution {
                 axial_center: center,
-                axis: Vector3::unit_z(),
+                axis: Vector3::z(),
                 radial_center: major,
                 profile_radius: minor,
             };
             let plane = SurfaceCarrier::Plane {
                 origin: Point3::new(0.0, 0.0, height),
-                normal: Vector3::unit_z(),
+                normal: Vector3::z(),
             };
             let points = carrier
                 .plane_intersection_seeds(plane, Point3::new(major, 0.0, height))
@@ -653,13 +653,13 @@ mod tests {
         let center = Point3::new(0.0, 0.0, 0.0);
         let sphere = SurfaceCarrier::CircularRevolution {
             axial_center: center,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 0.0,
             profile_radius: 2.0,
         };
         let plane = SurfaceCarrier::Plane {
             origin: Point3::new(0.0, 0.0, 1.5),
-            normal: Vector3::unit_z(),
+            normal: Vector3::z(),
         };
         for reference in [Point3::new(0.0, 0.0, 1.5), Point3::new(1.0, 2.0, 1.5)] {
             let points = sphere
@@ -667,14 +667,14 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("circle roots"))?;
             for point in points {
                 assert!((point.z - 1.5).abs() < 1.0e-12);
-                assert!(((point - center).magnitude() - 2.0).abs() < 1.0e-12);
+                assert!(((point - center).norm() - 2.0).abs() < 1.0e-12);
             }
             assert!((points[0].x + points[1].x).abs() < 1.0e-12);
             assert!((points[0].y + points[1].y).abs() < 1.0e-12);
         }
         let exterior = SurfaceCarrier::Plane {
             origin: Point3::new(0.0, 0.0, 2.1),
-            normal: Vector3::unit_z(),
+            normal: Vector3::z(),
         };
         assert!(sphere.plane_intersection_seeds(exterior, center).is_none());
         Ok(())
@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn native_and_fitted_cone_use_the_same_signed_meridian() -> anyhow::Result<()> {
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let native = native_revolution(Point3::new(1.0, 0.0, -2.0), Point3::new(2.0, 0.0, -4.0))
             .ok_or_else(|| anyhow::anyhow!("negative nappe"))?;
         let native_profile = SurfaceCarrier::from(native);
@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn native_elementary_surfaces_share_continuous_circle_bounds() -> anyhow::Result<()> {
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let cylinder = native_revolution(Point3::new(2.0, 0.0, -1.0), Point3::new(2.0, 0.0, 1.0))
             .ok_or_else(|| anyhow::anyhow!("cylinder"))?;
         let plane = AnalyticCarrier::plane(&Plane::xy()).ok_or_else(|| anyhow::anyhow!("plane"))?;

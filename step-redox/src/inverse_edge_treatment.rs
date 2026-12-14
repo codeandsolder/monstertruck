@@ -1764,7 +1764,7 @@ mod tests {
             .as_ref()
             .context("source has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let reduced =
             crate::kernel_topology::source_reduced_solid(document.as_ref(), loaded.source)?;
         let bores = reduced
@@ -1861,7 +1861,7 @@ mod tests {
             .as_ref()
             .context("ring fixture has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
+        let index = step_p21::graph::build_index(&section.entities);
         let evidence =
             crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
                 &section.entities,

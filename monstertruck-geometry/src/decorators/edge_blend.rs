@@ -1,8 +1,8 @@
 use super::{
     Bound, BoundedCurve, BoundedSurface, CurveDerivatives, CurveScalarFunction, EdgeBlendSurface,
-    EuclideanSpace, PRESEARCH_DIVISION, ParameterCurve, ParameterDivision2D, ParameterRange,
-    ParametricCurve, ParametricCurve2D, ParametricSurface, ParametricSurface3D, Point3,
-    SurfaceDerivatives, SurfaceParameterRange, Vector2, Vector3, algo, range_common_part,
+    PRESEARCH_DIVISION, ParameterCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
+    ParametricCurve2D, ParametricSurface, ParametricSurface3D, Point3, SurfaceDerivatives,
+    SurfaceParameterRange, Vector3, algo, range_common_part,
 };
 
 impl<C0, S0, C1, S1, F0, F1> EdgeBlendSurface<C0, S0, F0, C1, S1, F1> {
@@ -79,7 +79,7 @@ const fn bezier_cubic_basis(order: usize, u: f64) -> [f64; 4] {
 // obtained by lifting `(v, |v|)` into homogeneous coordinates and projecting.
 fn normalized_derivatives(derivatives: &CurveDerivatives<Vector3>) -> CurveDerivatives<Vector3> {
     derivatives
-        .element_wise_derivatives(&derivatives.absolute_derivatives(), Vector3::extend)
+        .element_wise_derivatives(&derivatives.absolute_derivatives(), |a, b| a.push(b))
         .rational_derivatives()
 }
 
@@ -95,7 +95,7 @@ where
     S: ParametricSurface3D,
 {
     let parameter_jet = pcurve.curve().derivatives(max_order + 1, u);
-    let Vector2 { x, y } = parameter_jet[0];
+    let [x, y] = <[f64; 2]>::from(parameter_jet[0]);
     let surface_jet = pcurve.surface().derivatives(max_order + 1, x, y);
     let position_jet = surface_jet.composite_derivatives(&parameter_jet);
     let first_axis_jet = surface_jet
@@ -104,7 +104,7 @@ where
     let second_axis_jet = surface_jet
         .derivative_v()
         .composite_derivatives(&parameter_jet);
-    let normal_jet = first_axis_jet.combinatorial_derivatives(&second_axis_jet, Vector3::cross);
+    let normal_jet = first_axis_jet.combinatorial_derivatives(&second_axis_jet, |a, b| a.cross(&b));
     (position_jet, normal_jet)
 }
 
@@ -118,7 +118,7 @@ fn tangent_derivatives(
 ) -> CurveDerivatives<Vector3> {
     let cross_tangent_jet = position_jet
         .derivative()
-        .combinatorial_derivatives(normal_jet, Vector3::cross);
+        .combinatorial_derivatives(normal_jet, |a, b| a.cross(&b));
     normalized_derivatives(&cross_tangent_jet)
         .combinatorial_derivatives(magnitude_derivatives, |axis, magnitude| axis * magnitude)
 }
@@ -192,7 +192,7 @@ where
     }
     #[inline]
     fn evaluate(&self, u: f64, v: f64) -> Self::Point {
-        Point3::from_vec(self.derivatives(0, u, v)[0][0])
+        Point3::from(self.derivatives(0, u, v)[0][0])
     }
     #[inline]
     fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }

@@ -385,11 +385,9 @@ pub(super) fn detect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        solid_extrusions::{CapInterval, detect_signed_cap_pairs},
-        step_graph::build_index,
-    };
+    use crate::solid_extrusions::{CapInterval, detect_signed_cap_pairs};
     use anyhow::{Context, Result};
+    use step_p21::graph::build_index;
 
     fn authored_rounds() -> Result<Vec<RoundEndProposal>> {
         use crate::test_fixtures::{PARTITIONED_ROUNDED_CHANNEL, authored_rounded_channel_caps};

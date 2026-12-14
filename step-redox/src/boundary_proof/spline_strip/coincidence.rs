@@ -522,9 +522,10 @@ pub fn audit_source_spline_cap_precision(
     solid_id: u64,
     requested_bound_mm: Option<f64>,
 ) -> anyhow::Result<SplineCapPrecisionAudit> {
-    use crate::{brep, step_graph::build_index};
+    use crate::brep;
     use anyhow::{Context, ensure};
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::build_index;
     let exchange = ParsedStepSource::parse(source_step)?.exchange;
     crate::step_io::require_supported_sections(&exchange)?;
     let entities = &exchange

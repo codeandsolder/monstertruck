@@ -50,7 +50,7 @@ fn certify_authored_intersection_edges(
 
     let exchange = ParsedStepSource::parse(input)?.exchange;
     let entities = &exchange.data.first().context("DATA section")?.entities;
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
     let space = units.model_space(solid_id)?;
     let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
@@ -1655,7 +1655,7 @@ mod tests {
         ENDSEC;END-ISO-10303-21;";
         let exchange = step_p21::parser::parse(input)?;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let ordinary = brep::curve_support(5, entities, &index, StepModelSpace::AUTHORED);
         assert!(matches!(ordinary, CurveSupport::Other { .. }));
         let explicit =

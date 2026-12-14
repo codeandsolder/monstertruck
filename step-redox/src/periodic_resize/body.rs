@@ -6,12 +6,12 @@ use super::{
 use crate::math3::{add, dot, scale};
 use crate::numeric::exact_usize_to_f64;
 use crate::periodic_bodies::PeriodicBodyPattern;
-use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::entity_ref_value;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PeriodicBodyResizeStats {
@@ -70,7 +70,7 @@ impl<'a> BodyResizeContext<'a> {
         }
 
         let solid = body.solid_id;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
         let space = units.model_space(solid)?;
         let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(

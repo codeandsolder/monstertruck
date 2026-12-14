@@ -13,17 +13,17 @@ use crate::shape_identity::{face_topology_signature, oriented_edge_signature};
 use crate::step_entities::{
     entity_ref, patch_presentation_lists, push_point, push_simple, representation_items_and_context,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
-    indexed_entity_ordinal, simple_record, simple_record_mut,
-};
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::source::{AppendEntityRecords, EntityRecords};
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{AppendEntityRecords, EntityRecords};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
+    indexed_entity_ordinal, simple_record, simple_record_mut,
+};
 
 mod interface_graph;
 mod mapped_emitter;

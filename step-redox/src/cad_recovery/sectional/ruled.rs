@@ -486,7 +486,7 @@ mod native_tests {
         let exchange = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &exchange.data[0].entities;
         let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let faces =
             brep::solid_face_ids(solid_id, entities, &index).context("authored pocket faces")?;
         let mut seam_vertices = std::collections::BTreeSet::new();
@@ -494,7 +494,7 @@ mod native_tests {
         let mut strip_count = 0;
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("authored support")?;
-            if crate::step_graph::simple_record(&entities[index[&surface]])
+            if step_p21::graph::simple_record(&entities[index[&surface]])
                 .is_none_or(|record| record.name != "B_SPLINE_SURFACE_WITH_KNOTS")
             {
                 continue;

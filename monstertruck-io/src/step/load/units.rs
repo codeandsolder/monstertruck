@@ -1,13 +1,11 @@
 //! Shared source representation length and plane-angle unit resolution.
-use super::{
-    LoadError, StepModelSpace,
-    source::{
-        EntityRecords, StepRecord, StepSectionView, StepValue, build_index,
-        representation_items_and_context, simple_record,
-    },
-};
+use super::{LoadError, StepModelSpace, source::representation_items_and_context};
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::EntityInstance;
+use step_p21::{
+    ast::EntityInstance,
+    graph::{EntityRecords, build_index, simple_record},
+    source::{StepRecord, StepSectionView, StepValue},
+};
 
 #[derive(Clone, Copy)]
 enum MeasureKind {

@@ -190,10 +190,9 @@ mod tests {
             [2.65, 8.604_748_58],
         ];
         for angle in [-6.25 * std::f64::consts::TAU, 6.25 * std::f64::consts::TAU] {
-            let motion =
-                RationalScrewMotion::new(Point3::origin(), Vector3::unit_z(), angle, -5.0, 50)
-                    .ok_or_else(|| anyhow::anyhow!("screw"))?;
-            let radial = Vector3::unit_x();
+            let motion = RationalScrewMotion::new(Point3::origin(), Vector3::z(), angle, -5.0, 50)
+                .ok_or_else(|| anyhow::anyhow!("screw"))?;
+            let radial = Vector3::x();
             let domain = domain::Domain::new(motion, radial, &section, &stock)
                 .ok_or_else(|| anyhow::anyhow!("finite regular screw domain"))?;
             assert_eq!(domain.rails.iter().flatten().count(), 2);
@@ -254,7 +253,7 @@ mod tests {
         let stock = [[1.5, 0.0], [3.0, 1.0], [3.0, 4.0], [1.5, 5.0]];
         let motion = RationalScrewMotion::new(
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
             4.0 * std::f64::consts::TAU,
             4.0,
             16,
@@ -264,7 +263,7 @@ mod tests {
         assert!(
             rational_screw_stock_partition(
                 motion,
-                Vector3::unit_x(),
+                Vector3::x(),
                 &overlapping,
                 &stock,
                 ScrewStockPartition::RemainingStock
@@ -275,7 +274,7 @@ mod tests {
         assert!(
             rational_screw_stock_partition(
                 motion,
-                Vector3::unit_x(),
+                Vector3::x(),
                 &cap_intersection,
                 &stock,
                 ScrewStockPartition::RemainingStock

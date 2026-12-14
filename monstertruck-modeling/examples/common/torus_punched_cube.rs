@@ -1,7 +1,7 @@
 //! Authored unit cube with a quarter-torus channel.
 
 use monstertruck_modeling::{
-    EuclideanSpace, Face, ParametricSurface3D, Point3, Rad, Result, Shell, Solid, Tolerance,
+    Face, ParametricSurface3D, Point3, Result, Shell, Solid, Tolerance,
     Vector3, Wire, builder,
 };
 use std::f64::consts::PI;
@@ -10,9 +10,9 @@ type ExampleResult<T> = anyhow::Result<T>;
 
 fn cube_shell() -> ExampleResult<Shell> {
     let v = builder::vertex(Point3::origin());
-    let e = builder::extrude(&v, Vector3::unit_x());
-    let f = builder::extrude(&e, Vector3::unit_y());
-    let s = builder::extrude(&f, Vector3::unit_z());
+    let e = builder::extrude(&v, Vector3::x());
+    let f = builder::extrude(&e, Vector3::y());
+    let s = builder::extrude(&f, Vector3::z());
     s.into_boundaries()
         .pop()
         .ok_or_else(|| std::io::Error::other("cube extrusion produced no shell").into())
@@ -23,15 +23,15 @@ fn torus_shell() -> Result<Shell> {
     let w = builder::revolve(
         &v,
         Point3::new(0.5, 0.0, 0.5),
-        -Vector3::unit_y(),
+        -Vector3::y(),
         builder::SweepAngle::Closed,
         2,
     )?;
     builder::revolve(
         &w,
         Point3::origin(),
-        Vector3::unit_z(),
-        builder::SweepAngle::Partial(Rad(PI / 2.0)),
+        Vector3::z(),
+        builder::SweepAngle::Partial(PI / 2.0),
         1,
     )
 }
@@ -54,12 +54,12 @@ pub fn build() -> ExampleResult<Solid> {
     let mut shell = cube_shell()?;
     let torus = torus_shell()?;
     let bdds = torus.extract_boundaries();
-    let face = find_cube_face(&mut shell, -Vector3::unit_y())
+    let face = find_cube_face(&mut shell, -Vector3::y())
         .ok_or_else(|| std::io::Error::other("cube has no -Y face"))?;
     let bdd = find_torus_boundary(&bdds, 1)
         .ok_or_else(|| std::io::Error::other("torus has no Y-plane boundary"))?;
     face.add_boundary(bdd.inverse())?;
-    let face = find_cube_face(&mut shell, -Vector3::unit_x())
+    let face = find_cube_face(&mut shell, -Vector3::x())
         .ok_or_else(|| std::io::Error::other("cube has no -X face"))?;
     let bdd = find_torus_boundary(&bdds, 0)
         .ok_or_else(|| std::io::Error::other("torus has no X-plane boundary"))?;

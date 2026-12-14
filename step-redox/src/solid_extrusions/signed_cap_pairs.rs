@@ -14,11 +14,11 @@ use super::{
 use crate::{
     brep::{self, SurfaceSupport},
     reduced_brep::{ReducedSolid, physical_step_solids},
-    step_graph::build_index,
 };
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 /// Orientation of two translated source caps relative to their interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

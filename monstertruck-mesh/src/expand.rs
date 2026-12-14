@@ -202,7 +202,7 @@ mod totality_tests {
                     .map(|x| Point3::new(f64::from(x), 2.0, 3.0))
                     .collect(),
                 uv_coords: vec![Vector2::new(0.5, 0.25)],
-                normals: vec![Vector3::unit_z(), -Vector3::unit_z()],
+                normals: vec![Vector3::z(), -Vector3::z()],
             },
             Faces::from_iter([
                 vec![(0, Some(0), Some(0)), (1, None, None), (2, None, Some(0))],

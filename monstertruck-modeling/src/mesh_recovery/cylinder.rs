@@ -8,7 +8,7 @@ use super::{
     InputPolygon, MeshRecoveryError, PlanarPatch, PlanarRecoveryOptions, PreparedPlanarMesh,
     RecoveredPlanarMesh, positive_source_volume, prepare_planar_mesh,
 };
-use crate::{Face, InnerSpace, Point3, Shell, Solid, Vector3, builder};
+use crate::{Face, Point3, Shell, Solid, Vector3, builder};
 use monstertruck_geometry::meridian_carrier::LinearMeridian;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
@@ -105,7 +105,7 @@ impl CylinderFit {
             return None;
         }
         let axis = -a.normal;
-        let angle = axis.cross(b.normal).magnitude().atan2(axis.dot(b.normal));
+        let angle = axis.cross(&b.normal).norm().atan2(axis.dot(&b.normal));
         if !angle.is_finite() || angle > options.planar.angular_tolerance_radians {
             return None;
         }
@@ -114,8 +114,8 @@ impl CylinderFit {
         let (lower_center, radius0) = fit_circle(positions, cycles[0], axis)?;
         let (upper_center, radius1) = fit_circle(positions, cycles[1], axis)?;
         let span = upper_center - lower_center;
-        let height = span.dot(axis);
-        let offset = (span - axis * height).magnitude();
+        let height = span.dot(&axis);
+        let offset = (span - axis * height).norm();
         if !height.is_finite()
             || height <= 0.0
             || !offset.is_finite()
@@ -131,8 +131,8 @@ impl CylinderFit {
             max_ring_step = max_ring_step.max(ring_max_step(positions, cycle, center, axis)?);
             for &id in cycle {
                 let delta = positions[id] - lower_center;
-                let radial = delta - axis * delta.dot(axis);
-                let residual = (radial.magnitude() - radius).abs();
+                let radial = delta - axis * delta.dot(&axis);
+                let residual = (radial.norm() - radius).abs();
                 if !residual.is_finite() || residual > options.max_radial_residual {
                     return None;
                 }
@@ -140,8 +140,8 @@ impl CylinderFit {
             }
         }
         let delta = positions[cycles[0][0]] - lower_center;
-        let radial = delta - axis * delta.dot(axis);
-        let length = radial.magnitude();
+        let radial = delta - axis * delta.dot(&axis);
+        let length = radial.norm();
         if !length.is_finite() || length <= 0.0 {
             return None;
         }
@@ -158,7 +158,7 @@ impl CylinderFit {
     }
 
     pub(super) fn cap_offset(&self) -> f64 {
-        (self.centers[1] - self.centers[0] - self.axis * self.height).magnitude()
+        (self.centers[1] - self.centers[0] - self.axis * self.height).norm()
     }
 
     /// Bound missing circular cap arcs separately from filled wall facets.
@@ -206,7 +206,7 @@ impl CylinderFit {
             centroid += radial;
             points.push(point);
         }
-        let facing = polygon.normal.dot(centroid);
+        let facing = polygon.normal.dot(&centroid);
         if !facing.is_finite() || facing == 0.0 || facing.is_sign_positive() != outward {
             return None;
         }
@@ -228,7 +228,7 @@ impl CylinderFit {
         let mut max_radial = 0.0_f64;
         for &id in patch.boundary_loops.iter().flatten() {
             let (_, radial) = profile.sample(*positions.get(id)?);
-            let residual = (radial.magnitude() - self.radius).abs();
+            let residual = (radial.norm() - self.radius).abs();
             if !residual.is_finite() || residual > options.max_radial_residual {
                 return None;
             }
@@ -328,9 +328,9 @@ fn ring_max_step(
     for i in 0..ids.len() {
         let a = positions[ids[i]] - center;
         let b = positions[ids[(i + 1) % ids.len()]] - center;
-        let ra = a - axis * a.dot(axis);
-        let rb = b - axis * b.dot(axis);
-        let step = axis.dot(ra.cross(rb)).atan2(ra.dot(rb));
+        let ra = a - axis * a.dot(&axis);
+        let rb = b - axis * b.dot(&axis);
+        let step = axis.dot(&ra.cross(&rb)).atan2(ra.dot(&rb));
         if !step.is_finite() || step == 0.0 || step.abs() >= FRAC_PI_2 {
             return None;
         }
@@ -415,8 +415,8 @@ fn disk_cap_deviation(
         for &face_id in &source.planar.patches[index].source_face_indices {
             for &vertex in &source.polygons[face_id].vertices {
                 let delta = source.planar.canonical_positions[vertex] - center;
-                let axial = delta.dot(fit.axis).abs();
-                let transverse = (delta - fit.axis * delta.dot(fit.axis)).magnitude();
+                let axial = delta.dot(&fit.axis).abs();
+                let transverse = (delta - fit.axis * delta.dot(&fit.axis)).norm();
                 let overhang = (transverse - fit.radius).max(0.0);
                 if !axial.is_finite()
                     || !overhang.is_finite()

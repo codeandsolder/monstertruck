@@ -135,9 +135,9 @@ fn repo_fixtures() -> Vec<PathBuf> {
 // ------------------------------------------------------------ surface class
 
 /// The surface classes the census reports on, named as the STEP entity is
-/// named. `Dummy` carries the entity name verbatim for records the table's
+/// named. `OpaqueEntity` carries the entity name verbatim for records the table's
 /// `push_instance` did not recognise (its `_ =>` arm files them under
-/// `Table::dummy`), which is where an unmodelled subtype ends up.
+/// `Table::opaque`), which is where an unmodelled subtype ends up.
 ///
 /// `DEGENERATE_TOROIDAL_SURFACE` used to be the one surface class in that state.
 /// Since spec 011 T1 it has a schema variant and a table map, so it reports as
@@ -214,16 +214,11 @@ fn typed_class(table: &Table, id: u64) -> Option<&'static str> {
         .map(|(name, _)| name)
 }
 
-/// `Table::dummy` stores `format!("{record:?}")`, whose derived `Debug` puts the
-/// entity name in the first quoted field. Extracting it is a diagnostic
-/// convenience, not a contract -- an unparseable shape degrades to `?`.
-fn unrecognised_name(record: &str) -> String { record.split('"').nth(1).unwrap_or("?").to_owned() }
-
 fn class_of(table: &Table, id: u64) -> Class {
     typed_class(table, id).map_or_else(
         || {
-            table.dummy.get(&id).map_or(Class::Absent, |d| {
-                Class::Unrecognised(unrecognised_name(&d.record))
+            table.opaque.get(&id).map_or(Class::Absent, |d| {
+                Class::Unrecognised(d.entity_type.clone())
             })
         },
         Class::Typed,
@@ -914,7 +909,7 @@ ENDSEC;
 /// whose surface is a `DEGENERATE_TOROIDAL_SURFACE`? This pins the answer without
 /// needing the corpus.
 ///
-/// Before T1 (measured 2026-07-29): the record fell into `Table::dummy` because
+/// Before T1 (measured 2026-07-29): the record fell into `Table::opaque` because
 /// `ElementarySurfaceAny` had no variant for the subtype, and resolving the face
 /// refused with `Lookup failed for #5` -- typed, but naming a lookup miss rather
 /// than the class or the reason.
@@ -923,7 +918,7 @@ ENDSEC;
 /// torus, but:
 ///
 /// 1. the record deserializes into its OWN table map, name and all five
-///    attributes intact -- nothing lands in `dummy`;
+///    attributes intact -- nothing lands in `opaque`;
 /// 2. it is NOT in `toroidal_surface`. If it ever were, the degenerate
 ///    parameterisation would be silently reinterpreted as a plain torus, which
 ///    is a silent-WRONG, strictly worse than losing the face;
@@ -936,14 +931,14 @@ fn degenerate_toroidal_surface_is_refused_typed_not_mistaken_for_a_torus() {
     let section = DataSection::from_str(TORUS_DIFFERENTIAL).expect("the DATA section must parse");
     let table = Table::from_data_section(&section);
 
-    // 1. The record reached the table as a named class, not as a dummy.
+    // 1. The record reached the table as a named class, not as a opaque.
     assert!(
         table.degenerate_toroidal_surface.contains_key(&5),
         "#5 must deserialize into Table::degenerate_toroidal_surface",
     );
     assert!(
-        !table.dummy.contains_key(&5),
-        "a schema entity must not fall into Table::dummy any more",
+        !table.opaque.contains_key(&5),
+        "a schema entity must not fall into Table::opaque any more",
     );
 
     // 2. It was NOT absorbed as a plain torus.

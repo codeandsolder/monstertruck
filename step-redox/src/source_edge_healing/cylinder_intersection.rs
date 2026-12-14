@@ -10,14 +10,14 @@ use super::{
 use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::source_edge_locus::StepEdge;
 use crate::step_entities::named_entity_parameters;
-use crate::step_graph::build_index;
 use anyhow::{Context, Result, bail};
 use monstertruck_geometry::analytic_cylinder_intersection::{
     BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc,
 };
-use monstertruck_geometry::prelude::{InnerSpace, NurbsCurve, Point3, Vector3, Vector4};
+use monstertruck_geometry::prelude::{NurbsCurve, Point3, Vector3, Vector4};
 use monstertruck_io::step::load::units::source_solid_length_scale_mm;
 use serde::Serialize;
+use step_p21::graph::build_index;
 
 #[derive(Clone, Copy)]
 pub struct CylinderHealingRequest<'a> {
@@ -137,14 +137,14 @@ fn directed_vertex_residuals(
         endpoints.reverse();
     }
     let residual = [
-        (endpoints[0] - point3(topology.start, scale)).magnitude(),
-        (endpoints[1] - point3(topology.end, scale)).magnitude(),
+        (endpoints[0] - point3(topology.start, scale)).norm(),
+        (endpoints[1] - point3(topology.end, scale)).norm(),
     ];
     if !residual
         .iter()
         .all(|value| value.is_finite() && *value <= tolerance)
         || topology.start_vertex_id == topology.end_vertex_id
-        || (point3(topology.start, scale) - point3(topology.end, scale)).magnitude() <= tolerance
+        || (point3(topology.start, scale) - point3(topology.end, scale)).norm() <= tolerance
     {
         bail!("curve does not match distinct authored directed vertices");
     }

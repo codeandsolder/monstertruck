@@ -62,7 +62,7 @@ pub fn declared_source_uncertainty_by_representation_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::{build_index, entity_id, simple_record};
+    use step_p21::graph::{build_index, entity_id, simple_record};
     #[test]
     fn reads_representation_length_uncertainty_without_an_upper_cap() -> anyhow::Result<()> {
         fn tolerance_from(text: &str) -> anyhow::Result<(Option<f64>, f64)> {

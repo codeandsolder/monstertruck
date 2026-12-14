@@ -63,8 +63,8 @@ pub(super) fn restrict_curve(
             }
             let end_control = *controls.last()?;
             let first = poles[0];
-            let scale = end_control.magnitude().max(first.magnitude()).max(1.0);
-            if (end_control - first).magnitude() > 1024.0 * f64::EPSILON * scale {
+            let scale = end_control.norm().max(first.norm()).max(1.0);
+            if (end_control - first).norm() > 1024.0 * f64::EPSILON * scale {
                 return None;
             }
             poles.remove(0);
@@ -91,7 +91,7 @@ pub(super) struct Vertices {
 
 impl Vertices {
     pub fn new(domain: &Domain) -> Option<Self> {
-        let scale = domain.motion.origin().to_vec().magnitude().max(
+        let scale = domain.motion.origin().coords.norm().max(
             domain
                 .stock
                 .iter()

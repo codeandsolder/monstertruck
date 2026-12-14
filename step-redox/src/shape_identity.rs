@@ -3,12 +3,12 @@ use crate::numeric::{exact_usize_to_f64, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, closure_from, named_entity_parameters, nth_entity_ref, number,
 };
-use crate::step_graph::{entity_ref_value, indexed_entity, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use monstertruck_io::step::load::source::EntityRecords;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::graph::EntityRecords;
+use step_p21::graph::{entity_ref_value, indexed_entity, simple_record};
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ShapeKey {
@@ -899,6 +899,7 @@ fn support_param_signature(
             )?
         )),
         Parameter::NotProvided => Some("$".to_string()),
+        Parameter::Binary(value) => Some(format!("B{value}")),
         Parameter::Omitted => Some("*".to_string()),
     }
 }
@@ -1170,7 +1171,7 @@ mod surface_curve_tests {
         let input = include_bytes!("../validation/fixtures/boundary_boss_extrusion.step");
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let signature = |id| {
             support_entity_signature(id, entities, &index, [0.0; 3], 0, &mut HashSet::new(), 0)
                 .ok_or_else(|| anyhow::anyhow!("missing support signature for #{id}"))

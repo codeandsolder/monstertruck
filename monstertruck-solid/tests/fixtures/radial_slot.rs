@@ -32,7 +32,7 @@ pub fn operands() -> Result<(Solid, Solid)> {
     let shell = builder::revolve_wire(
         &profile,
         Point3::new(AXIS_X, AXIS_Y, 0.),
-        Vector3::unit_z(),
+        Vector3::z(),
         builder::SweepAngle::Closed,
         2,
     )?;

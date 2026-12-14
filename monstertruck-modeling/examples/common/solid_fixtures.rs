@@ -2,7 +2,7 @@
 //! JSON, imported model, external corpus, or Boolean solver is required.
 use anyhow::{Result, ensure};
 use monstertruck_modeling::{
-    BoundingBox, EuclideanSpace, Point3, Solid, Vector3, Wire, builder, primitive, profile,
+    BoundingBox, Point3, Solid, Vector3, Wire, builder, primitive, profile,
 };
 
 #[path = "sphere.rs"]
@@ -32,9 +32,9 @@ fn plate_with_round_hole() -> Result<Solid> {
         .into();
     let center = Point3::new(-0.15, 0.1, 0.);
     let hole: Wire = primitive::circle(
-        center + Vector3::unit_x() * 0.35,
+        center + Vector3::x() * 0.35,
         center,
-        Vector3::unit_z(),
+        Vector3::z(),
         4,
     );
     Ok(profile::solid_from_planar_profile(
@@ -62,7 +62,7 @@ fn turned_shoulder() -> Result<Solid> {
     let shell = builder::revolve_wire(
         &wire,
         Point3::origin(),
-        Vector3::unit_z(),
+        Vector3::z(),
         builder::SweepAngle::Closed,
         2,
     )?;

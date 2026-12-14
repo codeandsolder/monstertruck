@@ -259,7 +259,7 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
                     .sqrt()
             };
             max_xyz_error = max_xyz_error.max(norm(&delta[..3])?.hi);
-            max_w_error = max_w_error.max(delta[3].magnitude());
+            max_w_error = max_w_error.max(delta[3].norm());
             let position = [
                 Interval::point(pole[0]).checked_div(Interval::point(pole[3]))?,
                 Interval::point(pole[1]).checked_div(Interval::point(pole[3]))?,
@@ -1489,7 +1489,7 @@ mod tests {
         let diagnostic = super::super::analytic_boundary_diagnostic(
             id,
             &exchange.data[0].entities,
-            &crate::step_graph::build_index(&exchange.data[0].entities),
+            &step_p21::graph::build_index(&exchange.data[0].entities),
         );
         let signature = diagnostic
             .signature
@@ -1925,13 +1925,13 @@ mod tests {
     /// Change the plane carrier spelling without touching the source trims.
     fn rechart_planes_as_native_sweeps(entities: &mut Vec<EntityInstance>) -> Result<usize> {
         use crate::step_entities::{entity_ref, named_entity_parameters, push_point, push_simple};
-        use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
+        use step_p21::graph::{build_index, entity_id, entity_ref_value, simple_record_mut};
         use step_p21::ast::Parameter;
         let index = build_index(entities);
         let plane_ids = entities
             .iter()
             .filter_map(|entity| {
-                crate::step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_some_and(|record| record.name == "PLANE")
                     .then_some(entity_id(entity))
             })
@@ -2022,7 +2022,7 @@ mod tests {
 
     #[test]
     fn authored_native_sweep_carriers_recover_planar_and_curved_geometry() -> Result<()> {
-        use crate::step_graph::build_index;
+        use step_p21::graph::build_index;
         use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
             crate::test_fixtures::BATCHED_SPLINE_RELIEFS,

@@ -79,7 +79,7 @@ pub fn reconcile_strip_face_senses(
     let mut reconciled = entities.to_vec();
     for repair in &repairs {
         let EntityInstance::Simple { record, .. } =
-            crate::step_graph::indexed_entity_mut(repair.face_id, &mut reconciled, index)?
+            step_p21::graph::indexed_entity_mut(repair.face_id, &mut reconciled, index)?
         else {
             return None;
         };
@@ -122,9 +122,9 @@ pub fn reconcile_strip_face_senses(
 mod tests {
     use super::*;
     use crate::boundary_proof::analytic_boundary_diagnostic;
-    use crate::step_graph::{build_index, simple_record_mut};
     use anyhow::{Context, Result};
     use monstertruck_io::step::load::ParsedStepSource;
+    use step_p21::graph::{build_index, simple_record_mut};
 
     use crate::test_fixtures::{BATCHED_SPLINE_RELIEFS, contradictory_strip_senses};
 

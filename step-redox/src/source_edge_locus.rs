@@ -9,13 +9,13 @@ use monstertruck_io::step::load::StepModelSpace;
 
 use crate::brep::{self, BSplineSupport, CurveSupport, LineSupport};
 use crate::step_entities::{named_entity_parameters, vertex_point};
-use crate::step_graph::{build_index, entity_ref_value};
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_plane_deviation::{
     PlaneDirectedSeparationBounds, bound_nurbs_curves_separation_by_plane,
 };
 use monstertruck_geometry::prelude::{BoundedCurve, NurbsCurve, Point3, Vector3, Vector4};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::{build_index, entity_ref_value};
 
 /// Raw STEP edge identity in its own DATA section.
 #[derive(Clone, Copy)]
@@ -696,7 +696,7 @@ mod tests {
         // zero-length edge. Its full excursion is no longer admissible.
         let entities = &mut source.data[0].entities;
         let index = build_index(entities);
-        let record = crate::step_graph::simple_record_mut(&mut entities[index[&case.edge_id]])
+        let record = step_p21::graph::simple_record_mut(&mut entities[index[&case.edge_id]])
             .context("authored edge")?;
         let step_p21::ast::Parameter::List(params) = &mut record.parameter else {
             bail!("expected edge parameters");
@@ -935,8 +935,8 @@ fn audited_carrier(
     entities: &[EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
 ) -> Result<Option<AuditedCarrier>> {
-    let name = crate::step_graph::indexed_entity(surface_id, entities, index)
-        .and_then(crate::step_graph::simple_record)
+    let name = step_p21::graph::indexed_entity(surface_id, entities, index)
+        .and_then(step_p21::graph::simple_record)
         .map(|record| record.name.as_str());
     let carrier = match name {
         Some("PLANE" | "CYLINDRICAL_SURFACE" | "CONICAL_SURFACE") => {

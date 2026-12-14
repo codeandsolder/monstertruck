@@ -6,7 +6,6 @@ use crate::math3::dot;
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::solid_extrusions::RecoveredSolidExtrusion;
 use crate::solid_lofts::RuledEndExtension;
-use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::ParsedStepSource;
@@ -15,6 +14,7 @@ use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
+use step_p21::graph::{build_index, entity_id, simple_record};
 
 mod cap_assembly;
 mod cap_cover;

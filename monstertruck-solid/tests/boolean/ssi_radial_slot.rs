@@ -113,7 +113,7 @@ fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
                 anyhow::anyhow!("slot-root seam lacks a complete rational representation")
             })?);
         let center = Point3::new(source_axis_xy.0, source_axis_xy.1, source_root_z);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let plane = AnalyticSupport::Plane {
             origin: center,
             normal: axis,

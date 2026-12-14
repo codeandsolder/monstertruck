@@ -641,7 +641,7 @@ mod tests {
         let mut edited = result.edited;
         kernel.normalize_edited_source(&mut edited)?;
         let entities = &document.as_ref().data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let proof = crate::cad_recovery::SourceRecovery::from_physical(
             source.id, entities, &index, &kernel,
         )
@@ -794,9 +794,9 @@ mod tests {
             .entities
             .iter()
             .filter_map(|entity| {
-                crate::step_graph::simple_record(entity)
+                step_p21::graph::simple_record(entity)
                     .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
-                    .then_some(crate::step_graph::entity_id(entity))
+                    .then_some(step_p21::graph::entity_id(entity))
             })
             .collect::<Vec<_>>();
         let [id] = solids.as_slice() else {

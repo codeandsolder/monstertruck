@@ -9,12 +9,12 @@ use super::{
 use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math3::{add, scale};
 use crate::periodic_chains::PeriodicChainPattern;
-use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
 use anyhow::{Result, anyhow, bail};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::{ReferenceGraph, build_index, entity_ref_value};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PeriodicChainResizeStats {

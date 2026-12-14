@@ -43,16 +43,16 @@ fn cylinder(
 fn displaced_crossing_cylinders_close_both_exact_interfaces() -> Result<()> {
     let source = cylinder(
         Point3::origin(),
-        Vector3::unit_z(),
-        Vector3::unit_x(),
+        Vector3::z(),
+        Vector3::x(),
         HOST_RADIUS,
         HOST_HEIGHT,
     )?;
     let cut_center = Point3::new(0., CUT_Y, CUT_Z);
     let cutter = cylinder(
         cut_center,
-        Vector3::unit_x(),
-        Vector3::unit_y(),
+        Vector3::x(),
+        Vector3::y(),
         CUT_RADIUS,
         CUT_LENGTH,
     )?;
@@ -71,12 +71,12 @@ fn certify_crossings(result: &Solid, cut_center: Point3) -> Result<()> {
     let supports = [
         AnalyticSupport::Cylinder {
             origin: Point3::origin(),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius: HOST_RADIUS,
         },
         AnalyticSupport::Cylinder {
             origin: cut_center,
-            axis: Vector3::unit_x(),
+            axis: Vector3::x(),
             radius: CUT_RADIUS,
         },
     ];

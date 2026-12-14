@@ -5,16 +5,16 @@ use crate::step_entities::{
     enumeration_bool as parse_enumeration_bool, finite_numeric_list, named_entity_parameters,
     normalized_expanded_knots, number, positive_integer_list, vertex_point as parse_vertex_point,
 };
-use crate::step_graph::{entity_ref_value, indexed_entity, simple_record, simple_record_mut};
 use crate::surface_recovery;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::source::EntityRecords;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
+use step_p21::graph::EntityRecords;
+use step_p21::graph::{entity_ref_value, indexed_entity, simple_record, simple_record_mut};
 
 const DIRECTION_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction;
 
@@ -481,7 +481,7 @@ pub fn manifold_solid_ids(entities: &(impl EntityRecords + ?Sized)) -> Vec<u64> 
         .iter()
         .filter_map(|entity| {
             let record = simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then_some(crate::step_graph::entity_id(entity))
+            (record.name == "MANIFOLD_SOLID_BREP").then_some(step_p21::graph::entity_id(entity))
         })
         .collect()
 }
@@ -1453,7 +1453,7 @@ pub fn toggle_tf(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::entity_id;
+    use step_p21::graph::entity_id;
 
     #[test]
     fn source_face_and_shell_reads_reject_stale_indices() -> anyhow::Result<()> {
@@ -1463,7 +1463,7 @@ mod tests {
             "#3=ADVANCED_FACE('',(),#5,.T.);".parse()?,
             "#4=ADVANCED_FACE('',(),#6,.T.);".parse()?,
         ];
-        let mut index = crate::step_graph::build_index(&entities);
+        let mut index = step_p21::graph::build_index(&entities);
         assert_eq!(face_surface(3, &entities, &index), Some(5));
         assert_eq!(
             strict_closed_shell_faces(1, &entities, &index).ok(),
@@ -1530,7 +1530,7 @@ mod tests {
             params[3] = Parameter::Real(45.);
             cone_ids.push(id);
         }
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
         let space = units.model_space(solid_id)?;
         assert_eq!(cone_ids.len(), 4);
@@ -1606,7 +1606,7 @@ END-ISO-10303-21;
         );
         let exchange = step_p21::parser::parse(&source)?;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let space = StepModelSpace::new(10.).ok_or_else(|| anyhow::anyhow!("valid scale"))?;
         let read = |id| surface_support(id, entities, &index, 0.01, space);
         let SurfaceSupport::LinearExtrusion(surface) = read(7) else {
@@ -1641,7 +1641,7 @@ END-ISO-10303-21;
         );
         let exchange = step_p21::parser::parse(&source)?;
         let entities = &exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         for curve_id in [3, 4, 5] {
             let CurveSupport::BSpline(curve) =
                 curve_support(curve_id, entities, &index, StepModelSpace::AUTHORED)
