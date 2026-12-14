@@ -148,12 +148,14 @@ impl ScrewStripKey {
                         if first_pole.w <= 0. || second_pole.w <= 0. {
                             return None;
                         }
-                        let first_position = first_pole.truncate() / first_pole.w;
-                        let second_position = second_pole.truncate() / second_pole.w;
-                        pole_error = pole_error.max((first_position - second_position).magnitude());
+                        let first_position =
+                            first_pole.fixed_rows::<3>(0).into_owned() / first_pole.w;
+                        let second_position =
+                            second_pole.fixed_rows::<3>(0).into_owned() / second_pole.w;
+                        pole_error = pole_error.max((first_position - second_position).norm());
                         extent = extent
-                            .max(first_position.magnitude())
-                            .max(second_position.magnitude());
+                            .max(first_position.norm())
+                            .max(second_position.norm());
                         let ratio = second_pole.w / first_pole.w;
                         lo = lo.min(ratio);
                         hi = hi.max(ratio);

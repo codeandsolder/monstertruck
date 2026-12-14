@@ -4,8 +4,7 @@
 //! topological endpoints must never trigger a new three-point circle fit.
 
 use crate::prelude::{
-    BsplineCurve, EuclideanSpace, InnerSpace, KnotVector, Matrix4, NurbsCurve, Point3, Vector3,
-    Vector4,
+    AffinePoint, BsplineCurve, KnotVector, Matrix4, NurbsCurve, Point3, Vector3, Vector4,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -46,15 +45,15 @@ pub fn arc_through_three_points(
     }
     let first_unit = first / first_length;
     let second_unit = second / second_length;
-    let normal = second_unit.cross(first_unit);
-    let sine_squared = normal.magnitude2();
+    let normal = second_unit.cross(&first_unit);
+    let sine_squared = normal.norm_squared();
     if !sine_squared.is_finite() || sine_squared <= f64::EPSILON {
         return None;
     }
     let sine = sine_squared.sqrt();
-    let cosine = first_unit.dot(second_unit);
+    let cosine = first_unit.dot(&second_unit);
     let axis = normal / sine;
-    let transverse = first_unit.cross(axis);
+    let transverse = first_unit.cross(&axis);
     let first_half = first_length * 0.5;
     let offset = (-cosine).mul_add(first_half, second_length * 0.5) / sine;
     let center = transit + (first_unit * first_half + transverse * offset);
@@ -79,14 +78,14 @@ pub fn arc_through_three_points(
 /// Shift the axial origin onto the start point's plane.
 #[must_use = "Apply the returned circular frame to the unit curve."]
 pub fn circle_arc_transform(start: Point3, center: Point3, axis: Vector3) -> Matrix4 {
-    let center = center + axis.dot(start - center) * axis;
+    let center = center + axis.dot(&(start - center)) * axis;
     let radial = start - center;
-    Matrix4::from_cols(
-        radial.extend(0.0),
-        axis.cross(radial).extend(0.0),
-        axis.extend(0.0),
+    Matrix4::from_columns(&[
+        radial.push(0.0),
+        axis.cross(&radial).push(0.0),
+        axis.push(0.0),
         center.to_homogeneous(),
-    )
+    ])
 }
 
 /// Construct a directed circular arc or its nonsingular affine image.
@@ -104,8 +103,8 @@ pub fn affine_arc(
     if !sweep.is_finite()
         || sweep == 0.0
         || sweep.abs() > TAU
-        || !x.cross(y).magnitude2().is_finite()
-        || x.cross(y).magnitude2() <= 0.0
+        || !x.cross(&y).norm_squared().is_finite()
+        || x.cross(&y).norm_squared() <= 0.0
     {
         return None;
     }
@@ -116,9 +115,10 @@ pub fn affine_arc(
             BsplineCurve::new(
                 KnotVector::bezier_knot(2),
                 vec![
-                    (origin.to_vec() + x).extend(1.0),
-                    (origin.to_vec() * cos_half + x * cos_half + y * sin_half).extend(cos_half),
-                    (origin.to_vec() + x * cos + y * sin).extend(1.0),
+                    (origin.position_vector() + x).push(1.0),
+                    (origin.position_vector() * cos_half + x * cos_half + y * sin_half)
+                        .push(cos_half),
+                    (origin.position_vector() + x * cos + y * sin).push(1.0),
                 ],
             )
             .ok()?,
@@ -139,8 +139,8 @@ pub fn affine_arc(
     let weight = (0.5 * step).cos();
     let control = |angle: f64, w: f64| {
         let (sin, cos) = angle.sin_cos();
-        let h = origin.to_vec() * w + x * cos + y * sin;
-        h.extend(w)
+        let h = origin.position_vector() * w + x * cos + y * sin;
+        h.push(w)
     };
     let mut controls = vec![control(0.0, 1.0)];
     let mut knots = vec![0.0; 3];

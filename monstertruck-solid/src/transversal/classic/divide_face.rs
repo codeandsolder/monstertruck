@@ -28,12 +28,12 @@ where
 {
     let hint = hint.map(|uv| (uv.x, uv.y));
     if let Some(parameter) = surface.search_parameter(point, hint, 100) {
-        return Some(parameter.into());
+        return Some(Point2::new(parameter.0, parameter.1));
     }
 
     let accept_nearest = |parameter: (f64, f64)| {
         let projected = surface.evaluate(parameter.0, parameter.1);
-        (projected.distance2(point).sqrt() <= tol).then(|| parameter.into())
+        (projected.distance2(point).sqrt() <= tol).then(|| Point2::new(parameter.0, parameter.1))
     };
 
     if let Some(parameter) = surface.search_nearest_parameter(point, hint, 100)
@@ -44,7 +44,7 @@ where
 
     if hint.is_some() {
         if let Some(parameter) = surface.search_parameter(point, None, 100) {
-            return Some(parameter.into());
+            return Some(Point2::new(parameter.0, parameter.1));
         }
         if let Some(parameter) = surface.search_nearest_parameter(point, None, 100)
             && let Some(parameter) = accept_nearest(parameter)
@@ -71,9 +71,9 @@ pub(super) fn reconcile_local_wire_uv_closure(
     let first = uv[0];
     let last_index = uv.len() - 1;
     let last = uv[last_index];
-    let gap = (first - last).magnitude2();
-    let first_step = (uv[1] - first).magnitude2();
-    let last_step = (uv[last_index - 1] - last).magnitude2();
+    let gap = (first - last).norm_squared();
+    let first_step = (uv[1] - first).norm_squared();
+    let last_step = (uv[last_index - 1] - last).norm_squared();
     // Reconcile only a local inverse-map discrepancy. A wire which winds
     // around a periodic surface can legitimately start/end at parameter
     // coordinates a whole period apart despite sharing its 3D vertex.
@@ -258,7 +258,7 @@ fn polyline_interior_candidates(
         let a = points[index];
         let b = points[(index + 1) % points.len()];
         let edge = b - a;
-        let length = edge.magnitude();
+        let length = edge.norm();
         if !length.is_finite() || length <= 0.0 {
             continue;
         }
@@ -399,13 +399,13 @@ where
             .filter(|(_, uv)| {
                 chosen
                     .iter()
-                    .all(|p| (*p - *uv).magnitude2() > f64::EPSILON)
+                    .all(|p| (*p - *uv).norm_squared() > f64::EPSILON)
             })
             .max_by(|(clear0, p0), (clear1, p1)| {
                 let score = |clearance: &f64, point: &Point2| {
                     let distance = chosen
                         .iter()
-                        .map(|p| (*p - *point).magnitude2())
+                        .map(|p| (*p - *point).norm_squared())
                         .fold(f64::INFINITY, f64::min);
                     clearance.min(distance)
                 };
@@ -1180,7 +1180,7 @@ mod tests {
 
         let samples =
             sample_points_on_region(&[boundary], &Plane::xy(), 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(samples.iter().all(|point| {
             point.x >= 0.0
                 && point.x <= 4.0

@@ -10,7 +10,7 @@ use super::{
     ShapeOpsCurve, ShapeOpsSurface, Shell, SnapCurveEndpoints, Vector4, Vertex, VertexId, Wire,
     conversion, faces_classification,
 };
-use monstertruck_core::{cgmath64::MetricSpace, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
+use monstertruck_core::{math::MetricSpace, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
 use monstertruck_topology::GeometryAccess;
 use std::{cmp::Ordering, collections::BTreeMap};
 
@@ -86,7 +86,7 @@ impl PartialOrd for SpatialX {
 impl Ord for SpatialX {
     fn cmp(&self, other: &Self) -> Ordering { self.0.total_cmp(&other.0) }
 }
-const fn finite_point(point: Point3) -> bool {
+fn finite_point(point: Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
@@ -280,21 +280,25 @@ impl<C: ShapeOpsCurve<S>, S: ShapeOpsSurface> WeldContext<C, S> {
         if !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
             return None;
         }
-        let parameter_on_curve = |point: Point3| {
-            curve
-                .search_parameter(point, None, 100)
-                .or_else(|| curve.search_nearest_parameter(point, None, 100))
-                .and_then(|seed| {
-                    super::curve_refinement::point_parameter(
-                        curve,
-                        point,
-                        seed,
-                        self.tolerances.length,
-                    )
-                })
-                .filter(|&parameter| {
-                    parameter.is_finite()
-                        && curve.evaluate(parameter).distance(point) <= self.tolerances.length
+        // The curve and numerical chart remain immutable throughout this
+        // split search. Distinct source vertices, explicit nodes and edge
+        // midpoints may share exact coordinates; memoize both hits and misses.
+        let mut projected_points = HashMap::<[u64; 3], Option<f64>>::default();
+        let tolerance = self.tolerances.length;
+        let mut parameter_on_curve = |point: Point3| {
+            *projected_points
+                .entry([point.x.to_bits(), point.y.to_bits(), point.z.to_bits()])
+                .or_insert_with(|| {
+                    curve
+                        .search_parameter(point, None, 100)
+                        .or_else(|| curve.search_nearest_parameter(point, None, 100))
+                        .and_then(|seed| {
+                            super::curve_refinement::point_parameter(curve, point, seed, tolerance)
+                        })
+                        .filter(|&parameter| {
+                            parameter.is_finite()
+                                && curve.evaluate(parameter).distance(point) <= tolerance
+                        })
                 })
         };
         let projection_pad =
@@ -598,7 +602,7 @@ fn weld_coincident_topology<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 #[cfg(test)]
 mod weld_tests {
     use super::*;
-    use monstertruck_core::cgmath64::EuclideanSpace;
+
     use monstertruck_core::tolerance::{KERNEL_EPSILON, Tolerance};
     use monstertruck_geometry::prelude::{BsplineCurve, KnotVector, Line, Plane};
     use monstertruck_modeling::{Curve, Surface};

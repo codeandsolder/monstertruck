@@ -10,7 +10,7 @@ pub fn circle_arc(
     point: Point3,
     origin: Point3,
     axis: Vector3,
-    angle: Rad<f64>,
+    angle: f64,
     (w0, w1): (f64, f64),
 ) -> NurbsCurve<Vector4> {
     let axis_trsf = circle_arc_transform(point, origin, axis);
@@ -28,10 +28,10 @@ pub fn circle_arc_by_three_points(
     if ![w0, w1].into_iter().all(|w| w.is_finite() && w > 0.0) {
         return None;
     }
-    let point0 = Point3::from_homogeneous(point0);
-    let point1 = Point3::from_homogeneous(point1);
+    let point0 = Point3::from_homogeneous(point0)?;
+    let point1 = Point3::from_homogeneous(point1)?;
     let arc = arc_through_three_points(point0, point1, transit)?;
-    let curve = circle_arc(point0, arc.center, arc.axis, Rad(arc.sweep), (w0, w1));
+    let curve = circle_arc(point0, arc.center, arc.axis, arc.sweep, (w0, w1));
     curve
         .control_points()
         .iter()
@@ -43,9 +43,9 @@ pub fn circle_arc_by_three_points(
         .then_some(curve)
 }
 
-fn unit_circle_arc(angle: Rad<f64>, w0: f64, w1: f64) -> NurbsCurve<Vector4> {
+fn unit_circle_arc(angle: f64, w0: f64, w1: f64) -> NurbsCurve<Vector4> {
     let p0 = Vector3::new(w0, 0.0, w0);
-    let p1 = Vector3::new(Rad::cos(angle), Rad::sin(angle), 1.0) * w1;
+    let p1 = Vector3::new(f64::cos(angle), f64::sin(angle), 1.0) * w1;
     let (sin_half, cos_half) = (angle / 2.0).sin_cos();
     let middle_weight = w0.sqrt() * w1.sqrt();
     let c = Vector3::new(
@@ -84,7 +84,7 @@ fn round_section_rejects_degenerate_contacts() {
 
 #[test]
 fn unit_circle_info() {
-    let uc = unit_circle_arc(Rad(PI), 1.0, 1.0);
+    let uc = unit_circle_arc(PI, 1.0, 1.0);
     assert_eq!(uc.knot_vector(), &unit_circle_knot_vec());
     assert_eq!(uc.control_points().len(), number_of_cpts_of_unit_circle());
 }
@@ -99,12 +99,12 @@ proptest::proptest! {
     ) {
         use proptest::prelude::*;
         const N: usize = 10;
-        let uc = unit_circle_arc(Rad(angle), w0, w1);
+        let uc = unit_circle_arc(angle, w0, w1);
         for i in 0..=N {
             let t = monstertruck_core::scalar::exact_usize_to_f64(i).expect("fixture integer is exactly representable") / monstertruck_core::scalar::exact_usize_to_f64(N).expect("fixture integer is exactly representable");
-            let p = uc.evaluate(t).to_vec();
+            let p = uc.evaluate(t).coords;
             let v = uc.derivative(t);
-            prop_assert_near!(p.magnitude2(), 1.0, "{w0} {w1} {p:?} {angle}");
+            prop_assert_near!(p.norm_squared(), 1.0, "{w0} {w1} {p:?} {angle}");
             prop_assert!(p.z.so_small2());
             prop_assert!(p.y.mul_add(-v.x, p.x * v.y) > 0.0, "minus area {:?}", uc.control_point(1));
         }
@@ -167,24 +167,15 @@ impl RelaySphere {
         flip_side: bool,
     ) -> Option<(Point3, Point3, Point3)> {
         let ((p, der), (p0, n0), (p1, n1)) = (point_on_curve, plane0, plane1);
-        let n = n0.cross(n1);
+        let n = n0.cross(&n1);
         // Which side of the edge the sphere sits on is keyed off the seam
         // direction relative to the surface normals; `flip_side` selects the
         // opposite solution for shells wound the other way (swapping the
         // faces cannot flip it: that negates both the cross product and
         // `der`, leaving the sign invariant).
         let orientation = if flip_side { -1.0 } else { 1.0 };
-        let sign = f64::signum(n.dot(der)) * orientation;
-        let mat = Matrix3::from_cols(n, n0, n1).transpose();
-        let vec = Vector3::new(
-            n.dot(p.to_vec()),
-            f64::mul_add(sign, -radius, n0.dot(p0.to_vec())),
-            f64::mul_add(sign, -radius, n1.dot(p1.to_vec())),
-        );
-        let center = Point3::from_vec(mat.invert()? * vec);
-        let q0 = center + sign * radius * n0;
-        let q1 = center + sign * radius * n1;
-        Some((center, q0, q1))
+        let sign = f64::signum(n.dot(&der)) * orientation;
+        monstertruck_core::tangent_sphere_contacts((p, n), [(p0, n0), (p1, n1)], sign * radius)
     }
 
     fn next_point(
@@ -195,15 +186,15 @@ impl RelaySphere {
         let first_tangent = surface.derivative_u(parameters.0, parameters.1);
         let second_tangent = surface.derivative_v(parameters.0, parameters.1);
         let displacement = points.1 - points.0;
-        let first_norm = first_tangent.dot(first_tangent);
-        let cross_term = first_tangent.dot(second_tangent);
-        let second_norm = second_tangent.dot(second_tangent);
+        let first_norm = first_tangent.dot(&first_tangent);
+        let cross_term = first_tangent.dot(&second_tangent);
+        let second_norm = second_tangent.dot(&second_tangent);
         let matrix = Matrix2::new(first_norm, cross_term, cross_term, second_norm);
         let projection = Vector2::new(
-            first_tangent.dot(displacement),
-            second_tangent.dot(displacement),
+            first_tangent.dot(&displacement),
+            second_tangent.dot(&displacement),
         );
-        let correction = matrix.invert()? * projection;
+        let correction = matrix.try_inverse()? * projection;
         let updated = (parameters.0 + correction.x, parameters.1 + correction.y);
         Some((surface.evaluate(updated.0, updated.1), updated))
     }
@@ -237,8 +228,8 @@ impl RelaySphere {
                 Self::contact_point((p, der), (p0, n0), (p1, n1), radius, flip_side)?;
             if p0.near(&q0) && p1.near(&q1) {
                 return Some(Self {
-                    contact0: (p0, (u0, v0).into()),
-                    contact1: (p1, (u1, v1).into()),
+                    contact0: (p0, Point2::new(u0, v0)),
+                    contact1: (p1, Point2::new(u1, v1)),
                     transit: center + radius * (p - center).normalize(),
                 });
             }
@@ -454,8 +445,8 @@ fn asymmetric_contact(
         return None;
     }
     Some(RelaySphere {
-        contact0: (contact0, parameter0.into()),
-        contact1: (contact1, parameter1.into()),
+        contact0: (contact0, Point2::new(parameter0.0, parameter0.1)),
+        contact1: (contact1, Point2::new(parameter1.0, parameter1.1)),
         transit: contact0.midpoint(contact1),
     })
 }
@@ -506,8 +497,8 @@ fn map_profile_to_3d(
     transit: Point3,
     profile: &BsplineCurve<Point2>,
 ) -> BsplineCurve<Vector4> {
-    let pt0 = Point3::from_homogeneous(*p0);
-    let pt1 = Point3::from_homogeneous(*p1);
+    let pt0 = (*p0).to_point();
+    let pt1 = (*p1).to_point();
     let mid = pt0.midpoint(pt1);
     let toward_transit = transit - mid;
     let cpts: Vec<Vector4> = profile

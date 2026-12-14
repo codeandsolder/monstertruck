@@ -61,8 +61,8 @@ impl TorusPlaneSection {
         major: f64,
         minor: f64,
     ) -> Option<Self> {
-        let al = axis.magnitude();
-        let nl = plane_normal.magnitude();
+        let al = axis.norm();
+        let nl = plane_normal.norm();
         if !([
             center.x,
             center.y,
@@ -86,16 +86,16 @@ impl TorusPlaneSection {
         }
         let axis = axis / al;
         let normal = plane_normal / nl;
-        let cosine = normal.dot(axis);
+        let cosine = normal.dot(&axis);
         let horizontal = normal - axis * cosine;
-        let horizontal_norm = horizontal.magnitude();
+        let horizontal_norm = horizontal.norm();
         if horizontal_norm <= f64::EPSILON {
             return None;
         }
-        let offset = (plane_origin - center).dot(normal) / horizontal_norm;
+        let offset = (plane_origin - center).dot(&normal) / horizontal_norm;
         let slope = -cosine / horizontal_norm;
         let normal = horizontal / horizontal_norm;
-        let transverse = axis.cross(normal).normalize();
+        let transverse = axis.cross(&normal).normalize();
         if !offset.is_finite()
             || !slope.is_finite()
             || major - offset.abs() <= minor * slope.hypot(1.0)
@@ -167,20 +167,20 @@ impl TorusPlaneSection {
             return None;
         }
         let y_delta = (rho_a + rho_b).mul_add(rho_delta, (x_a + x_b) * x_delta) / denominator;
-        let frame = (self.axis - other.axis).magnitude().mul_add(
+        let frame = (self.axis - other.axis).norm().mul_add(
             self.minor,
-            (self.transverse - other.transverse).magnitude().mul_add(
+            (self.transverse - other.transverse).norm().mul_add(
                 rho_a,
                 (self.normal - other.normal)
-                    .magnitude()
-                    .mul_add(x_a, (self.center - other.center).magnitude()),
+                    .norm()
+                    .mul_add(x_a, (self.center - other.center).norm()),
             ),
         );
         let scale = self
             .center
-            .to_vec()
-            .magnitude()
-            .max(other.center.to_vec().magnitude())
+            .coords
+            .norm()
+            .max(other.center.coords.norm())
             .max(rho_a)
             .max(rho_b)
             .max(x_a)
@@ -248,8 +248,8 @@ impl TorusPlaneSection {
             return None;
         }
         let end = start + sweep;
-        if (self.evaluate(start, positive_branch) - endpoints[0]).magnitude() > tolerance * 0.25
-            || (self.evaluate(end, positive_branch) - endpoints[1]).magnitude() > tolerance * 0.25
+        if (self.evaluate(start, positive_branch) - endpoints[0]).norm() > tolerance * 0.25
+            || (self.evaluate(end, positive_branch) - endpoints[1]).norm() > tolerance * 0.25
         {
             return None;
         }
@@ -341,8 +341,8 @@ impl TorusPlaneSection {
     #[must_use = "The chart proposal must identify a regular branch."]
     pub fn angle_and_branch(self, point: Point3) -> Option<(f64, bool)> {
         let p = point - self.center;
-        let y = p.dot(self.transverse);
-        let z = p.dot(self.axis);
+        let y = p.dot(&self.transverse);
+        let z = p.dot(&self.axis);
         let radial = self.slope.mul_add(z, self.offset).hypot(y) - self.major;
         (y.is_finite() && y != 0.0 && z.is_finite() && radial.is_finite() && radial.hypot(z) > 0.0)
             .then(|| (z.atan2(radial), y > 0.0))
@@ -613,16 +613,10 @@ mod tests {
     #[test]
     fn torus_section_certifies_both_branches_and_reversal() -> anyhow::Result<()> {
         let origin = Point3::new(0.075, 0.0, 0.0);
-        for normal in [Vector3::unit_x(), Vector3::new(1.0, 0.0, 0.4)] {
-            let chart = TorusPlaneSection::new(
-                Point3::origin(),
-                Vector3::unit_z(),
-                origin,
-                normal,
-                0.55,
-                0.2,
-            )
-            .ok_or_else(|| anyhow::anyhow!("valid chart"))?;
+        for normal in [Vector3::x(), Vector3::new(1.0, 0.0, 0.4)] {
+            let chart =
+                TorusPlaneSection::new(Point3::origin(), Vector3::z(), origin, normal, 0.55, 0.2)
+                    .ok_or_else(|| anyhow::anyhow!("valid chart"))?;
             // The polyline is an approximate source. Its complete segments,
             // not merely their vertices, must match the analytic branch.
             let n = 128;
@@ -634,7 +628,7 @@ mod tests {
                         })
                         .collect::<Vec<_>>();
                     for p in &points {
-                        assert!(((*p - origin).dot(normal)).abs() < 1e-12);
+                        assert!(((*p - origin).dot(&normal)).abs() < 1e-12);
                         let rho = p.x.hypot(p.y);
                         assert!(((rho - 0.55).hypot(p.z) - 0.2).abs() < 1e-12);
                     }
@@ -655,9 +649,9 @@ mod tests {
         assert!(
             TorusPlaneSection::new(
                 Point3::origin(),
-                Vector3::unit_z(),
+                Vector3::z(),
                 Point3::new(0.36, 0.0, 0.0),
-                Vector3::unit_x(),
+                Vector3::x(),
                 0.55,
                 0.2
             )
@@ -668,10 +662,10 @@ mod tests {
 
     #[test]
     fn constructs_nonradial_quarter_round_at_native_precision() -> anyhow::Result<()> {
-        for normal in [Vector3::unit_x(), Vector3::new(1., 0., 0.4)] {
+        for normal in [Vector3::x(), Vector3::new(1., 0., 0.4)] {
             let chart = TorusPlaneSection::new(
                 Point3::origin(),
-                Vector3::unit_z(),
+                Vector3::z(),
                 Point3::new(0.075, 0., 0.),
                 normal,
                 0.55,
@@ -694,14 +688,14 @@ mod tests {
                     assert!(proof.max_deviation_mm <= 1e-6);
                     assert_eq!(proof.positive_branch, branch);
                     assert!((proof.sweep_rad - sweep).abs() < 1e-8);
-                    assert!((rational.front() - ends[0]).magnitude() < 1e-12);
-                    assert!((rational.back() - ends[1]).magnitude() < 1e-12);
+                    assert!((rational.front() - ends[0]).norm() < 1e-12);
+                    assert!((rational.back() - ends[1]).norm() < 1e-12);
                     for i in 0..=32 {
                         let p = rational.evaluate(f64::from(i) / 32.);
                         assert!(((p.x.hypot(p.y) - 0.55).hypot(p.z) - 0.2).abs() < 1e-6);
                         assert!(
                             (p - Point3::new(0.075, 0., 0.))
-                                .dot(normal.normalize())
+                                .dot(&normal.normalize())
                                 .abs()
                                 < 1e-6
                         );
@@ -716,9 +710,9 @@ mod tests {
     fn axial_torus_section_rejects_branch_switch_and_retracing() -> anyhow::Result<()> {
         let chart = TorusPlaneSection::new(
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
             Point3::new(0.075, 0.0, 0.0),
-            Vector3::unit_x(),
+            Vector3::x(),
             0.55,
             0.2,
         )

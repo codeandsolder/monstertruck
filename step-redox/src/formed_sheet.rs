@@ -5,7 +5,6 @@ use crate::math3::{
 };
 use crate::numeric::{NUMERICAL_GEOMETRY_TOL_MM, exact_usize_to_f64};
 use crate::reduced_brep::ReducedSolid;
-use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -14,6 +13,7 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
+use step_p21::graph::build_index;
 
 mod reference_skin;
 #[cfg(test)]

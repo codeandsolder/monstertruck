@@ -4,11 +4,11 @@
 use super::{
     Axis1Placement, Axis1PlacementHolder, Axis2Placement3d, Axis2Placement3dHolder, BsplineSurface,
     CartesianPoint, CartesianPointHolder, Curve3D, CurveAny, CurveAnyHolder, Deserialize,
-    ElementarySurface, EuclideanSpace, Holder, InnerSpace, Invertible, KERNEL_EPSILON, KnotType,
-    KnotVector, Logical, Matrix4, NurbsSurface, Point3, Result, RevolutionSurface, Serialize,
-    Sphere, StepConvertingError, StepExtrusionSurface, StepModelSpace, StepRevolutionSurface,
-    Surface, SweepSurface, Table, Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom,
-    quasi_uniform_knots, step_geometry, uniform_knots,
+    ElementarySurface, Holder, Invertible, KERNEL_EPSILON, KnotType, KnotVector, Logical, Matrix4,
+    NurbsSurface, Point3, Result, RevolutionSurface, Serialize, Sphere, StepConvertingError,
+    StepExtrusionSurface, StepModelSpace, StepRevolutionSurface, Surface, SweepSurface, Table,
+    Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom, quasi_uniform_knots,
+    step_geometry, uniform_knots,
 };
 
 /// `surface`
@@ -61,7 +61,7 @@ pub enum ElementarySurfaceAny {
     #[holder(use_place_holder)]
     ToroidalSurface(Box<ToroidalSurface>),
     /// STEP's sheet-selecting degenerate torus subtype. Present so the record
-    /// deserializes into a named class instead of `Table::dummy`; true spindle
+    /// deserializes into a named class instead of `Table::opaque`; true spindle
     /// instances remain typed refusals until the selected sheet is represented.
     #[holder(use_place_holder)]
     DegenerateToroidalSurface(Box<DegenerateToroidalSurface>),
@@ -117,9 +117,9 @@ pub struct Plane {
 impl From<&Plane> for geom::Plane {
     fn from(plane: &Plane) -> Self {
         let mat = Matrix4::from(&plane.position);
-        let o = Point3::from_homogeneous(mat[3]);
-        let p = o + mat[0].truncate();
-        let q = o + mat[1].truncate();
+        let o = Point3::from(mat.fixed_view::<3, 1>(0, 3).into_owned());
+        let p = o + mat.fixed_view::<3, 1>(0, 0).into_owned();
+        let q = o + mat.fixed_view::<3, 1>(0, 1).into_owned();
         Self::new(o, p, q)
     }
 }
@@ -169,7 +169,7 @@ impl From<&CylindricalSurface> for step_geometry::CylindricalSurface {
                 Point3::new(cs.radius, 0.0, 1.0),
             ),
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         ))
         .transformed(mat);
         res.invert();
@@ -251,7 +251,7 @@ impl TryFrom<&ToroidalSurface> for step_geometry::ToroidalSurface {
 /// `major_radius < minor_radius`.
 ///
 /// The entity exists in the schema, so it deserializes here rather than falling
-/// into `Table::dummy`: a record that lands in `dummy` can only ever be refused
+/// into `Table::opaque`: a record that lands in `opaque` can only ever be refused
 /// as a lookup miss (`Lookup failed for #145`), which names neither the class nor
 /// the reason. Conversion keeps the subtype distinct so its selected-sheet
 /// semantics cannot silently become a full immersed torus.
@@ -339,11 +339,8 @@ impl ConicalSurface {
         let mat = Matrix4::from(&self.position);
         let p = Point3::new(self.radius, 0., 0.);
         let v = Vector3::new(semi_angle.tan(), 0., 1.);
-        let rev = RevolutionSurface::by_revolution(
-            geom::Line(p, p + v),
-            Point3::origin(),
-            Vector3::unit_z(),
-        );
+        let rev =
+            RevolutionSurface::by_revolution(geom::Line(p, p + v), Point3::origin(), Vector3::z());
         let mut processor = step_geometry::ConicalSurface::new(rev);
         processor.transform_by(mat);
         processor.invert();
@@ -375,6 +372,7 @@ impl TryFrom<&BsplineSurfaceAny> for Surface {
 
 /// `b_spline_surface_form`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BsplineSurfaceForm {
     PlaneSurf,
     CylindricalSurf,

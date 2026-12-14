@@ -1,5 +1,5 @@
-use crate::cgmath64::{Zero, cgmath};
-use cgmath::AbsDiffEq;
+use crate::math::Zero;
+use approx::AbsDiffEq;
 use std::fmt::Debug;
 
 /// Native parameter slack: relative drift over a span plus arithmetic

@@ -8,13 +8,13 @@ use crate::step_entities::{
     cartesian_point, entity_ref, number, patch_presentation_lists, push_point, push_simple,
     representation_items_and_context,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
-    indexed_entity_ordinal, simple_record,
-};
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
+    indexed_entity_ordinal, simple_record,
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct SphericalCapStats {
@@ -983,7 +983,7 @@ mod tests {
         assert!(retained.contains_key(&protected));
         assert!(!retained.contains_key(&features[1].faces[1]));
         for entity in &entities {
-            crate::step_graph::visit_entity_refs(entity, &mut |id| {
+            step_p21::graph::visit_entity_refs(entity, &mut |id| {
                 assert!(retained.contains_key(&id), "dangling reference {id}");
             });
         }

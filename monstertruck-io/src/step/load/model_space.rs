@@ -4,7 +4,7 @@
 //! the supporting surface of a parameter curve. Its UV curve and parameter
 //! domains stay authored. Never scale individual pcurve coordinates.
 
-use super::step_geometry::{EuclideanSpace, Matrix4, Point3, Transformed};
+use super::step_geometry::{Matrix4, Point3, Transformed};
 
 /// The positive uniform length scale of a source representation.
 /// All physical conversion within a single solid uses the same value.
@@ -71,10 +71,10 @@ impl StepModelSpace {
     }
 
     pub(super) fn point(self, point: Point3) -> Point3 {
-        Point3::from_vec(point.to_vec() * self.length_scale)
+        Point3::from(point.coords * self.length_scale)
     }
 
-    pub(super) fn matrix(self) -> Matrix4 { Matrix4::from_scale(self.length_scale) }
+    pub(super) fn matrix(self) -> Matrix4 { Matrix4::new_scaling(self.length_scale) }
 
     /// Transform resolved three-dimensional geometry without changing
     /// its parameterization, rational weights or dimensionless directions.

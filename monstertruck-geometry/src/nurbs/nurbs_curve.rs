@@ -1,7 +1,7 @@
 use super::{
-    Bound, Bounded, BoundedCurve, BoundingBox, BsplineCurve, Concat, ConcatError, ControlPoint,
-    CurveDerivatives, CurveParameter, Cut, Debug, Error, EuclideanSpace, HashGen, Homogeneous,
-    InnerSpace, Invertible, KnotVector, MetricSpace, NurbsCurve, Origin, ParameterDivision1D,
+    AffinePoint, Bound, Bounded, BoundedCurve, BoundingBox, BsplineCurve, Concat, ConcatError,
+    ControlPoint, CurveDerivatives, CurveParameter, Cut, Debug, Error, HashGen, Homogeneous,
+    InnerProduct, Invertible, KnotVector, MetricSpace, NurbsCurve, Origin, ParameterDivision1D,
     ParameterRange, ParameterTransform, ParametricCurve, Result, SearchNearestParameter,
     SearchParameter, SearchParameterHint1D, Tolerance, Transformed, algo, rational_derivative,
     search_curve_with_hint,
@@ -457,7 +457,7 @@ impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>>
     SearchNearestParameter<CurveParameter> for NurbsCurve<V>
 where
     V::Point: MetricSpace<Metric = f64>,
-    <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
+    <V::Point as AffinePoint>::Diff: InnerProduct + Tolerance,
 {
     type Point = V::Point;
     /// Searches the parameter `t` which minimize |self(t) - point| by Newton's method with initial guess `hint`.
@@ -478,7 +478,7 @@ where
     ///
     /// // check the answer
     /// let res = curve.evaluate(t);
-    /// let ans = Point2::from_vec(pt.to_vec().normalize());
+    /// let ans = Point2::from(pt.position_vector().normalize());
     /// assert_near!(res, ans);
     /// ```
     /// # Remarks
@@ -519,7 +519,7 @@ impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> SearchParameter
     for NurbsCurve<V>
 where
     V::Point: MetricSpace<Metric = f64>,
-    <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
+    <V::Point as AffinePoint>::Diff: InnerProduct + Tolerance,
 {
     type Point = V::Point;
     #[inline]
@@ -546,7 +546,7 @@ where V::Point: Bounded<Scalar = f64>
 
 impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> ParametricCurve for NurbsCurve<V> {
     type Point = V::Point;
-    type Vector = <V::Point as EuclideanSpace>::Diff;
+    type Vector = <V::Point as AffinePoint>::Diff;
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector {
         self.0.derivatives(n, t).rational_derivatives()[n]
     }
@@ -555,6 +555,24 @@ impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> ParametricCurve
     }
     #[inline]
     fn evaluate(&self, t: f64) -> Self::Point { self.0.evaluate(t).to_point() }
+    #[inline]
+    fn evaluate_with_first_derivative(&self, t: f64) -> (Self::Point, Self::Vector) {
+        let values = self.0.derivative_window::<2>(t);
+        (values[0].to_point(), rational_derivative(&values))
+    }
+    #[inline]
+    fn evaluate_with_second_derivatives(
+        &self,
+        t: f64,
+    ) -> (Self::Point, Self::Vector, Self::Vector) {
+        let values = self.0.derivative_window::<3>(t);
+        (
+            values[0].to_point(),
+            rational_derivative(&values[..2]),
+            rational_derivative(&values),
+        )
+    }
+
     #[inline]
     fn derivative(&self, t: f64) -> Self::Vector {
         rational_derivative(&self.0.derivative_window::<2>(t))
@@ -586,7 +604,7 @@ where V: HasScalar<Scalar = f64> + Homogeneous<Scalar = f64> + ControlPoint<f64,
 {
     type Scalar = f64;
     type Point = V::Point;
-    type Vector = <V::Point as EuclideanSpace>::Diff;
+    type Vector = <V::Point as AffinePoint>::Diff;
 
     #[inline]
     fn evaluate(&self, t: Self::Scalar) -> Self::Point { ParametricCurve::evaluate(self, t) }

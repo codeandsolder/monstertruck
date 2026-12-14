@@ -6,14 +6,15 @@ use crate::step_entities::{
     oriented_edge_element, oriented_edge_orientation, push_simple,
     styled_items_by_target as styles_by_target, vertex_point,
 };
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
-    simple_record, simple_record_mut, undirected_components, visit_entity_refs,
-};
+use crate::step_graph::undirected_components;
 use monstertruck_core::disjoint_set::SparseDisjointSet;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    simple_record, simple_record_mut, visit_entity_refs,
+};
 
 const POINT_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.partition_point_quant_mm;
 const NORMAL_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.partition_normal_quant;

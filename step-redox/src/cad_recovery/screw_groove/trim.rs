@@ -293,8 +293,8 @@ impl<'a> Chart<'a> {
     fn parameter(&self, expected: &Expected, point: Point3) -> Result<f64> {
         let motion = self.motion();
         let delta = point - motion.origin();
-        let radial = delta - motion.axis() * delta.dot(motion.axis());
-        let radius = radial.magnitude();
+        let radial = delta - motion.axis() * delta.dot(&(motion.axis()));
+        let radius = radial.norm();
         ensure!(radius > 0.0, "trim vertex lies on screw axis");
         let phase = self.groove.radial_direction;
         let sign = motion.angle_rad().signum();
@@ -306,8 +306,12 @@ impl<'a> Chart<'a> {
             let i = f64::from(u32::try_from(index)?);
             let start = i * step * sign;
             let (sine, cosine) = start.sin_cos();
-            let x = phase * cosine + motion.axis().cross(phase) * sine;
-            let angle = motion.axis().dot(x.cross(radial)).atan2(x.dot(radial)) * sign;
+            let x = phase * cosine + motion.axis().cross(&(phase)) * sine;
+            let angle = motion
+                .axis()
+                .dot(&(x.cross(&(radial))))
+                .atan2(x.dot(&(radial)))
+                * sign;
             if angle < -angle_margin || angle > step + angle_margin {
                 continue;
             }

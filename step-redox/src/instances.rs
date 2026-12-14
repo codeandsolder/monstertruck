@@ -5,13 +5,13 @@ use crate::shape_identity::{
 use crate::step_entities::{
     entity_ref, patch_presentation_lists, push_point, push_simple, representation_items_and_context,
 };
-pub use crate::step_graph::visit_entity_refs;
-use crate::step_graph::{
+use std::collections::{HashMap, HashSet};
+use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
+pub use step_p21::graph::visit_entity_refs;
+use step_p21::graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity,
     indexed_entity_ordinal, simple_record, simple_record_mut,
 };
-use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
 
 #[derive(Debug, Default, Clone)]
 pub struct InstanceStats {

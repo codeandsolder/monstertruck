@@ -12,8 +12,7 @@ use monstertruck_geometry::{
     prelude::TryIntoHomogeneousBsplineSurface,
 };
 use monstertruck_modeling::{
-    BoundedCurve, BsplineCurve, Curve, InnerSpace, KnotVector, NurbsCurve, Surface, SurfaceCurve,
-    algo,
+    BoundedCurve, BsplineCurve, Curve, KnotVector, NurbsCurve, Surface, SurfaceCurve, algo,
 };
 
 fn carrier(surface: &Surface) -> Option<CylinderCarrier> {
@@ -79,8 +78,8 @@ pub(super) fn bounded_crossing_cylinder_step_guide(curve: &Curve, tolerance: f64
     let start = guide.front();
     let end = guide.back();
     let endpoint_error = (spline.front() - start)
-        .magnitude()
-        .max((spline.back() - end).magnitude());
+        .norm()
+        .max((spline.back() - end).norm());
     if !endpoint_error.is_finite() || leader.maximum_error + endpoint_error > proof_tolerance {
         return None;
     }

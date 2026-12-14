@@ -4,9 +4,8 @@ use anyhow::{Context, Result, ensure};
 use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
 use monstertruck_io::step::load::{
     ParsedStepSource, ResolvedStepDocument, ShellLoadReport, StepCoordinateSpace, StepFaceSource,
-    source::StepValue,
 };
-use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
+use monstertruck_mesh::{Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
@@ -27,6 +26,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroU32,
 };
+use step_p21::source::StepValue;
 use step_redox::{
     SourceEntity,
     boundary_proof::{OrientedSupportKey, compare_analytic_boundaries},
@@ -319,8 +319,8 @@ impl Stage {
                 tri.swap(1, 2);
             }
             let points = tri.map(|v| mesh.positions()[v.pos]);
-            let cross = (points[1] - points[0]).cross(points[2] - points[0]);
-            let length = cross.magnitude();
+            let cross = (points[1] - points[0]).cross(&(points[2] - points[0]));
+            let length = cross.norm();
             ensure!(length.is_finite(), "nonfinite triangle area");
             if length == 0.0 {
                 self.info.degenerate_triangles += 1;
@@ -339,7 +339,7 @@ impl Stage {
                     .nor
                     .and_then(|i| mesh.normals().get(i))
                     .copied()
-                    .filter(|n| n.magnitude2().is_finite() && n.magnitude2() > 0.0)
+                    .filter(|n| n.norm_squared().is_finite() && n.norm_squared() > 0.0)
                     .map_or(flat, |n| {
                         if oriented {
                             n.normalize()
@@ -582,7 +582,7 @@ impl PreviewSession {
             .context("missing DATA section")?
             .entity(id)
             .context("missing source entity")?;
-        Ok(record.source_text())
+        Ok(record.source_text()?)
     }
 
     /// Tessellate a physical source solid.
@@ -1549,7 +1549,7 @@ mod tests {
             Ok(builder::revolve(
                 &wire,
                 Point3::new(0.0, 0.0, 0.0),
-                Vector3::unit_y(),
+                Vector3::y(),
                 builder::SweepAngle::Closed,
                 2,
             )?)

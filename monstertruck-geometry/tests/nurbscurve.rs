@@ -14,10 +14,10 @@ fn nurbs_circle() {
 
     for i in 0..=N {
         let t = f64::from(i) / f64::from(N);
-        let p = curve.evaluate(t).to_vec();
-        assert_near!(p.magnitude(), 1.0);
+        let p = curve.evaluate(t).coords;
+        assert_near!(p.norm(), 1.0);
         let der = curve.derivative(t);
-        assert!(p.dot(der).so_small());
+        assert!(p.dot(&der).so_small());
     }
 }
 
@@ -43,7 +43,7 @@ proptest! {
 
         let der0 = bsp.derivative_n(n + 1, t);
         let der1 = (bsp.derivative_n(n, t + EPS) - bsp.derivative_n(n, t - EPS)) / (2.0 * EPS);
-        prop_assert!((der0 - der1).magnitude() <= 0.01 * der0.magnitude());
+        prop_assert!((der0 - der1).norm() <= 0.01 * der0.norm());
     }
 
     #[test]
@@ -88,7 +88,7 @@ fn exec_concat_positive_test(
         KnotVector::uniform_knot(4, 4),
         v0.into_iter()
             .zip(v1)
-            .map(|(v0, v1)| Vector3::from(v0).extend(v1))
+            .map(|(v0, v1)| Vector3::from(v0).push(v1))
             .collect(),
     ));
     let mut part1 = part0.cut(t);
@@ -151,8 +151,12 @@ fn rational_linear_bezier_derivatives_match_closed_form_above_polynomial_degree(
     ));
     for t in [0.0_f64, 0.125, 0.5, 0.875, 1.0] {
         let derivatives = curve.derivatives(7, t);
+        let (point, tangent) = curve.evaluate_with_first_derivative(t);
+        let (point2, tangent2, curvature) = curve.evaluate_with_second_derivatives(t);
         let x = 2.0 * t / (1.0 + t);
         assert_near!(curve.evaluate(t), Point2::new(x, 2.0 * x));
+        assert_near!(point, Point2::new(x, 2.0 * x));
+        assert_near!(point2, Point2::new(x, 2.0 * x));
         assert_near!(derivatives[0], Vector2::new(x, 2.0 * x));
         let mut factorial = 1.0;
         for n in 1..=7_i32 {
@@ -160,14 +164,17 @@ fn rational_linear_bezier_derivatives_match_closed_form_above_polynomial_degree(
             let dx = 2.0 * factorial * (-1.0_f64).powi(n + 1) / (1.0 + t).powi(n + 1);
             let expected = Vector2::new(dx, 2.0 * dx);
             assert!(
-                (derivatives[usize::try_from(n).expect("positive rank")] - expected).magnitude()
-                    < 1e-10 * expected.magnitude().max(1.0)
+                (derivatives[usize::try_from(n).expect("positive rank")] - expected).norm()
+                    < 1e-10 * expected.norm().max(1.0)
             );
             if n == 1 {
                 assert_near!(curve.derivative(t), expected);
+                assert_near!(tangent, expected);
+                assert_near!(tangent2, expected);
             }
             if n == 2 {
                 assert_near!(curve.derivative_2(t), expected);
+                assert_near!(curvature, expected);
             }
         }
     }

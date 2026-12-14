@@ -60,7 +60,7 @@ impl RationalScrewGroove {
     ) -> Result<ScrewGrooveTrimCertificate> {
         let solid = crate::kernel_topology::source_reduced_solid(exchange, source)?;
         let entities = &exchange.data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
+        let index = step_p21::graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
         let space = units.model_space(source.id)?;
         Ok(trim::certify_geometry(&solid, self, entities, &index, space)?.certificate)
@@ -111,7 +111,7 @@ impl RationalScrewGroove {
         let axis = self.motion.axis();
         let radial = self.radial_direction;
         let y_axis = -axis * self.motion.angle_rad().signum();
-        let z_axis = radial.cross(y_axis);
+        let z_axis = radial.cross(&(y_axis));
         for point in &mut points {
             point[1] *= -self.motion.angle_rad().signum();
         }
@@ -198,7 +198,7 @@ fn aligned_strip(
             let section = if reverse {
                 chart
                     .section
-                    .map(|p| motion.end_transform().transform_point(p))
+                    .map(|p| motion.end_transform().transform_point(&(p)))
             } else {
                 chart.section
             };
@@ -261,9 +261,9 @@ fn coaxial_mouth(
     let axis = Vector3::from(cylinder.axis);
     let origin = Point3::from(cylinder.axis_origin_mm);
     face.surface_forward
-        && axis.cross(motion.axis()).magnitude()
+        && axis.cross(&(motion.axis())).norm()
             <= monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
-        && (origin - motion.origin()).cross(motion.axis()).magnitude() <= tolerance
+        && (origin - motion.origin()).cross(&(motion.axis())).norm() <= tolerance
         && (cylinder.radius_mm - radius).abs() <= tolerance
 }
 
@@ -343,19 +343,20 @@ fn connected_profile(
     let origin = motion.origin();
     let axis = motion.axis();
     let first = points[0] - origin;
-    let radial = first - axis * axis.dot(first);
-    let radius = radial.magnitude();
+    let radial = first - axis * axis.dot(&(first));
+    let radius = radial.norm();
     if radius <= tolerance {
         return None;
     }
     let radial_direction = radial / radius;
-    let normal = axis.cross(radial_direction);
+    let normal = axis.cross(&(radial_direction));
     let meridian_mm = points
         .iter()
         .map(|point| {
             let local = *point - origin;
-            let r = radial_direction.dot(local);
-            (r > tolerance && normal.dot(local).abs() <= tolerance).then_some([r, axis.dot(local)])
+            let r = radial_direction.dot(&(local));
+            (r > tolerance && normal.dot(&(local)).abs() <= tolerance)
+                .then_some([r, axis.dot(&(local))])
         })
         .collect::<Option<Vec<_>>>()?;
     let last = *meridian_mm.last()?;
@@ -498,7 +499,7 @@ pub fn certified_screw_boundaries(
 /// from the trim: no source solid is admitted by this detector alone.
 #[must_use = "The returned candidates must be independently qualified before recovery."]
 pub fn detect_rational_screw_grooves(entities: &[EntityInstance]) -> Vec<RationalScrewGroove> {
-    let index = crate::step_graph::build_index(entities);
+    let index = step_p21::graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
     let ids = brep::manifold_solid_ids(entities);
     crate::reduced_brep::physical_step_solids(entities, &index, &units, &ids)
@@ -618,8 +619,8 @@ mod tests {
             "../../validation/fixtures/native_split_ring_antenna.step"
         ))?;
         let entities = &parsed.exchange.data[0].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
+        let index = step_p21::graph::build_index(entities);
+        let source = step_p21::source::StepSection::new(0, entities, &index)
             .entity(4570)
             .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?
             .source();
@@ -702,12 +703,11 @@ mod tests {
                 let [recovered] = recovered.as_slice() else {
                     anyhow::bail!("native Boolean export lost its screw family");
                 };
-                let index = crate::step_graph::build_index(entities);
-                let source =
-                    monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
-                        .entity(recovered.solid_id)
-                        .ok_or_else(|| anyhow::anyhow!("replayed source missing"))?
-                        .source();
+                let index = step_p21::graph::build_index(entities);
+                let source = step_p21::source::StepSection::new(0, entities, &index)
+                    .entity(recovered.solid_id)
+                    .ok_or_else(|| anyhow::anyhow!("replayed source missing"))?
+                    .source();
                 let certificate = recovered.certify_local_trim(&parsed.exchange, source)?;
                 assert_eq!(certificate.face_ids.len(), 3);
             }
@@ -738,7 +738,7 @@ mod tests {
             anyhow::bail!("expected one groove");
         };
         let diagnostic = |id, entities: &[EntityInstance]| {
-            let index = crate::step_graph::build_index(entities);
+            let index = step_p21::graph::build_index(entities);
             let units = SourceLengthUnits::new(entities, &index);
             physical_boundary_diagnostic(id, entities, &index, &units, 0.01, false)
         };
@@ -803,7 +803,7 @@ mod tests {
         .ok_or_else(|| anyhow::anyhow!("invalid reversed screw motion"))?;
         reversed.radial_direction = motion
             .end_transform()
-            .transform_vector(groove.radial_direction);
+            .transform_vector(&(groove.radial_direction));
         for point in &mut reversed.meridian_mm {
             point[1] += motion.axial_travel_mm();
         }
@@ -883,7 +883,7 @@ mod tests {
                     groove.motion.origin().into(),
                     radial.into(),
                     axis.into(),
-                    radial.cross(axis).into(),
+                    radial.cross(&(axis)).into(),
                 ),
                 child: revolve,
             });
