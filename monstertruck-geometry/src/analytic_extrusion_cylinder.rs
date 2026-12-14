@@ -335,7 +335,7 @@ fn root_error(frame: &Frame, controls: &[IntervalControl], sign: f64) -> Option<
             Some(lower.min(x.checked_div(w)?.scale(sign).lo))
         })?;
     let transverse = y.iter().zip(&w).try_fold(0.0_f64, |upper, (&y, &w)| {
-        Some(upper.max(y.checked_div(w)?.norm()))
+        Some(upper.max(y.checked_div(w)?.magnitude()))
     })?;
     let root = frame.root(Interval::range(-transverse, transverse))?;
     if branch <= 0.0 {
@@ -353,7 +353,7 @@ fn root_error(frame: &Frame, controls: &[IntervalControl], sign: f64) -> Option<
         .map(|((&x, y), w)| {
             x.add_outward(y)
                 .sub_outward(w.mul_outward(frame.radius_squared))
-                .norm()
+                .magnitude()
         })
         .fold(0.0_f64, f64::max);
     // x²+y²-R² = (|x|-root)(|x|+root), with positive denominator
