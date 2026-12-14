@@ -259,7 +259,7 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
                     .sqrt()
             };
             max_xyz_error = max_xyz_error.max(norm(&delta[..3])?.hi);
-            max_w_error = max_w_error.max(delta[3].norm());
+            max_w_error = max_w_error.max(delta[3].magnitude());
             let position = [
                 Interval::point(pole[0]).checked_div(Interval::point(pole[3]))?,
                 Interval::point(pole[1]).checked_div(Interval::point(pole[3]))?,

@@ -1019,6 +1019,7 @@ struct PartitionSeed {
     stretch: FxHashSet<u64>,
     remaining: FxHashSet<u64>,
     axial: Vec<AxialFace>,
+    ordered_centers: std::cell::OnceCell<Vec<f64>>,
 }
 
 impl PartitionSeed {
@@ -1076,7 +1077,68 @@ impl PartitionSeed {
             stretch,
             remaining,
             axial,
+            ordered_centers: std::cell::OnceCell::new(),
         })
+    }
+}
+
+/// Count negative and positive fixed-end evidence using the original strict
+/// inequalities. Unordered coordinates remain middle observations.
+fn side_counts(centers: &[f64], lower: f64, upper: f64) -> (usize, usize) {
+    let mut negative = 0;
+    let mut positive = 0;
+    for &center in centers {
+        if center < lower {
+            negative += 1;
+        } else if center > upper {
+            positive += 1;
+        }
+    }
+    (negative, positive)
+}
+
+impl PartitionSeed {
+    fn remaining_sides(&self, lower: f64, upper: f64) -> (usize, usize) {
+        let ordered = self.ordered_centers.get_or_init(|| {
+            let mut centers = self
+                .axial
+                .iter()
+                .map(|face| face.center)
+                .filter(|center| !center.is_nan())
+                .collect::<Vec<_>>();
+            centers.sort_unstable_by(f64::total_cmp);
+            centers
+        });
+        if lower <= upper {
+            let negative = ordered.partition_point(|&center| center < lower);
+            let positive = ordered.len() - ordered.partition_point(|&center| center <= upper);
+            (negative, positive)
+        } else {
+            // Preserve the first-branch priority even for unordered or
+            // reversed bounds rather than subtract overlapping intervals.
+            side_counts(ordered, lower, upper)
+        }
+    }
+}
+
+/// Keep evidence only for the smaller side of the gap/fixed partition.
+/// A sparse gap subtracts its members from the unchanged candidate census;
+/// a dense gap directly counts the remaining fixed centers.
+enum FixedCenterCensus {
+    Fixed(Vec<f64>),
+    Excluded(Vec<f64>),
+}
+
+impl FixedCenterCensus {
+    fn sides(&self, seed: &PartitionSeed, lower: f64, upper: f64) -> (usize, usize) {
+        match self {
+            Self::Fixed(centers) => side_counts(centers, lower, upper),
+            Self::Excluded(centers) => {
+                let (negative, positive) = seed.remaining_sides(lower, upper);
+                let (excluded_negative, excluded_positive) = side_counts(centers, lower, upper);
+                (negative - excluded_negative, positive - excluded_positive)
+            }
+        }
     }
 }
 
@@ -1108,7 +1170,7 @@ struct GapMemo {
     gaps: Vec<Vec<u64>>,
     gap_of: FxHashMap<u64, usize>,
     fixed: FxHashSet<u64>,
-    fixed_centers: Vec<f64>,
+    fixed_centers: FixedCenterCensus,
     gap_mode: i64,
     gap_symmetry: i64,
     overlay_runs: std::cell::OnceCell<Vec<Row>>,
@@ -1178,14 +1240,13 @@ fn classify_gaps<'a>(
             }
             faces.sort_unstable();
         }
-        // No sort: the score only needs counts on each side of the midpoint.
-        // Build this evidence only when the actual gap correspondence changes.
-        let fixed_centers = seed
-            .axial
-            .iter()
-            .filter(|face| fixed.contains(&face.id))
-            .map(|face| face.center)
-            .collect();
+        let fixed_centers = if gap_of.len() <= fixed.len() {
+            FixedCenterCensus::Excluded(
+                gap_of.keys().map(|face| geoms[face].center[axis]).collect(),
+            )
+        } else {
+            FixedCenterCensus::Fixed(fixed.iter().map(|face| geoms[face].center[axis]).collect())
+        };
         let gap_counts = gaps
             .iter()
             .map(Vec::len)
@@ -1221,15 +1282,7 @@ fn phase_score(
     let midpoint = f64::midpoint(centers[0], centers[centers.len() - 1]);
     let lower = midpoint - candidate.tolerance_mm;
     let upper = midpoint + candidate.tolerance_mm;
-    let mut negative = 0usize;
-    let mut positive = 0usize;
-    for &center in &memo.fixed_centers {
-        if center < lower {
-            negative += 1;
-        } else if center > upper {
-            positive += 1;
-        }
-    }
+    let (mut negative, mut positive) = memo.fixed_centers.sides(seed, lower, upper);
     for &(face, site) in promotions {
         site_counts[site] += 1;
         let center = geoms[&face].center[candidate.axis_index];
@@ -2302,6 +2355,37 @@ mod tests {
         overlay_promotions(&runs, &candidate, &partition.centers, &mut promotions);
         apply_promotions(&mut partition, &promotions);
         (partition, fixed)
+    }
+
+    #[test]
+    fn fixed_center_census_handles_exact_end_boundaries_and_changing_gaps() {
+        let seed = PartitionSeed {
+            site_of: FxHashMap::default(),
+            sites: Vec::new(),
+            stretch: FxHashSet::default(),
+            remaining: FxHashSet::default(),
+            axial: [-3.0, -1.0, 0.0, 1.0, 3.0, f64::NAN]
+                .into_iter()
+                .enumerate()
+                .map(|(i, center)| AxialFace {
+                    id: u64::try_from(i).unwrap_or_default(),
+                    center,
+                    lo: center,
+                    hi: center,
+                })
+                .collect(),
+            ordered_centers: std::cell::OnceCell::new(),
+        };
+        // Removing the two extreme gap faces leaves the exact endpoints
+        // inside the middle interval, along with the unordered observation.
+        let sparse = FixedCenterCensus::Excluded(vec![-3.0, 3.0]);
+        assert_eq!(sparse.sides(&seed, -1.0, 1.0), (0, 0));
+        assert_eq!(sparse.sides(&seed, 0.0, 1.0), (1, 0));
+        // A different gap assignment removes interior material, retaining
+        // both exterior ends and their strict boundary convention.
+        let dense = FixedCenterCensus::Fixed(vec![-3.0, 3.0]);
+        assert_eq!(dense.sides(&seed, -1.0, 1.0), (1, 1));
+        assert_eq!(dense.sides(&seed, -3.0, 3.0), (0, 0));
     }
 
     #[test]
