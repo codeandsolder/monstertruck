@@ -794,3 +794,58 @@ ENDSEC;",
     assert_eq!(table.entity_report.swallowed_of("ORIENTED_OPEN_SHELL"), 1);
     assert_eq!(table.entity_report.swallowed_of("ORIENTED_CLOSED_SHELL"), 1);
 }
+
+#[test]
+fn malformed_complex_relationships_and_splines_return_errors() -> anyhow::Result<()> {
+    for source in [
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#3) SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION() SHAPE_REPRESENTATION_RELATIONSHIP());",
+        "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4) SHAPE_REPRESENTATION_RELATIONSHIP(99));",
+        "#1=(BEZIER_CURVE() BOUNDED_CURVE() B_SPLINE_CURVE(2,(#2,#3,#4),.UNSPECIFIED.,.F.,.F.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE() REPRESENTATION_ITEM(''));",
+        "#1=(BEZIER_CURVE() BOUNDED_CURVE() B_SPLINE_CURVE(2,(#2,#3,#4),.UNSPECIFIED.,.F.,.F.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,1.,1.)) REPRESENTATION_ITEM('',99));",
+    ] {
+        let entity: step_p21::ast::EntityInstance = source.parse()?;
+        assert!(Table::default().push_instance(&entity).is_err(), "{source}");
+    }
+    let valid = "#1=(REPRESENTATION_RELATIONSHIP('', $, #2,#3) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4) SHAPE_REPRESENTATION_RELATIONSHIP());".parse()?;
+    let mut table = Table::default();
+    table.push_instance(&valid)?;
+    assert!(
+        table
+            .shape_representation_relationship_with_transformation
+            .contains_key(&1)
+    );
+    Ok(())
+}
+
+#[test]
+fn schema_projected_holders_preserve_values_and_report_malformed_arity() -> anyhow::Result<()> {
+    let data: DataSection = r"DATA;
+#1=MANIFOLD_SOLID_BREP('solid',#20);
+#2=DEFINITIONAL_REPRESENTATION('definition',(#21),#22);
+#3=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('part',$,#23,.MADE.);
+#4=MANIFOLD_SOLID_BREP('bad',#20,$);
+#5=DEFINITIONAL_REPRESENTATION('bad',(#21));
+#6=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('bad',$,#23);
+ENDSEC;"
+        .parse()?;
+    let table = Table::from_data_section(&data);
+    let solid = &table.manifold_solid_brep[&1];
+    assert_eq!(solid.label, "solid");
+    assert_eq!(solid.outer, PlaceHolder::Ref(Name::Entity(20)));
+    assert!(solid.voids.is_empty());
+    let definition = &table.definitional_representation[&2];
+    assert_eq!(definition.label, "definition");
+    assert_eq!(
+        definition.context_of_items,
+        PlaceHolder::Ref(Name::Entity(22))
+    );
+    let formation = &table.product_definition_formation[&3];
+    assert_eq!(formation.id, "part");
+    assert_eq!(formation.of_product, PlaceHolder::Ref(Name::Entity(23)));
+    assert!(!table.manifold_solid_brep.contains_key(&4));
+    assert!(!table.definitional_representation.contains_key(&5));
+    assert!(!table.product_definition_formation.contains_key(&6));
+    assert_eq!(table.entity_report.total_shape_unexpected(), 3);
+    Ok(())
+}

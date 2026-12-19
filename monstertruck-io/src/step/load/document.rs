@@ -162,19 +162,15 @@ impl ResolvedStepDocument {
         section: usize,
         representation: u64,
     ) -> Result<f64, LoadError> {
-        use super::{Name, PlaceHolder};
-        let table = self.table(section).ok_or("missing assembly DATA section")?;
-        let representation = table
-            .shape_representation
-            .get(&representation)
-            .ok_or("missing assembly representation")?;
-        let PlaceHolder::Ref(Name::Entity(context)) = &representation.context_of_items else {
-            return Err("assembly representation lacks a referenced context".into());
-        };
-        self.indexed_section(section)
-            .map(|section| section.units())
-            .ok_or("missing assembly unit index")?
-            .context_scale_mm(*context)
+        let source = self
+            .indexed_section(section)
+            .ok_or("missing assembly DATA section")?;
+        let representation =
+            step_p21::graph::indexed_entity(representation, source.entities, source.index)
+                .ok_or("missing assembly representation")?;
+        let (_, context) = super::source::representation_items_and_context(representation)
+            .ok_or("assembly representation lacks a valid referenced context")?;
+        source.units().context_scale_mm(context)
     }
 
     /// Convert a loaded child-to-parent assembly placement to millimetres.
@@ -345,6 +341,29 @@ mod tests {
                 .table(1)
                 .ok_or_else(|| anyhow::anyhow!("cached table missing"))?
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn representation_scale_is_resolved_without_hydrating_geometry() -> anyhow::Result<()> {
+        let text = "ISO-10303-21;HEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;\
+            #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.));\
+            #2=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('',''));\
+            #3=SHAPE_REPRESENTATION('',(#4),#2);\
+            #4=CARTESIAN_POINT('malformed geometry');\
+            #5=(REPRESENTATION('',(#4),#2) SHAPE_REPRESENTATION());\
+            #6=UNKNOWN_REPRESENTATION('',(#4),#2);\
+            #7=SHAPE_REPRESENTATION('',(42),#2);\
+            ENDSEC;END-ISO-10303-21;";
+        let document =
+            ResolvedStepDocument::from_exchange(parse(text)?, StepCoordinateSpace::Millimetres);
+        for id in [3, 5] {
+            assert_eq!(document.representation_scale_mm(0, id)?, 10.);
+        }
+        for id in [4, 6, 7] {
+            assert!(document.representation_scale_mm(0, id).is_err());
+        }
+        assert!(document.sections[0].table.get().is_none());
         Ok(())
     }
 

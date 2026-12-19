@@ -36,11 +36,13 @@ fn auxiliary_shape_representations_are_retargeted_conservatively() {
     retarget_shape_representation_items(&mut entities, &replacements, &HashSet::new());
 
     assert_eq!(
-        representation_items_and_context(&entities[0]),
+        representation_items_and_context(&entities[0])
+            .map(|(items, context)| (items.collect::<Vec<_>>(), context)),
         Some((vec![30], 20))
     );
     assert_eq!(
-        representation_items_and_context(&entities[1]),
+        representation_items_and_context(&entities[1])
+            .map(|(items, context)| (items.collect::<Vec<_>>(), context)),
         Some((vec![10], 20))
     );
 }
@@ -61,7 +63,8 @@ fn representation_map_source_is_not_retargeted_into_itself() {
     let replacements = HashMap::from([(10, 40)]);
     retarget_shape_representation_items(&mut entities, &replacements, &HashSet::from([1]));
     assert_eq!(
-        representation_items_and_context(&entities[0]),
+        representation_items_and_context(&entities[0])
+            .map(|(items, context)| (items.collect::<Vec<_>>(), context)),
         Some((vec![10, 20], 30))
     );
 }
@@ -625,7 +628,7 @@ fn repeated_native_solid_fixture_with_rotation(
             simple_record(entity)
                 .is_some_and(|record| record.name == "ADVANCED_BREP_SHAPE_REPRESENTATION")
                 && representation_items_and_context(entity)
-                    .is_some_and(|(items, _)| items.contains(&source_root))
+                    .is_some_and(|(mut items, _)| items.any(|id| id == source_root))
         })
         .ok_or_else(|| anyhow::anyhow!("source fixture has no parent representation"))?;
 
