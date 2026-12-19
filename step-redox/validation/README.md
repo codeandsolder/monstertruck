@@ -108,6 +108,25 @@ identity-source mapped pin rows with real presentation assignments.
 No manufacturer geometry is used.
 
 
+## Analytic screw-stock fixture
+
+The closed screw tool is authored independently in DRAW by
+`generate-synthetic-fixtures.tcl`. The finite grooved-stock specimen uses
+explicit independent meridian dimensions and exact rational screw motion:
+five turns, 1 mm pitch, a trapezoidal groove with 3.5 mm mouth radius and
+2.8 mm root radius, and two 0.8 mm end chamfers on a 4 mm high stock.
+Regenerate the latter with the native analytic stock partition generator:
+
+    cargo run --locked -p step-redox --features cad-kernel-monstertruck \
+      --example author-screw-stock -- /path/to/empty/output-directory
+
+The generator requires a closed geometrically consistent solid, recognized
+screw strips, complete local trim certification, and verified whole-source
+constructive recovery. OCCT independently checks the exported STEP shell.
+The Rust regression suite exercises stock restoration, exact trim coverage,
+both Boolean partitions, chart reversal, changed groove depth, disjoint and
+interfering bores, complete IR replay, and preview provenance.
+
 ## Constructive recovery coverage survey
 
 From the unified Monstertruck workspace root, run a batch of STEP documents in
@@ -117,8 +136,8 @@ one kernel-backed process:
       --features cad-kernel-monstertruck -- \
       --output /tmp/step-recovery-survey.json \
       step-redox/validation/fixtures/synthetic_beveled_bar.step \
-      step-redox/validation/fixtures/native_mixed_treatment_4a6356.step \
-      step-redox/validation/fixtures/production_radial_slot.step
+      step-redox/validation/fixtures/synthetic_rounded_channel.step \
+      step-redox/validation/fixtures/synthetic_radial_slot.step
 
 Without `--output`, the command writes JSON to stdout. Each input produces a
 record (even if reading/parsing fails) with a SHA-256 for successfully read

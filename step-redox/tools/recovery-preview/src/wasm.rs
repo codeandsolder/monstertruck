@@ -90,10 +90,19 @@ mod tests {
     wasm_bindgen_test_configure!(run_in_browser);
 
     #[wasm_bindgen_test]
-    fn split_ring_antenna_crosses_the_complete_shared_recovery_boundary() -> Result<(), JsValue> {
-        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+    fn authored_frustum_crosses_the_complete_shared_recovery_boundary() -> Result<(), JsValue> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_conical_frustum.step");
         let mut document = RecoveryDocument::open(bytes)?;
-        let mut source = document.tessellate(0, "4570", 0.01, 0)?;
+        let summary: Value = serde_json::from_str(&document.summary()?).map_err(error)?;
+        let body = &summary["bodies"][0];
+        let section = body["section"]
+            .as_u64()
+            .ok_or_else(|| error("missing source section"))?;
+        let id = body["id"]
+            .as_str()
+            .ok_or_else(|| error("missing body ID"))?;
+        let mut source =
+            document.tessellate(usize::try_from(section).map_err(error)?, id, 0.01, 0)?;
         let source_info: Value = serde_json::from_str(&source.info()?).map_err(error)?;
         assert_eq!(source_info["status"], "complete", "{source_info}");
         let source_triangles = source_info["triangles"]

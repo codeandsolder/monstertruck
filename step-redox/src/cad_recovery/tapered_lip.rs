@@ -514,15 +514,15 @@ mod tests {
     use anyhow::{Context, ensure};
     use step_p21::graph::build_index;
 
-    fn mixed_lip() -> Result<LipProposal> {
-        let exchange = step_p21::parser::parse(include_str!(
-            "../../validation/fixtures/native_mixed_treatment_4a6356.step"
-        ))?;
+    fn authored_lip() -> Result<LipProposal> {
+        use crate::test_fixtures::{TAPERED_LIP_HOST, authored_channel_host_caps};
+        let (_, host_caps) = authored_channel_host_caps(TAPERED_LIP_HOST)?;
+        let exchange = step_p21::parser::parse(std::str::from_utf8(TAPERED_LIP_HOST)?)?;
         let entities = &exchange.data[0].entities;
         let proposals = detect_signed_cap_pairs(entities);
         let host = proposals
             .iter()
-            .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == [620, 1159])
+            .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == host_caps)
             .context("host cap pair")?;
         let solid = ReducedSolid::from_step(
             host.prism.solid_id,
@@ -546,13 +546,14 @@ mod tests {
     }
 
     #[test]
-    fn mixed_tapered_lip_recovers_from_tangent_caps_and_actual_back_edges() -> Result<()> {
-        let lip = mixed_lip()?;
-        assert!(lip.source_face_ids().contains(&175) && lip.source_face_ids().contains(&299));
-        assert!((lip.band.inner - 0.3429).abs() < LENGTH);
-        assert!((lip.band.outer - 0.6731).abs() < LENGTH);
-        assert!((lip.back.abs() - 0.0127).abs() < LENGTH);
-        assert!((lip.front.abs() - 0.4953).abs() < LENGTH);
+    fn authored_tapered_lip_recovers_from_tangent_caps_and_actual_back_edges() -> Result<()> {
+        let lip = authored_lip()?;
+        assert!((lip.band.inner - 2.).abs() < LENGTH);
+        assert!((lip.band.outer - 3.).abs() < LENGTH);
+        assert!((lip.back.abs() - 0.2).abs() < LENGTH);
+        assert!((lip.front.abs() - 2.).abs() < LENGTH);
+        assert!((lip.width_mm - 6.).abs() < LENGTH);
+        assert_eq!(lip.polygon.len(), 4);
         let (model, root) = lip.model()?;
         assert_eq!(model.roots, [root]);
         Ok(())
@@ -564,17 +565,19 @@ mod tests {
         use crate::{
             boundary_proof::compare_analytic_boundaries,
             cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
-            cad_recovery::{evaluated_step_solid, mixed_fixture_models},
+            cad_recovery::evaluated_step_solid,
+            test_fixtures::{TAPERED_LIP, authored_solid_id},
         };
         let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let (model, root) = mixed_lip()?.model()?;
-        let (reference, reference_root) = mixed_fixture_models::curved_lip()?;
+        let (model, root) = authored_lip()?.model()?;
         let actual = kernel.evaluate(&model, root)?;
-        let expected = kernel.evaluate(&reference, reference_root)?;
+        assert!(kernel.summarize(&actual).is_single_solid());
+        let reference = monstertruck_io::step::load::ParsedStepSource::parse(TAPERED_LIP)?.exchange;
+        let be = &reference.data[0].entities;
+        let b = authored_solid_id(be)?;
         let (a, ae) =
             evaluated_step_solid(&kernel, &actual)?.context("source-derived lip solid")?;
-        let (b, be) = evaluated_step_solid(&kernel, &expected)?.context("reference lip solid")?;
-        let comparison = compare_analytic_boundaries(a, &ae, b, &be);
+        let comparison = compare_analytic_boundaries(a, &ae, b, be);
         ensure!(
             comparison.equivalent,
             "tapered lip differs: {comparison:#?}"

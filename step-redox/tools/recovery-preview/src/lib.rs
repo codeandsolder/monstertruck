@@ -1598,11 +1598,10 @@ mod tests {
     }
 
     #[test]
-    fn split_ring_antenna_displays_complete_certified_native_replay() -> Result<()> {
-        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+    fn authored_screw_groove_displays_complete_certified_native_replay() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/synthetic_screw_groove.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
-        assert_eq!(body.id, "4570");
         let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
         assert_eq!(
             source.info.status,
@@ -1650,8 +1649,8 @@ mod tests {
     }
 
     #[test]
-    fn production_radial_slot_selects_native_carriers_without_source_proof() -> Result<()> {
-        let bytes = include_bytes!("../../../validation/fixtures/production_radial_slot.step");
+    fn authored_radial_slot_selects_native_carriers() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/synthetic_radial_slot.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
         session.tessellate(body.section, body.id.parse()?, 0.01, None)?;

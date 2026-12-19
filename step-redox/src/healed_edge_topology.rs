@@ -298,31 +298,16 @@ mod tests {
     use monstertruck_io::step::load::{EdgeCurveHolder, OrientedEdgeHolder, Table};
     use step_p21::{ast::Parameter, tables::EntityTable};
 
-    fn original_manufacturer() -> Result<Vec<(HyperbolaHealingCandidate, Vec<EntityInstance>)>> {
-        let text = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(text)?;
-        let [section] = exchange.data.as_slice() else {
-            bail!("manufacturer source has no single DATA section");
-        };
-        let source = &section.entities;
-        [(93481, 125_603, 58899), (120_654, 75450, 36791)]
+    fn authored_candidates() -> Result<Vec<(HyperbolaHealingCandidate, Vec<EntityInstance>)>> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
+        let source = &exchange.data[0].entities;
+        authored
+            .cases
             .into_iter()
-            .map(|(edge_id, plane, cone)| {
+            .map(|case| {
                 let candidate = crate::source_edge_healing::propose_plane_cone_hyperbola_healing(
-                    crate::source_edge_healing::HyperbolaHealingRequest {
-                        solid_id: 15385,
-                        source: crate::source_edge_locus::StepEdge {
-                            id: edge_id,
-                            entities: source,
-                        },
-                        source_plane_face_id: plane,
-                        source_cone_face_id: cone,
-                        source_coordinate_scale_mm: 1.0,
-                        endpoint_tolerance_mm: 1.0e-8,
-                        target_gap_mm: 1.0e-9,
-                    },
+                    case.request(authored.solid_id, source),
                 )?;
                 Ok((candidate, source.clone()))
             })
@@ -340,7 +325,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
 
     #[test]
     fn real_source_vertices_and_opposing_coedges_survive_bounded_edge_import() -> Result<()> {
-        for (candidate, source) in original_manufacturer()? {
+        for (candidate, source) in authored_candidates()? {
             let healed = healed_edge_with_source_vertices(&candidate, &source, 1.0e-8)?;
             assert!(candidate.evidence.source_curve_same_sense);
             assert!(!healed.healed_curve_same_sense);
@@ -365,8 +350,31 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                 &table,
                 healed.ids.cone_oriented_edge,
             )?;
-            assert!(!plane_use.orientation);
-            assert!(cone_use.orientation);
+            let index = build_index(&source);
+            for (actual, coedge) in [
+                (
+                    plane_use.orientation,
+                    candidate.evidence.source_plane_coedge.oriented_edge_id,
+                ),
+                (
+                    cone_use.orientation,
+                    candidate.evidence.source_cone_coedge.oriented_edge_id,
+                ),
+            ] {
+                assert_eq!(
+                    actual,
+                    original_coedge_orientation(
+                        coedge,
+                        candidate.evidence.original_edge_id,
+                        &source,
+                        &index
+                    )?
+                );
+            }
+            assert_ne!(
+                candidate.evidence.source_plane_coedge.parameter_forward,
+                candidate.evidence.source_cone_coedge.parameter_forward
+            );
             assert_eq!(
                 plane_use.edge_element.same_sense,
                 healed.healed_curve_same_sense
@@ -412,7 +420,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
 
     #[test]
     fn tampering_original_spline_sense_and_endpoint_budget_are_rejected() -> Result<()> {
-        let mut candidates = original_manufacturer()?;
+        let mut candidates = authored_candidates()?;
         let (candidate, source) = candidates.remove(0);
         assert!(healed_edge_with_source_vertices(&candidate, &source, 0.0).is_err());
         assert!(healed_edge_with_source_vertices(&candidate, &[], 1.0e-8).is_err());
@@ -441,7 +449,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
 
     #[test]
     fn changed_original_face_bound_orientation_is_rejected() -> Result<()> {
-        let (candidate, source) = original_manufacturer()?.remove(0);
+        let (candidate, source) = authored_candidates()?.remove(0);
         let index = build_index(&source);
         let loops = crate::brep::face_loops(
             candidate.evidence.source_plane_face_id,

@@ -609,8 +609,6 @@ pub fn audit_source_spline_cap_precision(
 mod tests {
     use super::*;
     #[cfg(feature = "cad-kernel-monstertruck")]
-    use crate::brep;
-    #[cfg(feature = "cad-kernel-monstertruck")]
     use monstertruck_io::step::load::ParsedStepSource;
 
     fn curve(points: &[[f64; 3]], degree: usize, weights: Option<Vec<f64>>) -> BSplineSupport {
@@ -672,38 +670,59 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn independent_manufacturer_cap_precision_fixtures() -> anyhow::Result<()> {
-        let housing =
-            include_bytes!("../../../validation/fixtures/native_relief_housing_0914dda4.step");
-        let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
-        assert_eq!(independent.strip_faces, 112);
-        assert_eq!(independent.fully_certified_strip_faces, 112);
+    fn independently_recharted_tapered_housing_cap_precision() -> anyhow::Result<()> {
+        let housing = crate::test_fixtures::TAPERED_RELIEF_ARRAY;
+        let exchange = ParsedStepSource::parse(housing)?.exchange;
+        let solid_id = crate::test_fixtures::authored_solid_id(&exchange.data[0].entities)?;
+        let independent = audit_source_spline_cap_precision(housing, 0, solid_id, None)?;
+        assert_eq!(
+            independent.authored_uncertainty_mm.map(f64::to_bits),
+            Some(1e-5_f64.to_bits())
+        );
+        assert_eq!(independent.strip_faces, 24);
+        assert_eq!(independent.fully_certified_strip_faces, 24);
+        assert_eq!(independent.cap_witnesses.len(), 48);
         assert_eq!(independent.unresolved_strip_faces.len(), 0);
-        let oblique =
-            include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
-        let independent_oblique = audit_source_spline_cap_precision(oblique, 0, 5442, None)?;
-        assert_eq!(independent_oblique.strip_faces, 98);
-        assert_eq!(independent_oblique.fully_certified_strip_faces, 98);
-        assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
-
+        // An affine change of the complete knot domain leaves the
+        // physical cap exactly identical, not merely within tolerance.
+        assert!(
+            independent
+                .cap_witnesses
+                .iter()
+                .all(|witness| witness.bound_mm.to_bits() == 0.0_f64.to_bits())
+        );
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn original_round_network_precision_qualified_spline_caps() -> anyhow::Result<()> {
-        let original = include_bytes!(
-            "../../../validation/fixtures/native_drafted_round_network_0b5a3544.step"
+    fn inclined_authored_relief_caps_remain_precision_certified() -> anyhow::Result<()> {
+        let source = crate::test_fixtures::incline_authored_fixture(
+            crate::test_fixtures::BATCHED_SPLINE_RELIEFS,
+        )?;
+        let exchange = ParsedStepSource::parse(source.as_bytes())?.exchange;
+        let solid_id = crate::test_fixtures::authored_solid_id(&exchange.data[0].entities)?;
+        let audit = audit_source_spline_cap_precision(source.as_bytes(), 0, solid_id, None)?;
+        assert_eq!(audit.strip_faces, 13);
+        assert_eq!(audit.fully_certified_strip_faces, 13);
+        assert_eq!(audit.cap_witnesses.len(), 26);
+        assert_eq!(audit.unresolved_strip_faces.len(), 0);
+        assert!(
+            audit
+                .cap_witnesses
+                .iter()
+                .all(|witness| witness.bound_mm <= audit.target_bound_mm)
         );
-        let source = ParsedStepSource::parse(original)?.exchange;
-        let [section] = source.data.as_slice() else {
-            anyhow::bail!("expected one STEP data section");
-        };
-        let solids = brep::manifold_solid_ids(&section.entities);
-        let [solid] = solids.as_slice() else {
-            anyhow::bail!("expected a single source solid");
-        };
-        let report = audit_source_spline_cap_precision(original, 0, *solid, None)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn authored_disagreeing_caps_require_a_real_precision_bound() -> anyhow::Result<()> {
+        let authored = crate::test_fixtures::authored_cap_disagreement(1e-5)?;
+        let original = authored.source.as_bytes();
+        let solid = authored.solid_id;
+        let report = audit_source_spline_cap_precision(original, 0, solid, None)?;
         assert_eq!(report.strip_faces, 13);
         assert_eq!(report.fully_certified_strip_faces, 13);
         assert_eq!(report.cap_witnesses.len(), 26);
@@ -718,12 +737,18 @@ mod tests {
             .map(|e| e.bound_mm)
             .reduce(f64::max)
             .ok_or_else(|| anyhow::anyhow!("missing precision evidence"))?;
-        assert!(maximum <= report.target_bound_mm);
+        assert!(maximum > 0. && maximum <= report.target_bound_mm);
+        assert!(authored.perturbed_edges.iter().all(|edge| {
+            report
+                .cap_witnesses
+                .iter()
+                .any(|witness| witness.source_edge_id == *edge && witness.bound_mm > 0.)
+        }));
 
         let strict = audit_source_spline_cap_precision(
             original,
             0,
-            *solid,
+            solid,
             Some(crate::boundary_proof::TEST_BOUNDARY_TOL_MM),
         )?;
         eprintln!(
@@ -748,40 +773,37 @@ mod tests {
         );
         // The bound must be meaningful, not a tolerance-independent
         // acceptance of every author-declared STEP curve mismatch.
-        let sub_angstrom = audit_source_spline_cap_precision(original, 0, *solid, Some(1.0e-10))?;
+        let sub_angstrom = audit_source_spline_cap_precision(original, 0, solid, Some(1.0e-10))?;
         assert_eq!(sub_angstrom.strip_faces, 13);
         assert!(sub_angstrom.fully_certified_strip_faces < strict.fully_certified_strip_faces);
-        assert!(audit_source_spline_cap_precision(original, 0, *solid, Some(0.0)).is_err());
+        assert!(audit_source_spline_cap_precision(original, 0, solid, Some(0.0)).is_err());
         let broader = audit_source_spline_cap_precision(
             original,
             0,
-            *solid,
+            solid,
             Some(2.0 * report.target_bound_mm),
         )?;
         assert_eq!(broader.target_bound_mm, 2.0 * report.target_bound_mm);
 
-        let original_utf8 = std::str::from_utf8(original)?;
-        let micron_precision =
-            original_utf8.replacen("LENGTH_MEASURE(0.00001)", "LENGTH_MEASURE(0.000000001)", 1);
-        assert_ne!(micron_precision, original_utf8);
+        let narrow_source = crate::test_fixtures::authored_cap_disagreement(1e-9)?;
         let narrow =
-            audit_source_spline_cap_precision(micron_precision.as_bytes(), 0, *solid, None)?;
+            audit_source_spline_cap_precision(narrow_source.source.as_bytes(), 0, solid, None)?;
         assert_eq!(narrow.authored_uncertainty_mm, Some(1.0e-9));
         assert!(narrow.fully_certified_strip_faces < report.fully_certified_strip_faces);
         assert_eq!(
             narrow.unresolved_strip_faces.len(),
             narrow.strip_faces - narrow.fully_certified_strip_faces
         );
-        let absent_context = original_utf8.replacen(
+        let absent_context = authored.source.replacen(
             "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT",
             "NOT_AN_UNCERTAINTY_CONTEXT",
             1,
         );
         assert!(
-            audit_source_spline_cap_precision(absent_context.as_bytes(), 0, *solid, None).is_err()
+            audit_source_spline_cap_precision(absent_context.as_bytes(), 0, solid, None).is_err()
         );
         eprintln!(
-            "manufacturer: {} source strip faces, {} independently bounded caps, max certified {maximum} mm / source {:?} mm",
+            "authored: {} source strip faces, {} independently bounded caps, max certified {maximum} mm / source {:?} mm",
             report.fully_certified_strip_faces,
             report.cap_witnesses.len(),
             report.authored_uncertainty_mm

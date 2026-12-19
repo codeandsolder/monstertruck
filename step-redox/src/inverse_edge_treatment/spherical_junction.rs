@@ -610,8 +610,7 @@ mod tests {
 
     #[test]
     fn drafted_round_network_intersects_actual_terminal_cap() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
+        let bytes = crate::test_fixtures::DRAFTED_ROUND_RELIEFS;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -642,10 +641,37 @@ mod tests {
         assert_eq!(plan.patch.remove_faces.len(), 12);
         assert_eq!(plan.selectors.len(), 8);
         assert_eq!(plan.junction_faces.len(), 4);
+
+        // Independent sharp authored corners, before the OCCT rolling
+        // ball operation. The four lower points lie on the actual cap.
+        let mut endpoints = Vec::new();
+        for (_, selector) in &plan.selectors {
+            let EdgeSelector::Segment { start_mm, end_mm } = selector else {
+                anyhow::bail!("drafted rail is not a straight inverse segment");
+            };
+            endpoints.extend([*start_mm, *end_mm]);
+        }
+        for x_sign in [-1., 1.] {
+            for y_sign in [-1., 1.] {
+                for (corner, degree) in [
+                    ([10. * x_sign, 7. * y_sign, 0.], 1),
+                    ([9.5 * x_sign, 6.5 * y_sign, 4.], 3),
+                ] {
+                    assert_eq!(
+                        endpoints
+                            .iter()
+                            .filter(|&&point| distance(point, corner) <= GEOM_TOL_MM)
+                            .count(),
+                        degree,
+                        "{corner:?}"
+                    );
+                }
+            }
+        }
         let edited = kernel.edit_source_topology(&document, loaded.source, &[plan.patch])?;
         let summary = kernel.inspect_edited_source(&edited)?;
         assert_eq!(summary.boundary_shells, 1);
-        assert_eq!(summary.faces, 171);
+        assert_eq!(summary.faces, 41);
         Ok(())
     }
 }

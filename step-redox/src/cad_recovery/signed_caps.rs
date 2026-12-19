@@ -450,92 +450,110 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn mixed_source_assembly_discovers_all_attached_features() -> Result<()> {
+    fn authored_lobe_and_tapered_lip_are_discovered_once() -> Result<()> {
         use crate::{
-            reduced_brep::ReducedSolid, solid_lofts::detect_extended_ruled_end_extensions,
+            cad_recovery::{
+                compose_constructive_sequence_model_with_stages,
+                rebuilt_kernel_boundary_matches_source,
+            },
+            reduced_brep::ReducedSolid,
+            solid_lofts::detect_extended_ruled_end_extensions,
+            test_fixtures::{LOBE_LIP_HOST, authored_channel_host_caps},
         };
-        let exchange = ParsedStepSource::parse(include_bytes!(
-            "../../validation/fixtures/native_mixed_treatment_4a6356.step"
-        ))?
-        .exchange;
+        let (solid_id, host_caps) = authored_channel_host_caps(LOBE_LIP_HOST)?;
+        let exchange = ParsedStepSource::parse(LOBE_LIP_HOST)?.exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let reduced = ReducedSolid::from_step(
-            171,
+            solid_id,
             entities,
             &index,
             StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, &index),
         )
-        .context("mixed source")?;
+        .context("authored topology")?;
         let proposals = detect_signed_cap_pairs_from_reduced(&reduced);
         let host = proposals
             .iter()
-            .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == [620, 1159])
+            .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == host_caps)
             .context("host")?;
-        let cutter = proposals
-            .iter()
-            .find(|p| p.interval == CapInterval::Void && p.prism.cap_face_ids == [391, 429])
-            .context("channel")?;
         let extensions = detect_extended_ruled_end_extensions(&reduced);
         let additions = additive_features(&reduced, host, &proposals, &extensions)?;
-        assert!(
-            additions.iter().any(|p| p
-                .model
-                .nodes
-                .iter()
-                .any(|n| matches!(n, CadNode::Loft { sections } if sections.len() == 4))),
-            "missing attached multistage loft"
-        );
-        assert!(
-            additions
-                .iter()
-                .any(|p| p.face_ids.contains(&175) && p.face_ids.contains(&299)),
-            "missing attached tangent lip"
-        );
         assert_eq!(
             additions.len(),
             2,
-            "competing partial lofts must not be composed twice"
+            "each attached feature must be composed once"
         );
-        let rounds = super::super::channel_round_ends::detect(&reduced, &cutter.prism);
-        assert_eq!(rounds.len(), 2);
-        let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let source = SourceRecovery::from_physical(171, entities, &index, &kernel);
-        // The two off-carrier edges have independently bounded deviations
-        // below the engineering recovery allowance (see the cylinder-healing
-        // regression). The original source is admissible at that accuracy,
-        // without replacing those edges or claiming exact geometry.
-        assert!(source.is_some());
-        let (model, root) = compose(host, &additions, &[cutter], &rounds)?;
-        assert_eq!(model.roots, [root]);
-        model.validate()?;
+        assert!(additions.iter().any(|p| {
+            p.model
+                .nodes
+                .iter()
+                .any(|n| matches!(n, CadNode::Loft { sections } if sections.len() == 4))
+        }));
+        assert!(
+            additions
+                .iter()
+                .any(|p| p.model.nodes.iter().any(|n| matches!(
+                    n,
+                    CadNode::Boolean {
+                        op: BooleanOp::Intersection,
+                        ..
+                    }
+                )))
+        );
+        let (base, base_root) = model(&host.prism)?;
+        let mut steps = vec![ConstructiveStep {
+            model: &base,
+            root: base_root,
+            operation: None,
+        }];
+        steps.extend(additions.iter().map(|addition| ConstructiveStep {
+            model: &addition.model,
+            root: addition.root,
+            operation: Some(BooleanOp::Union),
+        }));
+        let (model, stages) = compose_constructive_sequence_model_with_stages(&steps)?;
+        assert_eq!(stages.len(), 3);
+        let kernel = MonstertruckKernel::project_standard();
+        let mut session = kernel.session(&model)?;
+        for &stage in &stages {
+            let body = session.evaluate(stage)?;
+            assert!(kernel.summarize(&body).is_single_solid());
+        }
+        let body = session.evaluate(stages[2])?;
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel, &body, solid_id, entities
+        )?);
         Ok(())
     }
+
     #[test]
-    fn healed_mixed_source_recovers_as_complete_signed_cap_assembly() -> Result<()> {
+    fn healed_authored_channel_recovers_as_complete_signed_cap_assembly() -> Result<()> {
         use crate::full_source_cylinder_healing::{
             FullSourceCylinderRepair, heal_cylinder_step_document,
         };
-        let requests = [1049, 1063].map(|edge_id| FullSourceCylinderRepair {
+        use crate::test_fixtures::{
+            ROUNDED_CHANNEL, authored_rounded_channel_caps, perturb_authored_cylinder_edges,
+        };
+        let authored = perturb_authored_cylinder_edges(ROUNDED_CHANNEL, -1.)?;
+        let (solid_id, host_caps, void_caps) = authored_rounded_channel_caps(ROUNDED_CHANNEL)?;
+        assert_eq!(solid_id, authored.solid_id);
+        let requests = authored.edges.map(|edge_id| FullSourceCylinderRepair {
             data_section: 0,
-            solid_id: 171,
+            solid_id,
             edge_id,
             endpoint_tolerance_mm: 1e-8,
             target_gap_mm: 1e-9,
             leader_tolerance_mm: 2e-10,
             max_leader_segments: 8192,
         });
-        let healed = heal_cylinder_step_document(
-            include_bytes!("../../validation/fixtures/native_mixed_treatment_4a6356.step"),
-            &requests,
-        )?;
+        let healed = heal_cylinder_step_document(authored.source.as_bytes(), &requests)?;
         let exchange = ParsedStepSource::parse(healed.step.as_bytes())?.exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let kernel = MonstertruckKernel::project_standard();
-        let source = SourceRecovery::from_physical(171, entities, &index, &kernel)
-            .context("repaired source boundary not certified")?;
+        let source = SourceRecovery::from_physical(solid_id, entities, &index, &kernel)
+            .context("repaired authored source boundary not certified")?;
         let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(
             healed.step.as_bytes(),
             &kernel,
@@ -552,7 +570,7 @@ mod tests {
         );
         let selected = report.selected_fragments().collect::<Vec<_>>();
         let [chosen] = selected.as_slice() else {
-            anyhow::bail!("complete mixed assembly not recovered");
+            anyhow::bail!("complete rounded channel not recovered");
         };
         let fragment = &chosen.fragment;
         let CadFragmentSource::SignedCapAssembly {
@@ -568,10 +586,56 @@ mod tests {
                 fragment.source
             );
         };
-        assert_eq!(*host_cap_face_ids, [620, 1159]);
-        assert_eq!(cutter_cap_face_ids, &[[391, 429]]);
-        assert_eq!(round_end_face_ids, &[68, 680, 1079]);
-        assert!(additive_face_ids.contains(&175) && additive_face_ids.contains(&156));
+        assert_eq!(*host_cap_face_ids, host_caps);
+        assert_eq!(cutter_cap_face_ids, &[void_caps]);
+        assert_eq!(round_end_face_ids.len(), 2);
+        assert_eq!(additive_face_ids.as_slice(), [] as [u64; 0]);
+        assert!(source.proves(&fragment.model, fragment.root, None)?);
+        Ok(())
+    }
+
+    /// The complete curved channel and an independently attached
+    /// four-station loft must remain one editable source-proven body.
+    #[test]
+    fn authored_rounded_channel_and_terminal_loft_recover_together() -> Result<()> {
+        use crate::test_fixtures::{ROUNDED_CHANNEL_LOBE, authored_solid_id};
+        let kernel = MonstertruckKernel::project_standard();
+        let source = ParsedStepSource::parse(ROUNDED_CHANNEL_LOBE)?.exchange;
+        let entities = &source.data[0].entities;
+        let solid_id = authored_solid_id(entities)?;
+        let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(
+            ROUNDED_CHANNEL_LOBE,
+            &kernel,
+        )?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(report.body_scan.solids[0].faces, 25);
+        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source]
+        );
+        let selected = report.selected_fragments().collect::<Vec<_>>();
+        let [chosen] = selected.as_slice() else {
+            anyhow::bail!("one complete authored body expected");
+        };
+        let fragment = &chosen.fragment;
+        assert!(
+            fragment
+                .model
+                .nodes
+                .iter()
+                .any(|node| matches!(node, CadNode::Loft { sections } if sections.len()==4))
+        );
+        assert!(fragment.model.nodes.iter().any(|node| matches!(
+            node,
+            CadNode::Boolean {
+                op: BooleanOp::Difference,
+                ..
+            }
+        )));
+        let index = build_index(entities);
+        let source = SourceRecovery::from_physical(solid_id, entities, &index, &kernel)
+            .context("authored boundary")?;
         assert!(source.proves(&fragment.model, fragment.root, None)?);
         Ok(())
     }

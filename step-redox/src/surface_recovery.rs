@@ -1325,41 +1325,77 @@ mod tests {
     }
 
     #[test]
-    fn real_antenna_screw_strips_share_pitch_and_authored_rational_motion() -> anyhow::Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+    fn independently_authored_screw_strips_share_exact_motion() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::*;
+        let bytes = include_bytes!("../validation/fixtures/synthetic_screw_tool.step");
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
+        let id = crate::test_fixtures::authored_solid_id(entities)?;
+        let faces = crate::brep::solid_face_ids(id, entities, &index)
+            .ok_or_else(|| anyhow::anyhow!("authored screw tool shell"))?;
+        assert_eq!(faces.len(), 8);
         let mut charts = Vec::new();
-        for surface_id in [2749, 2960, 4526] {
-            let chart = analyze_rational_screw_strip(
-                surface_id,
+        for face in faces {
+            let surface = crate::brep::face_surface(face, entities, &index)
+                .ok_or_else(|| anyhow::anyhow!("authored screw carrier"))?;
+            if let Some(chart) = analyze_rational_screw_strip(
+                surface,
                 entities,
                 &index,
                 1.0e-8,
                 StepModelSpace::AUTHORED,
-            )
-            .ok_or_else(|| anyhow::anyhow!("source screw strip #{surface_id} is not certified"))?;
-            assert_eq!(chart.motion.spans(), 50);
-            assert!(
-                (chart.motion.angle_rad().abs() / std::f64::consts::TAU - 6.25).abs() < 1.0e-10
-            );
-            assert!((chart.motion.pitch_mm() - 0.8).abs() < 1.0e-10);
-            assert!(chart.max_deviation_mm <= 1.0e-8);
-            charts.push(chart);
+            ) {
+                assert_eq!(chart.motion.spans(), 18);
+                assert!(
+                    (chart.motion.angle_rad().abs() / std::f64::consts::TAU - 2.25).abs() < 1e-10
+                );
+                assert!((chart.motion.pitch_mm() - 1.).abs() < 1e-10);
+                assert!(chart.max_deviation_mm <= 1e-8);
+                charts.push(chart);
+            }
         }
-        // The entire three-strip groove shares one axial motion; the
-        // origin may differ along that axis for different meridian stations.
+        assert_eq!(charts.len(), 6);
+        // Verify each physical strip against one of the six independently
+        // sketched meridian segments, at either end of the sweep.
+        let profile = [
+            [3.5, 5.2],
+            [2.8, 5.4],
+            [2.8, 5.6],
+            [3.5, 5.8],
+            [3.65, 5.8],
+            [3.65, 5.2],
+        ];
+        let mut remaining = (0..profile.len()).collect::<Vec<_>>();
         let reference = charts[0].motion;
-        for chart in &charts[1..] {
-            assert!(chart.motion.axis().dot(&reference.axis()) > 1.0 - 1.0e-12);
+        for chart in charts {
+            assert!(chart.motion.axis().dot(&reference.axis()).abs() > 1. - 1e-12);
             assert!(
                 (chart.motion.origin() - reference.origin())
                     .cross(&reference.axis())
                     .norm()
-                    < 1.0e-8
+                    < 1e-8
             );
+            let close = |a: Point3, b: [f64; 2], travel: f64| {
+                (a.x.hypot(a.y) - b[0]).abs() < 1e-8 && (a.z - b[1] - travel).abs() < 1e-8
+            };
+            let [a, b] = chart.section;
+            let position = remaining
+                .iter()
+                .position(|&i| {
+                    let first = profile[i];
+                    let last = profile[(i + 1) % profile.len()];
+                    [0., -2.25].into_iter().any(|travel| {
+                        (close(a, first, travel) && close(b, last, travel))
+                            || (close(a, last, travel) && close(b, first, travel))
+                    })
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("unrecognized or repeated authored strip {a:?} {b:?}")
+                })?;
+            remaining.swap_remove(position);
         }
+        assert_eq!(remaining, [] as [usize; 0]);
         Ok(())
     }
 
