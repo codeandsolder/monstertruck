@@ -1362,7 +1362,7 @@ dependencies = [
 [[package]]
 name = "occt-wasm"
 version = "8.3.1"
-source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=f65b490825836c6d888782acf91afb50331a7039#f65b490825836c6d888782acf91afb50331a7039"
+source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=f671af415cd52e408a4ccb32dceb90ca369fcdf5#f671af415cd52e408a4ccb32dceb90ca369fcdf5"
 dependencies = [
  "brotli",
  "thiserror",
