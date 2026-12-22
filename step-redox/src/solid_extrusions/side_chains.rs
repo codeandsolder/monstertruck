@@ -681,6 +681,7 @@ mod tests {
             axis: [0., 0., 1.],
             x_direction: [1., 0., 0.],
             radius_mm: 1.,
+            chart_outward: true,
         };
         let mut edge = circle(1, [1., 0., 0.], [0., 1., 0.], true);
         let spline = BSplineSupport {
@@ -746,6 +747,7 @@ mod tests {
                 axis: [0., 0., 1.],
                 x_direction: [1., 0., 0.],
                 radius_mm: 1.,
+                chart_outward: true,
             }),
             vec![
                 bottom.loop_edges[0].clone(),

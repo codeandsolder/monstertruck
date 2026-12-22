@@ -1646,6 +1646,21 @@ mod tests {
         );
         assert_eq!(native.vertices.len(), native.info.triangles * 18);
         assert_eq!(native.triangle_groups.len(), native.info.triangles);
+        // Keep the large source regression on the optimized native kernel;
+        // the browser separately exercises the same transfer/provenance
+        // contract on an authored frustum.
+        let mesh = session.recover_mesh(0.01)?;
+        assert_eq!(mesh.info.input_polygons, Some(source.info.triangles));
+        assert!(mesh.info.triangles > 0, "{:?}", mesh.info.notes);
+        let covered = mesh.info.covered_polygons.context("mesh coverage")?;
+        assert!(covered > 0 && covered <= source.info.triangles);
+        assert!(
+            mesh.info
+                .groups
+                .iter()
+                .any(|group| group.polygons > 0 && !group.sources.is_empty())
+        );
+        assert_eq!(mesh.triangle_groups.len(), mesh.info.triangles);
         Ok(())
     }
 
