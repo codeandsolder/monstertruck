@@ -1724,11 +1724,14 @@ name = "monstertruck-inspection-model"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "js-sys",
  "nalgebra",
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]
@@ -1769,13 +1772,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
+ "js-sys",
  "monstertruck-core",
+ "monstertruck-inspection-model",
  "monstertruck-mesh-lod",
  "monstertruck-meshing",
  "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-test",
+ "web-sys",
  "web-time",
 ]
 
@@ -1983,6 +1989,9 @@ dependencies = [
  "monstertruck-topology",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]
