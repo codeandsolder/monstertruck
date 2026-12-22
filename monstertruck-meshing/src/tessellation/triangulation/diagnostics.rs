@@ -64,6 +64,22 @@ impl std::fmt::Display for FaceDropReason {
 
 static FACE_DROP_COUNT: AtomicU64 = AtomicU64::new(0);
 
+static UNRESOLVED_FACET_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Number of analytic faces whose filled facets could not be certified
+/// within the requested tolerance. This is separate from face drops.
+pub fn unresolved_facet_face_count() -> u64 { UNRESOLVED_FACET_COUNT.load(Ordering::Relaxed) }
+
+/// Reset the process-wide unresolved analytic-facet face census.
+pub fn reset_unresolved_facet_face_count() -> u64 {
+    UNRESOLVED_FACET_COUNT.swap(0, Ordering::Relaxed)
+}
+
+pub(super) fn observe_unresolved_facets(facets: usize, tolerance: f64) {
+    UNRESOLVED_FACET_COUNT.fetch_add(1, Ordering::Relaxed);
+    log::warn!("tessellation: {facets} filled facets remain unqualified at tolerance {tolerance}");
+}
+
 /// Number of faces the tessellator has silently dropped in this process.
 ///
 /// Counts since process start (or since the last [`reset_face_drop_count`]). A

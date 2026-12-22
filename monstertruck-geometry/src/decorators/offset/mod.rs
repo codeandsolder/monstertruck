@@ -215,14 +215,4 @@ where
     }
     #[inline]
     fn evaluate(&self, u: f64, v: f64) -> Self::Point { self.derivative_mn(0, 0, u, v) }
-    #[inline]
-    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }
-    #[inline]
-    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 1, u, v) }
-    #[inline]
-    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(2, 0, u, v) }
-    #[inline]
-    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 1, u, v) }
-    #[inline]
-    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 2, u, v) }
 }

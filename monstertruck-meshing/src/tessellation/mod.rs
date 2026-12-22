@@ -29,7 +29,8 @@ pub enum TessellationPrimitiveMode {
     Triangles,
     /// Convert triangles to quads when possible.
     PreferQuads,
-    /// Force all triangles into quads.
+    /// Complete a shell using conforming quadrilateral subdivisions.
+    /// Poor-quality subdivisions may retain triangles encoded as collapsed quads.
     AllQuads,
     /// Prefer UV-grid quads and keep non-quad elements near trims.
     IsoQuads,
@@ -181,6 +182,7 @@ pub trait MeshedShape {
 pub use triangulation::ExactTrimBoundary2D;
 pub use triangulation::{
     FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count,
+    reset_unresolved_facet_face_count, unresolved_facet_face_count,
 };
 
 /// A typed tessellation refusal, produced ONLY by the opt-in strict meshing path

@@ -145,6 +145,16 @@ macro_rules! derive_surface_self_method {
 }
 
 impl ParametricSurface3D for Surface {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        derive_surface_method!(self, ParametricSurface3D::analytic_facet_model,)
+    }
+
+    fn has_affine_parameterization(&self) -> bool {
+        derive_surface_method!(self, ParametricSurface3D::has_affine_parameterization,)
+    }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) {
         derive_surface_method!(self, ParametricSurface3D::closed_chart_periods,)
     }

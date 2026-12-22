@@ -9,9 +9,12 @@ use crate::{prelude::*, usize_to_f64};
 
 mod meridian_intersection;
 mod parameterization;
+mod strip_incidence;
 pub use meridian_intersection::{
     ScrewMeridianCarrier, ScrewMeridianIntersection, intersect_screw_meridian_carrier,
 };
+pub use parameterization::register_screw_curve_parameter;
+pub use strip_incidence::bound_screw_strip_curve_incidence;
 
 /// A finite screw motion with a uniform angular increment per rational span.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,7 +281,7 @@ fn shared_axis_candidates(rows: &[Vec<Point3>; 2]) -> impl Iterator<Item = Vecto
     // For axial sections the section itself supplies the axis; orient it
     // using the rotation of the nondegenerate rail.
     let section = b[0] - a[0];
-    let rotation = [sag(a).cross(&(chord(a))), sag(b).cross(&(chord(b)))]
+    let rotation = [sag(a).cross(&chord(a)), sag(b).cross(&chord(b))]
         .into_iter()
         .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
         .unwrap_or_else(Vector3::zero);

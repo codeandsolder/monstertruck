@@ -226,12 +226,67 @@ impl CircularProfile {
         )
     }
 
+    // A filled sphere triangle attains its maximum radial distance at a
+    // vertex and its minimum at an edge projection or the interior plane
+    // projection. Work in the center-relative frame to avoid cancellation.
+    fn sphere_triangle(self, points: [Vector3; 3]) -> Option<CarrierResidual> {
+        if points.iter().any(|point| !point.norm_squared().is_finite()) {
+            return None;
+        }
+        let maximum = points.iter().map(|p| p.norm()).fold(0.0_f64, f64::max);
+        let mut minimum = maximum;
+        for i in 0..3 {
+            let start = points[i];
+            let direction = points[(i + 1) % 3] - start;
+            let length = direction.norm_squared();
+            let t = if length > 0.0 {
+                (-start.dot(&direction) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            minimum = minimum.min((start + direction * t).norm());
+        }
+        let normal = (points[1] - points[0]).cross(&(points[2] - points[0]));
+        let length = normal.norm();
+        if length > 0.0 && length.is_finite() {
+            let normal = normal / length;
+            let foot = normal * points[0].dot(&normal);
+            if (0..3).all(|i| {
+                (points[(i + 1) % 3] - points[i])
+                    .cross(&(foot - points[i]))
+                    .dot(&normal)
+                    >= 0.0
+            }) {
+                minimum = minimum.min(foot.norm());
+            }
+        }
+        let witnessed = (maximum - self.profile_radius)
+            .abs()
+            .max((minimum - self.profile_radius).abs());
+        residual(
+            (64.0 * f64::EPSILON).mul_add(maximum.max(self.profile_radius), witnessed),
+            witnessed,
+            None,
+        )
+    }
+
     // Source polygon interiors use the same vertex-zero fan semantics as
     // the mesh triangle iterator. First certify the entire convex hull
     // when possible; only subdivide triangles for inconclusive bounds.
     pub(super) fn facet(self, points: &[Point3], budget: f64) -> Option<CarrierResidual> {
         if points.len() < 3 || budget.is_nan() || budget < 0.0 {
             return None;
+        }
+        if self.radial_center == 0.0 {
+            let mut upper = 0.0_f64;
+            let mut witness = 0.0_f64;
+            for pair in points[1..].windows(2) {
+                let triangle = [points[0], pair[0], pair[1]].map(|point| point - self.center);
+                let bound = self.sphere_triangle(triangle)?;
+                upper = upper.max(bound.upper_bound);
+                witness = witness.max(bound.witnessed_max);
+            }
+            return residual(upper, witness, None);
         }
         let local = points.iter().map(|&p| p - self.center).collect::<Vec<_>>();
         let measured = self.hull_bound(&local)?;

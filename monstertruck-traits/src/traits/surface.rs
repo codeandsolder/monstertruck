@@ -19,15 +19,20 @@ pub trait ParametricSurface: Clone {
     /// Evaluates the surface at `(u, v)`, returning the point `S(u, v)`.
     fn evaluate(&self, u: f64, v: f64) -> Self::Point;
     /// Returns `∂S/∂u` at `(u, v)`.
-    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector;
+    #[inline]
+    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }
     /// Returns `∂S/∂v` at `(u, v)`.
-    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector;
+    #[inline]
+    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 1, u, v) }
     /// Returns `∂²S/∂u²` at `(u, v)`.
-    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector;
+    #[inline]
+    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(2, 0, u, v) }
     /// Returns `∂²S/∂u∂v` at `(u, v)`.
-    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector;
+    #[inline]
+    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 1, u, v) }
     /// Returns `∂²S/∂v²` at `(u, v)`.
-    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector;
+    #[inline]
+    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 2, u, v) }
     /// Evaluate the point and its first derivatives at the same parameter.
     ///
     /// Implementors with a shared basis/evaluation kernel can override this
@@ -225,6 +230,23 @@ impl<S: ParametricSurface<Point = Point2, Vector = Vector2>> ParametricSurface2D
 
 /// 3D parametric surface
 pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector3> {
+    /// Structurally known analytic carrier for continuous filled-facet bounds.
+    /// No sampled fit or finite-trim certificate is implied. Unknown surface
+    /// representations return no model.
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        None
+    }
+
+    /// Certify that evaluation is affine in the two chart coordinates.
+    ///
+    /// An affine chart maps straight parameter-space chords to straight
+    /// spatial chords, so boundary-only triangulation requires no interior
+    /// curvature samples. Unknown or nonlinear charts return false; agreement
+    /// of finitely many normals is not an affine certificate.
+    fn has_affine_parameterization(&self) -> bool { false }
+
     /// Exact closed parameter-chart spans, when opposite intrinsic boundary
     /// curves agree pointwise at the same transverse parameter.
     ///
@@ -272,6 +294,14 @@ pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for &S {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        (*self).analytic_facet_model()
+    }
+
+    fn has_affine_parameterization(&self) -> bool { (*self).has_affine_parameterization() }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (*self).closed_chart_periods() }
 
     fn collapsed_boundary_parameter(
@@ -288,6 +318,14 @@ impl<S: ParametricSurface3D> ParametricSurface3D for &S {
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for Box<S> {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        (**self).analytic_facet_model()
+    }
+
+    fn has_affine_parameterization(&self) -> bool { (**self).has_affine_parameterization() }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (**self).closed_chart_periods() }
 
     fn collapsed_boundary_parameter(
@@ -337,7 +375,7 @@ pub trait ParameterDivision2D {
     ///
     /// # Panics
     ///
-    /// `tol` must be greater than or equal to `KERNEL_EPSILON`.
+    /// `tol` must be finite and positive in the surface's coordinate system.
     fn parameter_division(&self, range: SurfaceParameterRange, tol: f64) -> (Vec<f64>, Vec<f64>);
 }
 

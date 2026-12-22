@@ -523,6 +523,7 @@ mod tests {
             edge_id,
             endpoint_tolerance_mm: 1e-8,
             target_gap_mm: 1e-9,
+            max_source_displacement_mm: 0.000_4,
             leader_tolerance_mm: 2e-10,
             max_leader_segments: 8192,
         });
