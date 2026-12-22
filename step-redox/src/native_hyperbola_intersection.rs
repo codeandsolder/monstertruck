@@ -73,10 +73,7 @@ pub fn native_healed_intersection_curve(candidate: &HyperbolaHealingCandidate) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        source_edge_healing::{HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing},
-        source_edge_locus::StepEdge,
-    };
+    use crate::source_edge_healing::propose_plane_cone_hyperbola_healing;
     use anyhow::{Result, bail};
     use monstertruck_geometry::prelude::{ParametricCurve, ParametricSurface};
     use monstertruck_io::step::{
@@ -85,36 +82,22 @@ mod tests {
     };
     use step_p21::tables::EntityTable;
 
-    fn original_manufacturer() -> Result<Vec<HyperbolaHealingCandidate>> {
-        let text = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(text)?;
-        let [section] = exchange.data.as_slice() else {
-            bail!("manufacturer input must have exactly one DATA section");
-        };
-        [(93481, 125_603, 58899), (120_654, 75450, 36791)]
+    fn authored_candidates() -> Result<Vec<HyperbolaHealingCandidate>> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
+        let entities = &exchange.data[0].entities;
+        authored
+            .cases
             .into_iter()
-            .map(|(edge, plane, cone)| {
-                propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-                    solid_id: 15385,
-                    source: StepEdge {
-                        id: edge,
-                        entities: &section.entities,
-                    },
-                    source_plane_face_id: plane,
-                    source_cone_face_id: cone,
-                    source_coordinate_scale_mm: 1.0,
-                    endpoint_tolerance_mm: 1.0e-8,
-                    target_gap_mm: 1.0e-9,
-                })
+            .map(|case| {
+                propose_plane_cone_hyperbola_healing(case.request(authored.solid_id, entities))
             })
             .collect()
     }
 
     #[test]
-    fn both_manufacturer_edges_emit_independent_exact_plane_and_cone_supports() -> Result<()> {
-        for candidate in original_manufacturer()? {
+    fn both_authored_edges_emit_independent_exact_plane_and_cone_supports() -> Result<()> {
+        for candidate in authored_candidates()? {
             let geometry = native_healed_intersection_curve(&candidate);
             let Curve3D::SurfaceCurve(intersection) = &geometry else {
                 bail!("native healed curve must retain associated geometry");

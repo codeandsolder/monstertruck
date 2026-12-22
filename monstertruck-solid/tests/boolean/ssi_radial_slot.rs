@@ -1,3 +1,6 @@
+#[path = "../fixtures/radial_slot.rs"]
+mod fixture;
+
 use super::common::solid_angle_contains;
 use anyhow::Result;
 use monstertruck_geometry::prelude::ParametricCurve;
@@ -5,15 +8,12 @@ use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::Solid;
 use monstertruck_solid::{GeometryPolicy, difference};
 
-/// Source-derived slotted revolution: the cutter extends past one exact trim,
+/// Independently authored slotted revolution: the cutter extends past one exact trim,
 /// while two curved faces must split the opposite cutter cap. Watertightness
 /// alone is not enough: check material occupancy with an independent oracle.
 #[test]
-fn source_radial_slot_exact_difference_preserves_material_and_manifold() -> Result<()> {
-    let source: Solid =
-        serde_json::from_slice(include_bytes!("../fixtures/radial-slot-source/host.json"))?;
-    let cutter: Solid =
-        serde_json::from_slice(include_bytes!("../fixtures/radial-slot-source/cutter.json"))?;
+fn authored_radial_slot_exact_difference_preserves_material_and_manifold() -> Result<()> {
+    let (source, cutter) = fixture::operands()?;
     let result = difference(&source, &cutter, GeometryPolicy::standard(1.0e-5))?;
     assert_eq!(result.boundaries().len(), 1);
     assert!(result.boundaries()[0].check_solid_boundary().is_ok());
@@ -84,14 +84,11 @@ fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
         prelude::{NurbsCurve, TryIntoHomogeneousBsplineCurve},
     };
 
-    // Independently measured analytic STEP source, not a point inferred from
-    // the Boolean result: the two slot-root planar/cylindrical SSI arcs have
-    // radius 0.4826 mm about this exact source cylinder axis. Endpoints alone
-    // are insufficient: the previous degree-1 spline export displaced the
-    // interior by 0.0095 mm while retaining every topological endpoint.
-    let source_axis_xy = (59.384_373_707_781_98_f64, -5.257_812_234_042_557_f64);
-    let source_root_z = -2.590_787_765_957_25_f64;
-    let source_radius = 0.4826_f64;
+    // The independently authored root cap intersects the outer cylinder
+    // in two circular SSI arcs. Endpoints alone do not prove their loci.
+    let source_axis_xy = (fixture::AXIS_X, fixture::AXIS_Y);
+    let source_root_z = fixture::ROOT_Z;
+    let source_radius = fixture::ROOT_RADIUS;
     let on_root_circle = |point: Point3| {
         (point.z - source_root_z).abs() <= 1.0e-6
             && ((point.x - source_axis_xy.0).hypot(point.y - source_axis_xy.1) - source_radius)

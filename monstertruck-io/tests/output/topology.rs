@@ -1,63 +1,43 @@
+use super::{fixtures, watertight::assert_closed_manifold};
 use monstertruck_io::step::save::*;
-use monstertruck_modeling::*;
-
-macro_rules! dir ( () => { concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/shape/") });
-
-const SOLID_JSONS: &[&str] = &[
-    concat!(dir!(), "bottle.json"),
-    concat!(dir!(), "punched-cube.json"),
-    concat!(dir!(), "torus-punched-cube.json"),
-    concat!(dir!(), "cube-in-cube.json"),
-];
 
 #[test]
-fn parse_solid() {
-    for json_file in SOLID_JSONS {
-        let json = std::fs::read(json_file).unwrap();
-        let solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
-        let step_string =
+fn authored_solid_and_shell_exports_are_closed_manifolds() -> anyhow::Result<()> {
+    for (name, solid) in fixtures::suite()? {
+        let solid = solid.compress();
+        let step =
             CompleteStepDisplay::new(StepModel::from(&solid), StepHeaderDescriptor::default())
                 .to_string();
-        step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
-            panic!(
-                "failed to parse step from {json_file}\n[Error Message]\n{e}[STEP file]\n{step_string}"
-            )
-        });
+        assert_closed_manifold(name, &step)?;
+        if solid.boundaries.len() > 1 {
+            assert!(
+                step.contains("BREP_WITH_VOIDS("),
+                "{name}: inner shell not exported as a void"
+            );
+        }
+        for (i, shell) in solid.boundaries.iter().enumerate() {
+            let step =
+                CompleteStepDisplay::new(StepModel::from(shell), StepHeaderDescriptor::default())
+                    .to_string();
+            assert_closed_manifold(&format!("{name} shell {i}"), &step)?;
+        }
     }
+    Ok(())
 }
 
 #[test]
-fn parse_shell() {
-    for json_file in SOLID_JSONS {
-        let json = std::fs::read(json_file).unwrap();
-        let mut solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
-        let shell = solid.boundaries.pop().unwrap();
-        let step_string =
-            CompleteStepDisplay::new(StepModel::from(&shell), StepHeaderDescriptor::default())
-                .to_string();
-        step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
-            panic!(
-                "failed to parse step from {json_file}\n[Error Message]\n{e}[STEP file]\n{step_string}"
-            )
-        });
-    }
-}
-
-#[test]
-fn parse_solids() {
-    let solids: Vec<CompressedSolid> = SOLID_JSONS
-        .iter()
-        .map(|json_file| {
-            let json = std::fs::read(json_file).unwrap();
-            serde_json::from_reader(json.as_slice()).unwrap()
-        })
-        .collect();
-    let step_string = CompleteStepDisplay::new(
+fn authored_multiple_solids_export_distinct_closed_manifolds() -> anyhow::Result<()> {
+    let solids = fixtures::suite()?
+        .into_iter()
+        .map(|(_, solid)| solid.compress())
+        .collect::<Vec<_>>();
+    let step = CompleteStepDisplay::new(
         StepModels::from_iter(&solids),
         StepHeaderDescriptor::default(),
     )
     .to_string();
-    step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
-        panic!("failed to parse step\n[Error Message]\n{e}[STEP file]\n{step_string}")
-    });
+    assert_closed_manifold("multi-solid document", &step)?;
+    let table = monstertruck_io::step::load::Table::from_step(&step)?;
+    assert_eq!(table.manifold_solid_brep.len(), solids.len());
+    Ok(())
 }

@@ -488,10 +488,122 @@ mod tests {
         Ok((source, provenance, outcome))
     }
 
+    fn assert_authored_screw_chamfers(model: &CadModel) -> Result<()> {
+        // A replayed treatment must describe an actual authored rim,
+        // not an unrelated or zero-sized operation inserted into the DAG.
+        let chamfer_edges = model
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let CadNode::EdgeTreatment {
+                    profile: EdgeTreatmentProfile::Chamfer,
+                    edges,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                Some(edges)
+            })
+            .flatten();
+        let mut count = 0;
+        for edge in chamfer_edges {
+            count += 1;
+            let (EdgeSelector::Circle {
+                center_mm,
+                radius_mm,
+                ..
+            }
+            | EdgeSelector::CircleArc {
+                center_mm,
+                radius_mm,
+                ..
+            }) = &edge.selector
+            else {
+                anyhow::bail!("expected a circular stock rim");
+            };
+            assert!((edge.radius_mm - 0.8).abs() < 1e-8);
+            assert!((radius_mm - 3.5).abs() < 1e-8);
+            assert!(center_mm[0].hypot(center_mm[1]) < 1e-8);
+            assert!((center_mm[2] - 1.).abs() < 1e-8 || (center_mm[2] - 5.).abs() < 1e-8);
+        }
+        ensure!(count > 0, "expected an explicit replayed chamfer");
+        Ok(())
+    }
+
+    #[test]
+    fn authored_screw_and_chamfer_journal_preserves_source() -> Result<()> {
+        // The chamfered stock has a valid direct revolved representation.
+        // Independently exercise its alternative inverse treatment history:
+        // restore the groove, remove the exposed chamfers, then replay
+        // the two feature families in the reverse dependency order.
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(
+                crate::test_fixtures::SCREW_GROOVE,
+            )?
+            .exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored screw stock");
+        };
+        let source = solid.source;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing native provenance")?;
+        let exchange = document.as_ref();
+        let reduced = crate::kernel_topology::source_reduced_solid(exchange, source)?;
+        let kernel = kernel.for_source_recovery(reduced.recovery_tolerance_mm());
+        let entities = &exchange.data[source.data_section].entities;
+        let index = step_p21::graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.id, entities, &index, &kernel)
+            .context("missing original screw boundary proof")?;
+        let grooves = proof.screw_grooves();
+        let [groove] = grooves.as_slice() else {
+            anyhow::bail!("expected one certified screw groove");
+        };
+        groove.certify_local_trim(exchange, source)?;
+        let patch = groove.restoration_patch(exchange, source, provenance)?;
+        let mut edited = kernel.edit_source_topology(&document, source, &[patch])?;
+        kernel.normalize_edited_source(&mut edited)?;
+        let restored_faces = kernel.inspect_edited_source(&edited)?.faces;
+
+        let mut journal = Journal::default();
+        journal.screw(grooves);
+        let (layers, stop) =
+            treatment_layers::peel_native(&kernel, &mut edited, source.data_section, provenance)?;
+        ensure!(
+            !layers.is_empty(),
+            "restored stock chamfers must peel: {stop:?}"
+        );
+        assert!(kernel.inspect_edited_source(&edited)?.faces < restored_faces);
+        kernel.normalize_edited_source(&mut edited)?;
+        journal.treatment(layers);
+        let target = ReplayTarget {
+            source,
+            proof: Some(&proof),
+            mode: ReplayMode::AnalyticOnly,
+        };
+        let replayed = journal
+            .recognize_replay(&kernel, &edited, &target)?
+            .context("mixed screw and chamfer replay must prove the original boundary")?;
+        assert!(matches!(
+            replayed.source,
+            CadFragmentSource::ScrewGrooveComposite { .. }
+        ));
+        assert_authored_screw_chamfers(&replayed.model)?;
+        let rebuilt = kernel.evaluate(&replayed.model, replayed.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid());
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
+        Ok(())
+    }
+
     #[test]
     fn drafted_round_host_peels_nonconvex_planar_recesses() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
+        let bytes = crate::test_fixtures::DRAFTED_ROUND_RELIEFS;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -505,9 +617,10 @@ mod tests {
                 stop,
             },
         ) = peel_single_source(&kernel, &document)?;
-        assert_eq!(layers.len(), 2);
+        assert_eq!(layers.len(), 1);
         assert!(stop.is_none(), "{stop:?}");
         kernel.normalize_edited_source(&mut edited)?;
+        assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 41);
         // Independently prove the materialized tool witnesses against
         // evaluated CAD, without treating the unsupported source solid as
         // a successful recovery.
@@ -541,18 +654,14 @@ mod tests {
             proven.len(),
             families.len()
         );
+        assert_eq!(proven.len(), 5, "all authored L-pocket tools must prove");
+        assert_eq!(families.len(), 5, "five independent pocket depths");
+        assert_eq!(faces, 6, "all original planar carrier faces survive");
         assert!(
-            proven.len() >= 2,
-            "expected strictly proven materialized tools"
-        );
-        assert!(
-            families.len() >= 5,
-            "families={}, faces={faces}",
-            families.len()
-        );
-        assert!(
-            faces < 136,
-            "the previously unrecognized planar tools must be removed"
+            kernel
+                .edited_source_reduced_brep(&edited)?
+                .validate_closed_topology()
+                .is_some()
         );
         // The remaining topology must still be exportable, even though
         // full-source reconstruction is not established.

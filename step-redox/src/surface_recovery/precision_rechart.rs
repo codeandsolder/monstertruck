@@ -553,8 +553,7 @@ mod tests {
     use monstertruck_io::step::load::ParsedStepSource;
     use step_p21::graph::{build_index, entity_id};
 
-    const ORIGINAL: &[u8] =
-        include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
+    use crate::test_fixtures::authored_cap_disagreement;
 
     fn assert_rechart_preserves_source_entities(
         original: &[EntityInstance],
@@ -621,10 +620,12 @@ mod tests {
     }
 
     #[test]
-    fn original_manufacturer_private_proposal_preserves_every_source_entity() -> Result<()> {
-        let source = ParsedStepSource::parse(ORIGINAL)?.exchange;
+    fn authored_private_proposal_preserves_every_source_entity() -> Result<()> {
+        let authored = authored_cap_disagreement(1e-5)?;
+        let bytes = authored.source.as_bytes();
+        let source = ParsedStepSource::parse(bytes)?.exchange;
         let original = &source.data[0].entities;
-        let proposal = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
+        let proposal = propose_source_cap_rechart(bytes, 0, authored.solid_id)?;
         let updated = &proposal.exchange.data[0].entities;
         let manifest = &proposal.manifest;
         eprintln!(
@@ -638,7 +639,12 @@ mod tests {
             manifest.certified_cap_locus_target_mm.to_bits(),
             crate::boundary_proof::ANALYTIC_BOUNDARY_PROOF_TOL_MM.to_bits()
         );
-        assert!(manifest.patches.len() >= 10);
+        assert!(
+            authored
+                .perturbed_edges
+                .iter()
+                .all(|edge| manifest.patches.iter().any(|patch| patch.edge_id == *edge))
+        );
         assert!(
             manifest
                 .patches
@@ -649,21 +655,25 @@ mod tests {
         assert!(manifest.proof_view_boundary_supported);
         assert!(!manifest.source_boundary_supported);
         assert!(!manifest.cap_recharted_boundary_supported);
-        assert_eq!(manifest.reconciled_face_senses.len(), 10);
+        assert_eq!(
+            manifest
+                .reconciled_face_senses
+                .iter()
+                .map(|repair| repair.face_id)
+                .collect::<Vec<_>>(),
+            authored.flipped_faces
+        );
         assert_eq!(updated.len(), original.len() + manifest.patches.len());
         assert_rechart_preserves_source_entities(original, updated, manifest)?;
         let step = crate::step_io::write_exchange(&proposal.exchange)?;
-        assert_eq!(
-            manifest.source_sha256,
-            hex::encode(Sha256::digest(ORIGINAL))
-        );
+        assert_eq!(manifest.source_sha256, hex::encode(Sha256::digest(bytes)));
         assert_eq!(
             manifest.proof_sha256,
             hex::encode(Sha256::digest(step.as_bytes()))
         );
         let parsed = ParsedStepSource::parse(step.as_bytes())?.exchange;
         assert_eq!(parsed.data[0].entities.len(), updated.len());
-        let again = propose_source_cap_rechart(step.as_bytes(), 0, 3877)?;
+        let again = propose_source_cap_rechart(step.as_bytes(), 0, authored.solid_id)?;
         assert!(
             again.manifest.patches.is_empty(),
             "proof-only patch must be idempotent"
@@ -673,8 +683,10 @@ mod tests {
 
     #[test]
     fn refuses_original_cap_deformation_larger_than_native_accuracy() -> Result<()> {
-        let proposal = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
-        let mut exchange = ParsedStepSource::parse(ORIGINAL)?.exchange;
+        let authored = authored_cap_disagreement(1e-5)?;
+        let proposal =
+            propose_source_cap_rechart(authored.source.as_bytes(), 0, authored.solid_id)?;
+        let mut exchange = ParsedStepSource::parse(authored.source.as_bytes())?.exchange;
         let entities = &mut exchange.data[0].entities;
         let index = build_index(entities);
         let curve_id = proposal
@@ -713,20 +725,22 @@ mod tests {
         };
         poles[1] = crate::step_entities::entity_ref(new_pole);
         let changed = crate::step_io::write_exchange(&exchange)?;
-        assert!(propose_source_cap_rechart(changed.as_bytes(), 0, 3877).is_err());
+        assert!(propose_source_cap_rechart(changed.as_bytes(), 0, authored.solid_id).is_err());
         Ok(())
     }
 
     #[test]
     fn refuses_cap_edges_referenced_from_unproved_foreign_topology() -> Result<()> {
-        let original = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
+        let authored = authored_cap_disagreement(1e-5)?;
+        let original =
+            propose_source_cap_rechart(authored.source.as_bytes(), 0, authored.solid_id)?;
         let candidate_edge = original
             .manifest
             .patches
             .first()
             .context("expected a source cap to reconcile")?
             .edge_id;
-        let mut exchange = ParsedStepSource::parse(ORIGINAL)?.exchange;
+        let mut exchange = ParsedStepSource::parse(authored.source.as_bytes())?.exchange;
         let entities = &mut exchange.data[0].entities;
         let mut next = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
         crate::step_entities::push_simple(
@@ -742,19 +756,19 @@ mod tests {
             ],
         );
         let changed = crate::step_io::write_exchange(&exchange)?;
-        assert!(propose_source_cap_rechart(changed.as_bytes(), 0, 3877).is_err());
+        assert!(propose_source_cap_rechart(changed.as_bytes(), 0, authored.solid_id).is_err());
         Ok(())
     }
 
     #[test]
     fn recovery_accuracy_does_not_depend_on_author_metadata() -> Result<()> {
-        let source = std::str::from_utf8(ORIGINAL)?;
-        let missing = source.replacen(
+        let authored = authored_cap_disagreement(1e-5)?;
+        let missing = authored.source.replacen(
             "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT",
             "NO_UNCERTAINTY_CONTEXT",
             1,
         );
-        let proposal = propose_source_cap_rechart(missing.as_bytes(), 0, 3877)?;
+        let proposal = propose_source_cap_rechart(missing.as_bytes(), 0, authored.solid_id)?;
         assert_eq!(proposal.manifest.author_uncertainty_mm, None);
         Ok(())
     }

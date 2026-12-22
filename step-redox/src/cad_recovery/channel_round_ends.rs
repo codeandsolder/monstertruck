@@ -389,14 +389,14 @@ mod tests {
     use anyhow::{Context, Result};
     use step_p21::graph::build_index;
 
-    fn mixed_rounds() -> Result<Vec<RoundEndProposal>> {
-        let source = step_p21::parser::parse(include_str!(
-            "../../validation/fixtures/native_mixed_treatment_4a6356.step"
-        ))?;
+    fn authored_rounds() -> Result<Vec<RoundEndProposal>> {
+        use crate::test_fixtures::{PARTITIONED_ROUNDED_CHANNEL, authored_rounded_channel_caps};
+        let (_, _, void_caps) = authored_rounded_channel_caps(PARTITIONED_ROUNDED_CHANNEL)?;
+        let source = step_p21::parser::parse(std::str::from_utf8(PARTITIONED_ROUNDED_CHANNEL)?)?;
         let entities = &source.data[0].entities;
         let channel = detect_signed_cap_pairs(entities)
             .into_iter()
-            .find(|p| p.interval == CapInterval::Void && p.prism.cap_face_ids == [391, 429])
+            .find(|p| p.interval == CapInterval::Void && p.prism.cap_face_ids == void_caps)
             .context("source channel absent")?;
         let solid = ReducedSolid::from_step(
             channel.prism.solid_id,
@@ -414,23 +414,23 @@ mod tests {
     }
 
     #[test]
-    fn mixed_source_round_ends_are_derived_from_channel_and_end_carriers() -> Result<()> {
-        let rounds = mixed_rounds()?;
+    fn authored_round_ends_are_derived_from_channel_and_end_carriers() -> Result<()> {
+        let rounds = authored_rounds()?;
         assert_eq!(rounds.len(), 2);
         let planar = rounds
             .iter()
             .find(|p| matches!(p.ends, EndCarriers::Planar { .. }))
             .context("partitioned lower round absent")?;
-        assert!(planar.source_entity_ids.contains(&68) && planar.source_entity_ids.contains(&1079));
+        assert_eq!(planar.round_face_ids.len(), 2);
         let EndCarriers::Planar { lower, upper } = planar.ends else {
             anyhow::bail!("planar ends");
         };
-        assert!((upper - lower - 0.3302).abs() < LENGTH);
+        assert!((upper - lower - 1.).abs() < LENGTH);
         let curved = rounds
             .iter()
             .find(|p| matches!(p.ends, EndCarriers::Coaxial { .. }))
             .context("crossing-cylinder upper round absent")?;
-        assert!(curved.source_entity_ids.contains(&680));
+        assert_eq!(curved.round_face_ids.len(), 1);
         let EndCarriers::Coaxial {
             inner_radius,
             outer_radius,
@@ -439,10 +439,10 @@ mod tests {
         else {
             anyhow::bail!("coaxial ends");
         };
-        assert!((inner_radius - 0.3429).abs() < LENGTH);
-        assert!((outer_radius - 0.6731).abs() < LENGTH);
+        assert!((inner_radius - 2.).abs() < LENGTH);
+        assert!((outer_radius - 3.).abs() < LENGTH);
         for round in rounds {
-            assert!((round.frame.radius - 0.1524).abs() < LENGTH);
+            assert!((round.frame.radius - 0.6).abs() < LENGTH);
             let (model, root) = round.model()?;
             model.validate()?;
             assert_eq!(model.roots, [root]);
@@ -454,27 +454,50 @@ mod tests {
     #[test]
     fn source_round_end_models_reproduce_bounded_cutter_geometry() -> Result<()> {
         use crate::{
-            boundary_proof::compare_analytic_boundaries,
+            boundary_proof::{
+                BoundaryChainKey, analytic_boundary_diagnostic, compare_analytic_boundaries,
+            },
             cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
-            cad_recovery::{evaluated_step_solid, mixed_fixture_models},
+            cad_recovery::evaluated_step_solid,
+            test_fixtures::{COAXIAL_ROUND_CUTTER, PLANAR_ROUND_CUTTER, authored_solid_id},
         };
         let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let (reference, upper, lower) = mixed_fixture_models::rounding_caps()?;
-        for proposal in mixed_rounds()? {
-            let reference_root = match proposal.ends {
-                EndCarriers::Planar { .. } => lower,
-                EndCarriers::Coaxial { .. } => upper,
+        for proposal in authored_rounds()? {
+            let reference = match proposal.ends {
+                EndCarriers::Planar { .. } => PLANAR_ROUND_CUTTER,
+                EndCarriers::Coaxial { .. } => COAXIAL_ROUND_CUTTER,
             };
             let (model, root) = proposal.model()?;
-            let expected = kernel.evaluate(&reference, reference_root)?;
             let actual = kernel.evaluate(&model, root)?;
             assert!(kernel.summarize(&actual).is_single_solid());
-            let (first, first_entities) =
-                evaluated_step_solid(&kernel, &expected)?.context("reference solid")?;
+            let source = monstertruck_io::step::load::ParsedStepSource::parse(reference)?.exchange;
+            let first_entities = &source.data[0].entities;
+            let first = authored_solid_id(first_entities)?;
             let (second, second_entities) =
                 evaluated_step_solid(&kernel, &actual)?.context("recovered cutter solid")?;
+            if matches!(proposal.ends, EndCarriers::Coaxial { .. }) {
+                let diagnostic = analytic_boundary_diagnostic(
+                    second,
+                    &second_entities,
+                    &build_index(&second_entities),
+                );
+                let signature = diagnostic
+                    .signature
+                    .context("certified crossing-cylinder cutter")?;
+                assert_eq!(
+                    signature
+                        .chains
+                        .iter()
+                        .filter(|chain| matches!(
+                            chain,
+                            BoundaryChainKey::CylinderIntersection { .. }
+                        ))
+                        .count(),
+                    2
+                );
+            }
             let proof =
-                compare_analytic_boundaries(first, &first_entities, second, &second_entities);
+                compare_analytic_boundaries(first, first_entities, second, &second_entities);
             anyhow::ensure!(proof.equivalent, "source cutter proof failed: {proof:#?}");
         }
         Ok(())

@@ -48,11 +48,7 @@ END-ISO-10303-21;\n"
 #[test]
 fn default_solid_template() {
     use std::io::{BufRead, BufReader};
-    let json = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/shape/cube.json"
-    ));
-    let csolid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
+    let csolid = super::fixtures::unit_cube().compress();
     let header: StepHeaderDescriptor = StepHeaderDescriptor::default();
     let time_stamp = header.time_stamp.clone();
     let step_string = CompleteStepDisplay::new(StepModel::from(&csolid), header).to_string();

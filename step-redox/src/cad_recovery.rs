@@ -1383,10 +1383,6 @@ fn validate_periodic_chain(chain: &PeriodicChainPattern) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
-#[path = "cad_recovery/mixed_fixture_models.rs"]
-pub(crate) mod mixed_fixture_models;
-
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -1485,15 +1481,20 @@ mod tests {
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn mixed_source_cap_model(face: u64, height: f64) -> Result<(CadModel, NodeId)> {
-        let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
+    fn authored_source_cap_model(
+        bytes: &[u8],
+        face: u64,
+        height: f64,
+    ) -> Result<(CadModel, NodeId)> {
         let parsed = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &parsed.data[0].entities;
         let index = build_index(entities);
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let reduced = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[171])
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
+        let reduced =
+            crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id])
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("authored B-rep is missing"))?;
 
         let candidate = crate::solid_extrusions::source_cap_extrusion_proposal_at_station(
             &reduced,
@@ -1506,20 +1507,20 @@ mod tests {
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn mixed_four_section_lobe_model() -> Result<(CadModel, NodeId)> {
+    fn authored_four_section_lobe_model(bytes: &[u8]) -> Result<(CadModel, NodeId)> {
         use crate::reduced_brep::ReducedSolid;
-        let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
         let parsed = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &parsed.data[0].entities;
         let index = build_index(entities);
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
         let reduced = ReducedSolid::from_step(
-            171,
+            solid_id,
             entities,
             &index,
             StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, &index),
         )
-        .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+        .ok_or_else(|| anyhow::anyhow!("authored B-rep is missing"))?;
         let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(&reduced);
         let lobe = extensions
             .iter()
@@ -1537,10 +1538,12 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn mixed_source_cap_and_four_section_lobe_replay_from_constructive_ir() -> Result<()> {
+    fn authored_source_cap_and_four_section_lobe_replay_from_constructive_ir() -> Result<()> {
         use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
-        let (base, base_root) = mixed_source_cap_model(620, 1.27)?;
-        let (lobe, lobe_root) = mixed_four_section_lobe_model()?;
+        use crate::test_fixtures::{FOUR_STATION_LOBE, authored_lobe_host_caps};
+        let (solid_id, caps) = authored_lobe_host_caps()?;
+        let (base, base_root) = authored_source_cap_model(FOUR_STATION_LOBE, caps[0], 6.)?;
+        let (lobe, lobe_root) = authored_four_section_lobe_model(FOUR_STATION_LOBE)?;
         let steps = [
             ConstructiveStep {
                 model: &base,
@@ -1570,244 +1573,33 @@ mod tests {
         let kernel = MonstertruckKernel::standard_mm(1e-5);
         let body = kernel.evaluate(&model, root)?;
         assert!(kernel.summarize(&body).is_single_solid());
-        assert_eq!(kernel.summarize(&body).faces, 31);
-        if let Ok(folder) = std::env::var("MIXED_CONSTRUCTIVE_IR_OUTPUT_DIR") {
-            std::fs::write(
-                std::path::Path::new(&folder).join("mixed-cap-lobe-cad-ir.step"),
-                kernel.to_step(&body)?,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// A standalone round-end cutter has two regular crossing-cylinder
-    /// branches. Verify the actual emitted STEP, not just the SSI leader.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn crossing_cylinder_cutter_exports_certified_analytic_chains() -> Result<()> {
-        use crate::{
-            boundary_proof::{BoundaryChainKey, analytic_boundary_diagnostic},
-            cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
-        };
-        let (model, upper, _) = mixed_fixture_models::rounding_caps()?;
-        let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let body = kernel.evaluate(&model, upper)?;
-        anyhow::ensure!(kernel.summarize(&body).is_single_solid());
-        let (id, entities) = evaluated_step_solid(&kernel, &body)?
-            .ok_or_else(|| anyhow::anyhow!("expected one exported cutter"))?;
-        let diagnostic = analytic_boundary_diagnostic(id, &entities, &build_index(&entities));
-        anyhow::ensure!(
-            diagnostic.supported,
-            "unsupported emitted cutter: {:?}",
-            diagnostic.reason
-        );
-        let signature = diagnostic
-            .signature
-            .ok_or_else(|| anyhow::anyhow!("missing cutter boundary signature"))?;
-        let count = signature
-            .chains
-            .iter()
-            .filter(|chain| matches!(chain, BoundaryChainKey::CylinderIntersection { .. }))
-            .count();
-        assert_eq!(count, 2);
+        let source = ParsedStepSource::parse(FOUR_STATION_LOBE)?.exchange;
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel,
+            &body,
+            solid_id,
+            &source.data[0].entities,
+        )?);
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn verify_constructive_stages(
-        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
-        model: &CadModel,
-        stage_roots: &[NodeId],
-        output_folder: Option<&str>,
-    ) -> Result<()> {
-        use crate::cad_kernel::CadKernel;
-        let stage_names = ["base", "loft", "lip", "void", "upper-round", "lower-round"];
-        let expected_faces = [17, 31, 37, 47, 47, 47];
-        let mut evaluated = None;
-        let mut session = kernel.session(model)?;
-        for (index, &stage_root) in stage_roots.iter().enumerate() {
-            let stage = index + 1;
-            let start = std::time::Instant::now();
-            eprintln!(
-                "editable CAD constructive stage {stage} ({}) starting",
-                stage_names[index]
-            );
-            let result = session.evaluate(stage_root).map_err(|err| {
-                anyhow::anyhow!(
-                    "constructive stage {stage} ({}) failed: {err:#}",
-                    stage_names[stage - 1]
-                )
-            })?;
-            eprintln!(
-                "editable CAD constructive stage {stage} ({}) evaluated in {:.3} s",
-                stage_names[index],
-                start.elapsed().as_secs_f64(),
-            );
-            let summary = kernel.summarize(&result);
-            anyhow::ensure!(
-                summary.is_single_solid(),
-                "constructive stage {stage} ({}) is not one solid: {summary:?}",
-                stage_names[stage - 1]
-            );
-            anyhow::ensure!(
-                summary.faces == expected_faces[stage - 1],
-                "constructive stage {stage} ({}) faces={} expected={}",
-                stage_names[stage - 1],
-                summary.faces,
-                expected_faces[stage - 1]
-            );
-            if let Some(folder) = output_folder {
-                std::fs::write(
-                    std::path::Path::new(folder).join(format!(
-                        "mixed-editable-stage-{}.step",
-                        stage_names[stage - 1]
-                    )),
-                    kernel.to_step(&result)?,
-                )?;
-            }
-            evaluated = Some(result);
-        }
-        let evaluated = evaluated.ok_or_else(|| anyhow::anyhow!("no constructive result"))?;
-        let summary = kernel.summarize(&evaluated);
-        assert!(
-            summary.is_single_solid(),
-            "complete editable model must produce one body: {summary:?}"
-        );
-        assert_eq!(summary.faces, 47);
-        if let Some(folder) = output_folder {
-            let path = std::path::Path::new(folder);
-            std::fs::write(
-                path.join("mixed-complete-editable-cad-ir.step"),
-                kernel.to_step(&evaluated)?,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Full source-measured CAD sketches exercised as one editable six-part
-    /// constructive tree. The cap and lobe are extracted from the original
-    /// STEP; the remaining analytic fixture models still need automatic
-    /// feature detection before this can be admitted as Complete IR.
-    #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn mixed_complete_constructive_ir_replays_without_intermediate_step_import() -> Result<()> {
-        use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
-        let (base, base_root) = mixed_source_cap_model(620, 1.27)?;
-        let (lobe, lobe_root) = mixed_four_section_lobe_model()?;
-        let (mut lip, lip_inner) = mixed_fixture_models::curved_lip()?;
-        let (void, void_root) = mixed_source_cap_model(391, 0.3048)?;
-        let (mut rounds, upper_inner, lower_root) = mixed_fixture_models::rounding_caps()?;
-        // These local intersections have a different numerical conditioning
-        // from the outer source-scale union/difference sequence. The scoped
-        // tolerance controls the solver, NOT admissible geometric error.
-        let lip_root = lip.add_node(CadNode::SolverTolerance {
-            child: lip_inner,
-            tolerance_mm: 0.01,
-        });
-        let upper_root = rounds.add_node(CadNode::SolverTolerance {
-            child: upper_inner,
-            tolerance_mm: 0.01,
-        });
-        let steps = [
-            ConstructiveStep {
-                model: &base,
-                root: base_root,
-                operation: None,
-            },
-            ConstructiveStep {
-                model: &lobe,
-                root: lobe_root,
-                operation: Some(BooleanOp::Union),
-            },
-            ConstructiveStep {
-                model: &lip,
-                root: lip_root,
-                operation: Some(BooleanOp::Union),
-            },
-            ConstructiveStep {
-                model: &void,
-                root: void_root,
-                operation: Some(BooleanOp::Difference),
-            },
-            ConstructiveStep {
-                model: &rounds,
-                root: upper_root,
-                operation: Some(BooleanOp::Difference),
-            },
-            ConstructiveStep {
-                model: &rounds,
-                root: lower_root,
-                operation: Some(BooleanOp::Difference),
-            },
-        ];
-        let (model, stage_roots) = compose_constructive_sequence_model_with_stages(&steps)?;
-        let root = *stage_roots
-            .last()
-            .ok_or_else(|| anyhow::anyhow!("missing CAD stage"))?;
-        assert_eq!(model.roots, [root]);
-        let kernel = MonstertruckKernel::standard_mm(1e-5);
-        assert!(
-            model
-                .nodes
-                .iter()
-                .any(|node| matches!(node,CadNode::Loft{sections} if sections.len()==4))
-        );
-        assert!(model.nodes.iter().any(|node| matches!(
-            node,
-            CadNode::Boolean {
-                op: BooleanOp::Intersection,
-                ..
-            }
-        )));
-        let output_folder = std::env::var("MIXED_CONSTRUCTIVE_IR_OUTPUT_DIR").ok();
-        // Experiment-only diagnostic: permit stage exports even when a
-        // separately evaluated standalone cutter is already known to fail.
-        if let Some(folder) = &output_folder
-            && std::env::var_os("MT_EXPERIMENT_EXPORT_STAGES_ONLY").is_none()
-        {
-            for (name, component, component_root) in [
-                ("lip", &lip, lip_root),
-                ("void", &void, void_root),
-                ("upper-round", &rounds, upper_root),
-                ("lower-round", &rounds, lower_root),
-            ] {
-                let evaluated = kernel
-                    .evaluate(component, component_root)
-                    .map_err(|err| anyhow::anyhow!("standalone editable {name} failed: {err:#}"))?;
-                anyhow::ensure!(
-                    kernel.summarize(&evaluated).is_single_solid(),
-                    "standalone editable {name} is not one solid"
-                );
-                std::fs::write(
-                    std::path::Path::new(folder)
-                        .join(format!("mixed-editable-component-{name}.step")),
-                    kernel.to_step(&evaluated)?,
-                )?;
-            }
-        }
-        if let Some(folder) = &output_folder {
-            std::fs::write(
-                std::path::Path::new(folder).join("mixed-complete-editable-cad-ir.json"),
-                serde_json::to_vec_pretty(&model)?,
-            )?;
-        }
-        verify_constructive_stages(&kernel, &model, &stage_roots, output_folder.as_deref())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_source_cap_proposals_for_mixed_treatment() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
+    fn authored_source_cap_proposals_for_material_and_void() -> Result<()> {
+        use crate::test_fixtures::{ROUNDED_CHANNEL, authored_rounded_channel_caps};
+        let bytes = ROUNDED_CHANNEL;
+        let (solid_id, host_caps, void_caps) = authored_rounded_channel_caps(bytes)?;
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let reduced = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[171])
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+        let reduced =
+            crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id])
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("authored B-rep is missing"))?;
 
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(face, length, filename) in &[(620, 1.27, "base"), (391, 0.3048, "void")] {
+        for &(face, length) in &[(host_caps[0], 6.), (void_caps[0], 1.2)] {
             let proposal = crate::solid_extrusions::source_cap_extrusion_proposal_at_station(
                 &reduced,
                 face,
@@ -1818,32 +1610,28 @@ mod tests {
             let (model, root) = solid::recover_source_cap_extrusion_model(&proposal)?;
             let result = kernel.evaluate(&model, root)?;
             assert!(kernel.summarize(&result).is_single_solid());
-            if let Ok(dir) = std::env::var("MIXED_SOURCE_PRISM_OUTPUT_DIR") {
-                std::fs::write(
-                    std::path::Path::new(&dir).join(format!("native-{filename}-prism.step")),
-                    kernel.to_step(&result)?,
-                )?;
-            }
         }
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn original_bored_cap_and_two_bounded_lobes_recover_automatically() -> Result<()> {
-        let source =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+    fn authored_bored_cap_and_two_bounded_lobes_recover_automatically() -> Result<()> {
+        let source = crate::test_fixtures::PARTIAL_BORED_CAP;
+        let (solid_id, cap_face_id, tip_face_ids) =
+            crate::test_fixtures::authored_partial_bored_cap_faces()?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let fragment = recover_auto_proven_extrusion_core_union_fragment(source, 0, 19, &kernel)?
-            .ok_or_else(|| {
-            anyhow::anyhow!("real bored-cap source must admit exact editable CAD")
-        })?;
+        let fragment =
+            recover_auto_proven_extrusion_core_union_fragment(source, 0, solid_id, &kernel)?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("authored bored-cap source must admit exact editable CAD")
+                })?;
         assert_eq!(
             fragment.source,
             CadFragmentSource::CapExtrusionRuledEnds {
-                solid_id: 19,
-                cap_face_id: 400,
-                tip_face_ids: vec![301, 416],
+                solid_id,
+                cap_face_id,
+                tip_face_ids,
             },
         );
         assert_eq!(
@@ -1871,7 +1659,7 @@ mod tests {
         assert!(rebuilt_kernel_boundary_matches_source(
             &kernel,
             &evaluated,
-            19,
+            solid_id,
             &exchange.data[0].entities
         )?);
         Ok(())

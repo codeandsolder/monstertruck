@@ -60,3 +60,7 @@ allow_attributes_without_reason = "warn"
 name = "step-audit-spline-caps"
 path = "src/bin/step-audit-spline-caps.rs"
 required-features = ["cad-kernel-monstertruck"]
+
+[[example]]
+name = "author-screw-stock"
+required-features = ["cad-kernel-monstertruck"]

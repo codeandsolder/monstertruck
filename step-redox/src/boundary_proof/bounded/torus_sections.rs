@@ -191,17 +191,69 @@ mod tests {
     use anyhow::{Result, bail};
 
     #[test]
-    fn antenna_plane_torus_slot_curves() -> Result<()> {
-        super::super::certify_manufacturer_intersection_edges(
-            include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step"),
-            4570,
-            &[3365, 4275, 2875, 2341],
+    fn authored_slot_planes_intersect_both_toroidal_shoulders() -> Result<()> {
+        use crate::brep::{self, CurveSupport, SurfaceSupport};
+        use anyhow::Context;
+        use monstertruck_geometry::prelude::{BoundedCurve, ParametricCurve};
+        use monstertruck_io::step::load::{ParsedStepSource, StepModelSpace};
+        let input = include_bytes!("../../../validation/fixtures/synthetic_torus_slot.step");
+        let exchange = ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let solid_id = crate::test_fixtures::authored_solid_id(entities)?;
+        let index = step_p21::graph::build_index(entities);
+        let faces = brep::solid_face_ids(solid_id, entities, &index).context("authored shell")?;
+        assert_eq!(faces.len(), 8);
+        let mut edges = Vec::new();
+        // Locate four independent physical quarter-meridian intersections
+        // using the authored slot planes, not their serialized entity IDs.
+        for face in faces {
+            let surface = brep::face_surface(face, entities, &index).context("carrier")?;
+            let SurfaceSupport::Plane(plane) =
+                brep::surface_support(surface, entities, &index, 1e-8, StepModelSpace::AUTHORED)
+            else {
+                continue;
+            };
+            if (plane.origin_mm[1].abs() - 0.4).abs() > 1e-9
+                || (plane.normal[1].abs() - 1.).abs() > 1e-9
+            {
+                continue;
+            }
+            let loops = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
+                .context("slot face trim")?;
+            for edge in loops.iter().flat_map(|wire| &wire.edges) {
+                if matches!(edge.support, CurveSupport::BSpline(_)) {
+                    edges.push(edge.edge_id);
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        assert_eq!(edges.len(), 4);
+        super::super::certify_authored_intersection_edges(
+            input,
+            solid_id,
+            &edges,
             |edge, curve, loci, tolerance| {
                 let Some(BoundedEdge::TorusSection(_, arc)) =
                     certify_torus_section(edge, curve, loci, tolerance)
                 else {
                     bail!("missing whole-locus torus section proof");
                 };
+                assert!((arc.sweep - PI / 2.).abs() < 1e-6);
+                // Independent direct torus equation, evaluated at source
+                // curve parameters. The lower and upper shoulders differ.
+                let lower = edge.points_mm.iter().all(|p| p[2] <= 0.25 + 1e-8);
+                let (major, minor, height) = if lower {
+                    (3.75, 0.25, 0.25)
+                } else {
+                    (3.65, 0.35, 3.65)
+                };
+                let (start, end) = curve.range_tuple();
+                for i in 0..=64 {
+                    let p = curve.evaluate((end - start).mul_add(f64::from(i) / 64., start));
+                    assert!((p.y.abs() - 0.4).abs() < 1e-6);
+                    assert!(((p.x.hypot(p.y) - major).hypot(p.z - height) - minor).abs() < 1e-6);
+                }
                 Ok(arc)
             },
         )

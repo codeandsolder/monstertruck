@@ -1818,7 +1818,7 @@ mod monstertruck_adapter {
 
         #[test]
         fn topology_editor_roundtrips_exact_selected_source_solid() -> Result<()> {
-            let input = include_bytes!("../validation/fixtures/production_radial_slot.step");
+            let input = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
@@ -1848,7 +1848,7 @@ mod monstertruck_adapter {
 
         #[test]
         fn reports_source_solid_boundaries_positionally() -> Result<()> {
-            let input = include_bytes!("../validation/fixtures/production_radial_slot.step");
+            let input = include_bytes!("../validation/fixtures/synthetic_radial_slot.step");
             let evidence = inspect_bytes(input)?;
             assert_ne!(evidence.solids.len(), 0);
             for solid in &evidence.solids {
