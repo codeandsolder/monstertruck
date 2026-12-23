@@ -1623,7 +1623,7 @@ dependencies = [
  "num-traits",
  "proptest",
  "rkyv",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "xxhash-rust",
 ]
@@ -1690,7 +1690,7 @@ dependencies = [
  "pollster",
  "proptest",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "thiserror 2.0.21",
  "wasm-bindgen-futures",
  "web-sys",
@@ -1714,7 +1714,7 @@ dependencies = [
  "monstertruck-topology",
  "monstertruck-traits",
  "num-traits",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "tracing",
  "web-time",
 ]
@@ -1792,7 +1792,7 @@ dependencies = [
  "monstertruck-traits",
  "num-traits",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1804,7 +1804,7 @@ version = "0.4.1"
 dependencies = [
  "meshoptimizer-rs",
  "monstertruck-planar",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -1828,7 +1828,7 @@ dependencies = [
  "rand",
  "rayon",
  "robust",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde_json",
  "spade",
  "vtkio",
@@ -1853,7 +1853,7 @@ dependencies = [
  "proptest",
  "rayon",
  "robust",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "skrifa",
@@ -1867,7 +1867,7 @@ version = "0.4.1"
 dependencies = [
  "monstertruck-core",
  "robust",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "spade",
 ]
 
@@ -1935,7 +1935,7 @@ dependencies = [
  "monstertruck-traits",
  "num-traits",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1952,7 +1952,7 @@ dependencies = [
  "rayon",
  "rclite",
  "rkyv",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -3129,9 +3129,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -3380,9 +3380,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -3498,7 +3498,7 @@ dependencies = [
  "monstertruck-topology",
  "num-traits",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "sha2",
