@@ -56,7 +56,7 @@ jobs:
       - name: Resolve README generator version
         id: rdme
         run: echo "version=$(just rdme-version)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-rdme@${{ steps.rdme.outputs.version }}
       - run: just readme-check
