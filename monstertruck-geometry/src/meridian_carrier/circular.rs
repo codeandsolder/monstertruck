@@ -233,7 +233,7 @@ impl CircularProfile {
         if points.iter().any(|point| !point.norm_squared().is_finite()) {
             return None;
         }
-        let maximum = points.iter().map(|p| p.norm()).fold(0.0_f64, f64::max);
+        let maximum = points.iter().map(Vector3::norm).fold(0.0_f64, f64::max);
         let mut minimum = maximum;
         for i in 0..3 {
             let start = points[i];
