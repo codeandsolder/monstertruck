@@ -22,6 +22,7 @@ select_runner() {
     fi
     if command -v "$preferred" >/dev/null && [[ "$("$preferred" --version)" == "wasm-bindgen-test-runner $version" ]]; then
         runner="$preferred"
+        printf 'Browser test runner: %s → %s (installed)\n' "$lock" "$version"
         return
     fi
     downloaded="$scratch/wasm-bindgen-$version-x86_64-unknown-linux-musl"
@@ -30,14 +31,21 @@ select_runner() {
         release="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version"
         checksum="$(curl -fsSL "$release/$archive.sha256sum")"
         read -r digest _ <<< "$checksum"
-        [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+        if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+            printf 'Invalid published checksum for %s\n' "$archive" >&2
+            return 1
+        fi
         curl -fsSL "$release/$archive" -o "$scratch/$archive"
         (cd "$scratch"; printf '%s  %s\n' "$digest" "$archive" | sha256sum --check; tar -xzf "$archive")
     fi
     runner="$downloaded/wasm-bindgen-test-runner"
-    [[ "$("$runner" --version)" == "wasm-bindgen-test-runner $version" ]]
+    if [[ "$("$runner" --version)" != "wasm-bindgen-test-runner $version" ]]; then
+        printf 'Unexpected test runner version for %s (expected %s)\n' "$lock" "$version" >&2
+        return 1
+    fi
+    printf 'Browser test runner: %s → %s (verified release)\n' "$lock" "$version"
 }
-command -v chromedriver >/dev/null
+command -v chromedriver >/dev/null || { echo "ChromeDriver is required for browser tests" >&2; exit 1; }
 # A runner is invoked by Cargo while the leased compiler intermediates are
 # still alive. Copy only the test executable out of that lease.
 copy_runner="$(jq -cn --arg dir "$scratch" '["/bin/cp", "--target-directory=" + $dir]')"
