@@ -450,9 +450,10 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
             0.890_625,
         )?;
         let mesh = union.triangulation(0.01).to_polygon();
-        assert!(solid_angle_contains(&mesh, Point3::new(0.5, 0.5, 0.5)));
-        assert!(!solid_angle_contains(&mesh, Point3::new(0.3, 0.3, 0.3)));
-        assert!(solid_angle_contains(&mesh, Point3::new(0.1, 0.1, 0.1)));
+        let mut contains = prepare_solid_angle_contains(&mesh);
+        assert!(contains(Point3::new(0.5, 0.5, 0.5)));
+        assert!(!contains(Point3::new(0.3, 0.3, 0.3)));
+        assert!(contains(Point3::new(0.1, 0.1, 0.1)));
     }
     let xor = monstertruck_solid::symmetric_difference(&hollow, &island, policy)?;
     assert_solid(
@@ -537,14 +538,16 @@ fn xor_crossing_disconnected_components_preserves_material_and_manifold_sheets()
             let result_mesh = result.triangulation(0.01).to_polygon();
             let left_mesh = lhs.triangulation(0.01).to_polygon();
             let right_mesh = rhs.triangulation(0.01).to_polygon();
+            let mut contains_result = prepare_solid_angle_contains(&result_mesh);
+            let mut contains_left = prepare_solid_angle_contains(&left_mesh);
+            let mut contains_right = prepare_solid_angle_contains(&right_mesh);
             for x in [0.125, 0.75, 1.5, 2.5, 3.25, 3.875] {
                 for y in [0.125, 0.5, 0.875] {
                     for z in [0.125, 0.5, 0.875] {
                         let point = transform.transform_point(&Point3::new(x, y, z));
                         assert_eq!(
-                            solid_angle_contains(&result_mesh, point),
-                            solid_angle_contains(&left_mesh, point)
-                                ^ solid_angle_contains(&right_mesh, point),
+                            contains_result(point),
+                            contains_left(point) ^ contains_right(point),
                             "XOR at {point:?}"
                         );
                     }

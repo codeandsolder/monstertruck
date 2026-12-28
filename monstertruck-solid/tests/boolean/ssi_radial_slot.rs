@@ -1,7 +1,7 @@
 #[path = "../fixtures/radial_slot.rs"]
 mod fixture;
 
-use super::common::solid_angle_contains;
+use super::common::prepare_solid_angle_contains;
 use anyhow::Result;
 use monstertruck_geometry::prelude::ParametricCurve;
 use monstertruck_meshing::prelude::*;
@@ -39,6 +39,9 @@ fn authored_radial_slot_exact_difference_preserves_material_and_manifold() -> Re
     let mut union_box = source_box;
     union_box += cutter_box;
     let fractions = [0.137, 0.311, 0.509, 0.707, 0.887];
+    let mut contains_source = prepare_solid_angle_contains(&source_mesh);
+    let mut contains_cutter = prepare_solid_angle_contains(&cutter_mesh);
+    let mut contains_result = prepare_solid_angle_contains(&result_mesh);
     let mut checked = 0;
     let mut surviving = 0;
     let mut removed = 0;
@@ -53,9 +56,9 @@ fn authored_radial_slot_exact_difference_preserves_material_and_manifold() -> Re
                         span.y.mul_add(y, min.y),
                         span.z.mul_add(z, min.z),
                     );
-                    let inside_source = solid_angle_contains(&source_mesh, point);
-                    let inside_cutter = solid_angle_contains(&cutter_mesh, point);
-                    let actual = solid_angle_contains(&result_mesh, point);
+                    let inside_source = contains_source(point);
+                    let inside_cutter = contains_cutter(point);
+                    let actual = contains_result(point);
                     anyhow::ensure!(
                         actual == (inside_source && !inside_cutter),
                         "incorrect radial-slot material at {point:?}: source={inside_source}, cutter={inside_cutter}, result={actual}"

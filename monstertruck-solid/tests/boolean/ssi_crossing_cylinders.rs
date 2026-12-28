@@ -1,7 +1,7 @@
 //! Crossing cylinders with independent analytic material and seam oracles.
 //! Two unequal radii, displaced perpendicular axes, and a complete
 //! through-cut exercise the regular two-branch SSI leader attachment.
-use super::common::solid_angle_contains;
+use super::common::prepare_solid_angle_contains;
 use anyhow::{Context, Result, ensure};
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
@@ -134,6 +134,7 @@ fn certify_crossings(result: &Solid, cut_center: Point3) -> Result<()> {
 
 fn assert_crossing_material(result: &Solid) -> Result<()> {
     let mesh = result.triangulation(0.005).to_polygon();
+    let mut contains = prepare_solid_angle_contains(&mesh);
     let mut retained = 0;
     let mut removed = 0;
     let mut outside = 0;
@@ -158,7 +159,7 @@ fn assert_crossing_material(result: &Solid) -> Result<()> {
                 let in_host = host_distance < 0. && p.z.abs() < HOST_HEIGHT / 2.;
                 let in_cutter = cut_distance < 0. && p.x.abs() < CUT_LENGTH / 2.;
                 ensure!(
-                    solid_angle_contains(&mesh, p) == (in_host && !in_cutter),
+                    contains(p) == (in_host && !in_cutter),
                     "incorrect crossing-cylinder material at {p:?}"
                 );
                 retained += usize::from(in_host && !in_cutter);
