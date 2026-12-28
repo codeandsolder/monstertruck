@@ -9,8 +9,8 @@ use monstertruck_inspection_model::{
     wasm::{AssemblyModel, DiagnosticsModel},
 };
 use monstertruck_recovery_preview::browser::{
-    BrowserApp, Dom, Result, callback2, decode, encode, error, error_text, get, num, precise,
-    renderer_call, set, strval,
+    BrowserApp, Dom, Result, VisualReports, callback2, decode, encode, error, error_text, get, num,
+    precise, renderer_call, set, strval,
 };
 use serde_json::{Value, json};
 use std::{
@@ -251,6 +251,7 @@ impl State {
 }
 struct App {
     dom: Dom,
+    issues: Rc<VisualReports>,
     state: RefCell<State>,
     diagnostics: RefCell<DiagnosticsModel>,
     view: OnceCell<InspectionView>,
@@ -1127,6 +1128,37 @@ impl App {
         }
         self.render_diagnostics(false)
     }
+    fn report_issue(&self) -> Result {
+        let context = {
+            let s = self.state.borrow();
+            let body = s.comparison_body.as_ref().or(s.current_body.as_ref());
+            let mut selected: Vec<_> = s.selected.iter().take(256).cloned().collect();
+            selected.sort_unstable();
+            json!({
+                "inspector":"recovery",
+                "file":{"name":s.file.as_ref().map(File::name),"bytes":s.file.as_ref().map(|f| f.size())},
+                "body":body.map(|b| json!({"key":b["key"],"section":b["section"],"id":b["id"]})),
+                "current_body":s.current_body.as_ref().map(|b| json!({"key":b["key"],"section":b["section"],"id":b["id"]})),
+                "phase":s.phase,
+                "busy":s.busy,
+                "executed_settings":s.comparison_options,
+                "visible_controls":{"tessellation":self.dom.value("tol")?,"chord_budget":self.dom.value("chord")?,"deviation":self.dom.checked("deviation")?,"samples":self.dom.value("samples")?},
+                "selection":{"ids":selected,"total":s.selected.len(),"whole":s.selected_whole,
+                    "entity":s.detail.as_ref().and_then(|d| d.entity_key.as_ref()),
+                    "node_path":s.detail.as_ref().and_then(|d| d.node_path.as_ref()),
+                    "group":s.detail.as_ref().and_then(|d| d.group_id)},
+                "active_panel":s.active_panel,
+                "replay":{"active":s.active_replay,"pending":s.replay_pending},
+                "assembly":{"axes":s.assembly_axes,"occurrence":s.current_occurrence.as_ref().map(|o| json!({"key":o["key"],"body":o["body"],"path":o["path"]}))},
+                "panels":s.stages.iter().map(|stage| stage.is_some()).collect::<Vec<_>>(),
+                "diagnostic_selected":s.selected_diagnostic.as_ref().map(|row| json!({"panel":row["panel"],"kind":row["kind"],"group":row["group"],"row":row["row_index"]})),
+                "panel_render_failure":s.render_errors.iter().map(Option::is_some).collect::<Vec<_>>(),
+            })
+        };
+        self.issues
+            .capture(self.view()?, "Monstertruck Recovery Lab", context)
+    }
+
     fn report(&self) -> Result {
         let s = self.state.borrow();
         if s.busy {
@@ -1191,6 +1223,7 @@ impl App {
             Ok(())
         })?;
         self.listen("exportReport", "click", |a, _| a.report())?;
+        self.listen("reportIssue", "click", |a, _| a.report_issue())?;
         for name in ["open", "welcomeOpen"] {
             self.listen(name, "click", |a, _| {
                 a.dom.typed::<HtmlElement>("file")?.click();
@@ -1215,8 +1248,11 @@ impl App {
 }
 pub(super) fn start() -> Result {
     console_error_panic_hook::set_once();
+    let dom = Dom::new()?;
+    let issues = VisualReports::new(dom.clone())?;
     let app = Rc::new(App {
-        dom: Dom::new()?,
+        dom,
+        issues,
         state: RefCell::new(State::new()?),
         diagnostics: RefCell::new(DiagnosticsModel::new()),
         view: OnceCell::new(),

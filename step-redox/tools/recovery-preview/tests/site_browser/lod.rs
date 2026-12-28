@@ -156,6 +156,8 @@ async fn lod_live_projection_coalesces_without_rebaking() -> Result<()> {
     verify_budget_curve(&app).await?;
     verify_cluster_cuts(&app, source, original).await?;
     verify_lod_report(&app).await?;
+    let visual = app.visual_report("lod").await?;
+    assert_eq!(visual["context"]["executed_settings"]["ordinal"], 1);
     app.responsive(&[(390, 844), (320, 568)], &[]).await?;
     app.assert_gpu()
 }
