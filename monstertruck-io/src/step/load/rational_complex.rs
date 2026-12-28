@@ -9,9 +9,14 @@ use super::{
 };
 use serde::Deserialize;
 use step_p21::{
-    ast::{Parameter, Record},
+    ast::{EntityInstance, Parameter, Record},
     error::{Error, Result},
     tables::PlaceHolder,
+};
+
+use step_schema_cad::{
+    CAD_WIRE,
+    ap214e3::automotive_design::attributes::{rational_b_spline_curve, rational_b_spline_surface},
 };
 
 #[derive(Clone, Copy)]
@@ -106,71 +111,65 @@ fn identify_layout(records: &[Record]) -> Option<(Geometry, Basis)> {
     Some((geometry, basis))
 }
 
-fn list_component<'a>(records: &'a [Record], name: &str) -> Option<&'a [Parameter]> {
-    let record = records.iter().find(|record| record.name == name)?;
-    match &record.parameter {
-        Parameter::List(values) => Some(values),
-        _ => None,
-    }
-}
-
 struct Components<'a> {
     geometry: Geometry,
     basis: Basis,
-    params: Parameter,
+    label: &'a [Parameter],
+    base: &'a [Parameter],
+    knots: &'a [Parameter],
     weights: &'a Parameter,
 }
 
-fn unpack_components(records: &[Record]) -> Result<Option<Components<'_>>> {
+impl<'a> Components<'a> {
+    fn parameters(&self) -> impl Iterator<Item = &'a Parameter> {
+        self.label.iter().chain(self.base).chain(self.knots)
+    }
+}
+
+fn unpack_components<'a>(
+    instance: &'a EntityInstance,
+    records: &[Record],
+) -> Result<Option<Components<'a>>> {
     let Some((geometry, basis)) = identify_layout(records) else {
         return Ok(None);
     };
-    let (base_name, weight_name, knot_name) = match geometry {
+    // Each recognized facet must match its original explicit wire arity,
+    // including the empty ancestors. Unknown or malformed source data must
+    // not silently shift the positional CAD holder fields.
+    let malformed =
+        || Error::DeserializeFailed("invalid rational spline component layout".to_owned());
+    for record in records {
+        CAD_WIRE
+            .component(instance, &record.name)
+            .ok_or_else(malformed)?;
+    }
+    let (base_name, weight_slot, knot_name) = match geometry {
         Geometry::Curve => (
             "B_SPLINE_CURVE",
-            "RATIONAL_B_SPLINE_CURVE",
+            rational_b_spline_curve::WEIGHTS_DATA,
             "B_SPLINE_CURVE_WITH_KNOTS",
         ),
         Geometry::Surface => (
             "B_SPLINE_SURFACE",
-            "RATIONAL_B_SPLINE_SURFACE",
+            rational_b_spline_surface::WEIGHTS_DATA,
             "B_SPLINE_SURFACE_WITH_KNOTS",
         ),
     };
-    let (Some(base), Some(label), Some(weights)) = (
-        list_component(records, base_name),
-        list_component(records, "REPRESENTATION_ITEM"),
-        list_component(records, weight_name),
-    ) else {
-        return Ok(None);
+    let component = |name| CAD_WIRE.component(instance, name).ok_or_else(malformed);
+    let knots = if matches!(basis, Basis::Knots) {
+        component(knot_name)?
+    } else {
+        &[]
     };
-    let mut params = Vec::with_capacity(base.len() + label.len() + 5);
-    match basis {
-        Basis::Knots | Basis::Bezier => params.extend(label.iter().cloned()),
-        Basis::QuasiUniform | Basis::Uniform => params.push(
-            label
-                .first()
-                .ok_or_else(|| {
-                    Error::DeserializeFailed("rational STEP entity has no label".to_owned())
-                })?
-                .clone(),
-        ),
-    }
-    params.extend(base.iter().cloned());
-    if matches!(basis, Basis::Knots) {
-        let Some(knots) = list_component(records, knot_name) else {
-            return Ok(None);
-        };
-        params.extend(knots.iter().cloned());
-    }
-    let weight = weights.first().ok_or_else(|| {
-        Error::DeserializeFailed("rational STEP entity has no weight data".to_owned())
-    })?;
     Ok(Some(Components {
         geometry,
         basis,
-        params: Parameter::List(params),
-        weights: weight,
+        label: component("REPRESENTATION_ITEM")?,
+        base: component(base_name)?,
+        knots,
+        weights: CAD_WIRE
+            .attribute(instance, weight_slot)
+            .ok_or_else(malformed)?,
     }))
 }
 
@@ -179,27 +178,29 @@ fn unpack_components(records: &[Record]) -> Result<Option<Components<'_>>> {
 macro_rules! decode_basis {
     ($basis:expr, $params:expr, $owner:ident, $knots:ident, $bezier:ident, $quasi:ident, $uniform:ident) => {
         match $basis {
-            Basis::Knots => $owner::$knots(Deserialize::deserialize(&$params)?),
-            Basis::Bezier => $owner::$bezier(Deserialize::deserialize(&$params)?),
-            Basis::QuasiUniform => $owner::$quasi(Deserialize::deserialize(&$params)?),
-            Basis::Uniform => $owner::$uniform(Deserialize::deserialize(&$params)?),
+            Basis::Knots => $owner::$knots(Deserialize::deserialize($params)?),
+            Basis::Bezier => $owner::$bezier(Deserialize::deserialize($params)?),
+            Basis::QuasiUniform => $owner::$quasi(Deserialize::deserialize($params)?),
+            Basis::Uniform => $owner::$uniform(Deserialize::deserialize($params)?),
         }
     };
 }
 
 impl Table {
-    pub(super) fn push_rational_complex(&mut self, id: u64, records: &[Record]) -> Result<bool> {
-        let Some(Components {
-            geometry,
-            basis,
-            params,
-            weights,
-        }) = unpack_components(records)?
-        else {
+    pub(super) fn push_rational_complex(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        records: &[Record],
+    ) -> Result<bool> {
+        let Some(parts) = unpack_components(instance, records)? else {
             return Ok(false);
         };
+        let params = serde::de::value::SeqDeserializer::<_, Error>::new(parts.parameters());
+        let basis = parts.basis;
+        let weights = parts.weights;
 
-        match geometry {
+        match parts.geometry {
             Geometry::Curve => {
                 let non_rational = decode_basis!(
                     basis,

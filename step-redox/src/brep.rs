@@ -2,8 +2,8 @@ use crate::math3::{add, cross, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
-    enumeration_bool as parse_enumeration_bool, finite_numeric_list, named_entity_parameters,
-    normalized_expanded_knots, number, positive_integer_list, vertex_point as parse_vertex_point,
+    enumeration_bool as parse_enumeration_bool, finite_numeric_list, normalized_expanded_knots,
+    number, positive_integer_list, vertex_point as parse_vertex_point,
 };
 use crate::surface_recovery;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -12,9 +12,21 @@ use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
+use step_p21::ast::{EntityInstance, Parameter};
 use step_p21::graph::EntityRecords;
 use step_p21::graph::{entity_ref_value, indexed_entity, simple_record, simple_record_mut};
+use step_p21::schema::WireAttribute;
+use step_schema_cad::{
+    CAD_WIRE,
+    ap214e3::automotive_design::attributes::{
+        axis1_placement, axis2_placement_3d, b_spline_curve, b_spline_curve_with_knots, circle,
+        conic, conical_surface, connected_face_set, cylindrical_surface, edge, edge_curve,
+        elementary_surface, face, face_bound, face_surface, line, manifold_solid_brep, path,
+        placement, rational_b_spline_curve, spherical_surface, surface_curve,
+        surface_of_linear_extrusion, surface_of_revolution, swept_surface, toroidal_surface,
+        vector,
+    },
+};
 
 const DIRECTION_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction;
 
@@ -503,29 +515,27 @@ pub fn strict_closed_shell_faces(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<u64>, String> {
-    let record = indexed_entity(solid_id, entities, index)
-        .and_then(simple_record)
+    let solid = indexed_entity(solid_id, entities, index)
+        .ok_or_else(|| format!("solid #{solid_id} is absent"))?;
+    let record = simple_record(solid)
         .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
     if record.name != "MANIFOLD_SOLID_BREP" {
         return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
     }
-    let Parameter::List(params) = &record.parameter else {
-        return Err(format!("solid #{solid_id} has malformed parameters"));
-    };
-    let shell_id = params
-        .get(1)
+    let shell_id = CAD_WIRE
+        .attribute(solid, manifold_solid_brep::OUTER)
         .and_then(entity_ref_value)
         .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
-    let shell = indexed_entity(shell_id, entities, index)
-        .and_then(simple_record)
+    let shell_entity = indexed_entity(shell_id, entities, index)
+        .ok_or_else(|| format!("shell #{shell_id} is absent"))?;
+    let shell = simple_record(shell_entity)
         .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
     if shell.name != "CLOSED_SHELL" {
         return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
     }
-    let Parameter::List(shell_params) = &shell.parameter else {
-        return Err(format!("shell #{shell_id} has malformed parameters"));
-    };
-    let Some(Parameter::List(members)) = shell_params.get(1) else {
+    let Some(Parameter::List(members)) =
+        CAD_WIRE.attribute(shell_entity, connected_face_set::CFS_FACES)
+    else {
         return Err(format!("shell #{shell_id} has no face member list"));
     };
     if members.is_empty() {
@@ -558,14 +568,12 @@ pub fn face_loops(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<Vec<FaceLoop>> {
-    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
+    let entity = indexed_entity(face_id, entities, index)?;
+    let record = simple_record(entity)?;
     if record.name != "ADVANCED_FACE" && record.name != "FACE_SURFACE" {
         return None;
     }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let Parameter::List(bounds) = params.get(1)? else {
+    let Parameter::List(bounds) = CAD_WIRE.attribute(entity, face::BOUNDS)? else {
         return None;
     };
     bounds
@@ -580,26 +588,22 @@ pub fn ordered_bound_loop(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<FaceLoop> {
-    let record = simple_record(indexed_entity(bound_id, entities, index)?)?;
+    let bound = indexed_entity(bound_id, entities, index)?;
+    let record = simple_record(bound)?;
     let outer = match record.name.as_str() {
         "FACE_OUTER_BOUND" => true,
         "FACE_BOUND" => false,
         _ => return None,
     };
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let loop_id = entity_ref_value(params.get(1)?)?;
-    let orientation = enumeration_bool(params.get(2)?)?;
+    let loop_id = entity_ref_value(CAD_WIRE.attribute(bound, face_bound::BOUND)?)?;
+    let orientation = enumeration_bool(CAD_WIRE.attribute(bound, face_bound::ORIENTATION)?)?;
 
-    let loop_record = simple_record(indexed_entity(loop_id, entities, index)?)?;
+    let loop_entity = indexed_entity(loop_id, entities, index)?;
+    let loop_record = simple_record(loop_entity)?;
     if loop_record.name != "EDGE_LOOP" {
         return None;
     }
-    let Parameter::List(loop_params) = &loop_record.parameter else {
-        return None;
-    };
-    let Parameter::List(oriented_edges) = loop_params.get(1)? else {
+    let Parameter::List(oriented_edges) = CAD_WIRE.attribute(loop_entity, path::EDGE_LIST)? else {
         return None;
     };
 
@@ -625,11 +629,12 @@ pub fn oriented_edge_use(
 ) -> Option<OrientedEdgeUse> {
     let (edge_id, forward) = resolve_edge_curve_use(oriented_edge_id, entities, index)?;
 
-    let edge_params = named_entity_parameters(edge_id, "EDGE_CURVE", entities, index)?;
-    let raw_start = entity_ref_value(edge_params.get(1)?)?;
-    let raw_end = entity_ref_value(edge_params.get(2)?)?;
-    let curve_id = entity_ref_value(edge_params.get(3)?)?;
-    let curve_same_sense = enumeration_bool(edge_params.get(4)?)?;
+    let entity = indexed_entity(edge_id, entities, index)?;
+    let attribute = |slot| CAD_WIRE.attribute(entity, slot);
+    let raw_start = entity_ref_value(attribute(edge::EDGE_START)?)?;
+    let raw_end = entity_ref_value(attribute(edge::EDGE_END)?)?;
+    let curve_id = entity_ref_value(attribute(edge_curve::EDGE_GEOMETRY)?)?;
+    let curve_same_sense = enumeration_bool(attribute(edge_curve::SAME_SENSE)?)?;
     let raw_start_mm = space.position(vertex_point(raw_start, entities, index)?)?;
     let raw_end_mm = space.position(vertex_point(raw_end, entities, index)?)?;
 
@@ -668,13 +673,14 @@ pub fn surface_support(
     tolerance_mm: f64,
     space: StepModelSpace,
 ) -> SurfaceSupport {
-    if let Some(record) = indexed_entity(surface_id, entities, index).and_then(simple_record)
-        && let Parameter::List(params) = &record.parameter
+    if let Some(entity) = indexed_entity(surface_id, entities, index)
+        && let Some(record) = simple_record(entity)
     {
+        let attribute = |slot| CAD_WIRE.attribute(entity, slot);
         match record.name.as_str() {
             "PLANE" => {
                 let support = (|| {
-                    let placement = entity_ref_value(params.get(1)?)?;
+                    let placement = entity_ref_value(attribute(elementary_surface::POSITION)?)?;
                     let (origin_mm, normal, _) = axis2_placement_3d(placement, entities, index)?;
                     Some(PlaneSupport {
                         origin_mm: space.position(origin_mm)?,
@@ -688,14 +694,15 @@ pub fn surface_support(
             }
             "CYLINDRICAL_SURFACE" => {
                 let support = (|| {
-                    let placement = entity_ref_value(params.get(1)?)?;
+                    let placement = entity_ref_value(attribute(elementary_surface::POSITION)?)?;
                     let (axis_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
                     Some(CylinderSupport {
                         axis_origin_mm: space.position(axis_origin_mm)?,
                         axis,
                         x_direction,
-                        radius_mm: space.length(number(params.get(2)?)?)?,
+                        radius_mm: space
+                            .length(number(attribute(cylindrical_surface::RADIUS)?)?)?,
                     })
                 })();
                 if let Some(support) = support {
@@ -704,11 +711,13 @@ pub fn surface_support(
             }
             "CONICAL_SURFACE" => {
                 let support = (|| {
-                    let placement = entity_ref_value(params.get(1)?)?;
+                    let placement = entity_ref_value(attribute(elementary_surface::POSITION)?)?;
                     let (reference_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let reference_radius_mm = space.length(number(params.get(2)?)?)?;
-                    let semi_angle_rad = space.angle_rad(number(params.get(3)?)?)?;
+                    let reference_radius_mm =
+                        space.length(number(attribute(conical_surface::RADIUS)?)?)?;
+                    let semi_angle_rad =
+                        space.angle_rad(number(attribute(conical_surface::SEMI_ANGLE)?)?)?;
                     if !reference_radius_mm.is_finite()
                         || reference_radius_mm < 0.0
                         || !semi_angle_rad.is_finite()
@@ -733,10 +742,10 @@ pub fn surface_support(
             }
             "SPHERICAL_SURFACE" => {
                 let support = (|| {
-                    let placement = entity_ref_value(params.get(1)?)?;
+                    let placement = entity_ref_value(attribute(elementary_surface::POSITION)?)?;
                     let (center_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let radius_mm = space.length(number(params.get(2)?)?)?;
+                    let radius_mm = space.length(number(attribute(spherical_surface::RADIUS)?)?)?;
                     if !radius_mm.is_finite() || radius_mm <= 0.0 {
                         return None;
                     }
@@ -753,11 +762,13 @@ pub fn surface_support(
             }
             "TOROIDAL_SURFACE" => {
                 let support = (|| {
-                    let placement = entity_ref_value(params.get(1)?)?;
+                    let placement = entity_ref_value(attribute(elementary_surface::POSITION)?)?;
                     let (center_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let major_radius_mm = space.length(number(params.get(2)?)?)?;
-                    let minor_radius_mm = space.length(number(params.get(3)?)?)?;
+                    let major_radius_mm =
+                        space.length(number(attribute(toroidal_surface::MAJOR_RADIUS)?)?)?;
+                    let minor_radius_mm =
+                        space.length(number(attribute(toroidal_surface::MINOR_RADIUS)?)?)?;
                     if !major_radius_mm.is_finite()
                         || major_radius_mm <= 0.0
                         || !minor_radius_mm.is_finite()
@@ -781,12 +792,17 @@ pub fn surface_support(
             }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
                 let support = (|| {
-                    let swept_curve_id = entity_ref_value(params.get(1)?)?;
-                    let vector_id = entity_ref_value(params.get(2)?)?;
-                    let vector = named_entity_parameters(vector_id, "VECTOR", entities, index)?;
-                    let direction =
-                        direction_components(entity_ref_value(vector.get(1)?)?, entities, index)?;
-                    let magnitude = space.length(number(vector.get(2)?)?)?;
+                    let swept_curve_id = entity_ref_value(attribute(swept_surface::SWEPT_CURVE)?)?;
+                    let vector_id =
+                        entity_ref_value(attribute(surface_of_linear_extrusion::EXTRUSION_AXIS)?)?;
+                    let vector = indexed_entity(vector_id, entities, index)?;
+                    let direction = direction_components(
+                        entity_ref_value(CAD_WIRE.attribute(vector, vector::ORIENTATION)?)?,
+                        entities,
+                        index,
+                    )?;
+                    let magnitude =
+                        space.length(number(CAD_WIRE.attribute(vector, vector::MAGNITUDE)?)?)?;
                     if !magnitude.is_finite() || magnitude <= 0.0 {
                         return None;
                     }
@@ -833,8 +849,9 @@ pub fn surface_support(
             }
             "SURFACE_OF_REVOLUTION" => {
                 let support = (|| {
-                    let swept_curve_id = entity_ref_value(params.get(1)?)?;
-                    let placement = entity_ref_value(params.get(2)?)?;
+                    let swept_curve_id = entity_ref_value(attribute(swept_surface::SWEPT_CURVE)?)?;
+                    let placement =
+                        entity_ref_value(attribute(surface_of_revolution::AXIS_POSITION)?)?;
                     let (axis_origin_mm, axis) = axis1_placement(placement, entities, index)?;
                     Some(RevolutionSurfaceSupport {
                         axis_origin_mm: space.position(axis_origin_mm)?,
@@ -927,8 +944,9 @@ fn curve_support_inner(
             record.name.as_str(),
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE"
         )
-        && let Parameter::List(params) = &record.parameter
-        && let Some(inner_curve) = params.get(1).and_then(entity_ref_value)
+        && let Some(inner_curve) = CAD_WIRE
+            .attribute(entity, surface_curve::CURVE_3D)
+            .and_then(entity_ref_value)
         && inner_curve != curve_id
     {
         return curve_support_inner(
@@ -941,24 +959,17 @@ fn curve_support_inner(
         );
     }
 
-    if let Some(record) = simple_record(entity)
-        && let Parameter::List(params) = &record.parameter
-    {
+    if let Some(record) = simple_record(entity) {
+        let attribute = |slot| CAD_WIRE.attribute(entity, slot);
         match record.name.as_str() {
             "LINE" => {
                 let support = (|| {
                     let origin_mm =
-                        cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
-                    let vector_id = entity_ref_value(params.get(2)?)?;
-                    let vector = simple_record(indexed_entity(vector_id, entities, index)?)?;
-                    if vector.name != "VECTOR" {
-                        return None;
-                    }
-                    let Parameter::List(vector_params) = &vector.parameter else {
-                        return None;
-                    };
+                        cartesian_point(entity_ref_value(attribute(line::PNT)?)?, entities, index)?;
+                    let vector_id = entity_ref_value(attribute(line::DIR)?)?;
+                    let vector = indexed_entity(vector_id, entities, index)?;
                     let direction = direction_components(
-                        entity_ref_value(vector_params.get(1)?)?,
+                        entity_ref_value(CAD_WIRE.attribute(vector, vector::ORIENTATION)?)?,
                         entities,
                         index,
                     )?;
@@ -975,13 +986,16 @@ fn curve_support_inner(
             }
             "CIRCLE" => {
                 let support = (|| {
-                    let (center_mm, normal, x_direction) =
-                        axis2_placement_3d(entity_ref_value(params.get(1)?)?, entities, index)?;
+                    let (center_mm, normal, x_direction) = axis2_placement_3d(
+                        entity_ref_value(attribute(conic::POSITION)?)?,
+                        entities,
+                        index,
+                    )?;
                     Some(CircleSupport {
                         center_mm: space.position(center_mm)?,
                         normal,
                         x_direction,
-                        radius_mm: space.length(number(params.get(2)?)?)?,
+                        radius_mm: space.length(number(attribute(circle::RADIUS)?)?)?,
                     })
                 })();
                 return support
@@ -990,19 +1004,10 @@ fn curve_support_inner(
                         entity_id: curve_id,
                     });
             }
-            "BEZIER_CURVE" | "B_SPLINE_CURVE_WITH_KNOTS" => {
-                if let Some(spline) =
-                    parse_simple_bspline(record, entities, index, require_simple, space)
-                {
-                    return CurveSupport::BSpline(spline);
-                }
-            }
             _ => {}
         }
-    } else if let EntityInstance::Complex { subsuper, .. } = entity
-        && let Some(spline) =
-            parse_complex_rational_bspline(subsuper, entities, index, require_simple, space)
-    {
+    }
+    if let Some(spline) = parse_bspline(entity, entities, index, require_simple, space) {
         return CurveSupport::BSpline(spline);
     }
 
@@ -1011,76 +1016,14 @@ fn curve_support_inner(
     }
 }
 
-fn parse_simple_bspline(
-    record: &Record,
-    entities: &(impl EntityRecords + ?Sized),
-    index: &HashMap<u64, usize>,
-    require_simple: bool,
-    space: StepModelSpace,
-) -> Option<BSplineSupport> {
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    match record.name.as_str() {
-        "BEZIER_CURVE" => {
-            if params.len() != 6 {
-                return None;
-            }
-            let degree = positive_degree(params.get(1)?)?;
-            let order = degree.checked_add(1)?;
-            let control_points_mm = control_points_3d(params.get(2)?, entities, index, space)?;
-            if control_points_mm.len() != order
-                || !valid_spline_flag(params.get(4)?, require_simple)
-                || !valid_spline_flag(params.get(5)?, require_simple)
-            {
-                return None;
-            }
-            let mut knots = vec![0.0; order];
-            knots.extend(std::iter::repeat_n(1.0, order));
-            Some(BSplineSupport {
-                degree,
-                control_points_mm,
-                knots,
-                weights: None,
-            })
-        }
-        "B_SPLINE_CURVE_WITH_KNOTS" => {
-            if params.len() != 9 {
-                return None;
-            }
-            let degree = positive_degree(params.get(1)?)?;
-            let control_points_mm = control_points_3d(params.get(2)?, entities, index, space)?;
-            if !valid_spline_flag(params.get(4)?, require_simple)
-                || !valid_spline_flag(params.get(5)?, require_simple)
-            {
-                return None;
-            }
-            let multiplicities = positive_integer_list(params.get(6)?)?;
-            let values = finite_numeric_list(params.get(7)?)?;
-            let knots = normalized_expanded_knots(
-                degree,
-                control_points_mm.len(),
-                &multiplicities,
-                &values,
-            )?;
-            Some(BSplineSupport {
-                degree,
-                control_points_mm,
-                knots,
-                weights: None,
-            })
-        }
-        _ => None,
-    }
+#[derive(Clone, Copy)]
+enum SplineMapping {
+    Bezier,
+    Knots,
+    RationalKnots,
 }
 
-fn parse_complex_rational_bspline(
-    subsuper: &SubSuperRecord,
-    entities: &(impl EntityRecords + ?Sized),
-    index: &HashMap<u64, usize>,
-    require_simple: bool,
-    space: StepModelSpace,
-) -> Option<BSplineSupport> {
+fn spline_mapping(entity: &EntityInstance) -> Option<SplineMapping> {
     const REQUIRED: &[&str] = &[
         "BOUNDED_CURVE",
         "B_SPLINE_CURVE",
@@ -1090,73 +1033,78 @@ fn parse_complex_rational_bspline(
         "RATIONAL_B_SPLINE_CURVE",
         "REPRESENTATION_ITEM",
     ];
-    if subsuper.0.len() != REQUIRED.len()
-        || REQUIRED.iter().any(|name| {
-            subsuper
-                .0
-                .iter()
-                .filter(|record| record.name == *name)
-                .count()
-                != 1
-        })
+    match entity {
+        EntityInstance::Simple { record, .. } => match record.name.as_str() {
+            "BEZIER_CURVE" => Some(SplineMapping::Bezier),
+            "B_SPLINE_CURVE_WITH_KNOTS" => Some(SplineMapping::Knots),
+            _ => None,
+        },
+        EntityInstance::Complex { subsuper, .. } => {
+            if subsuper.0.len() != REQUIRED.len()
+                || REQUIRED
+                    .iter()
+                    .any(|name| CAD_WIRE.component(entity, name).is_none())
+            {
+                return None;
+            }
+            Some(SplineMapping::RationalKnots)
+        }
+    }
+}
+
+fn parse_bspline(
+    entity: &EntityInstance,
+    entities: &(impl EntityRecords + ?Sized),
+    index: &HashMap<u64, usize>,
+    require_simple: bool,
+    space: StepModelSpace,
+) -> Option<BSplineSupport> {
+    let mapping = spline_mapping(entity)?;
+    let attribute = |slot| CAD_WIRE.attribute(entity, slot);
+    let degree = positive_degree(attribute(b_spline_curve::DEGREE)?)?;
+    let control_points_mm = control_points_3d(
+        attribute(b_spline_curve::CONTROL_POINTS_LIST)?,
+        entities,
+        index,
+        space,
+    )?;
+    if !valid_spline_flag(attribute(b_spline_curve::CLOSED_CURVE)?, require_simple)
+        || !valid_spline_flag(attribute(b_spline_curve::SELF_INTERSECT)?, require_simple)
     {
         return None;
     }
-
-    let bspline = record_by_name(subsuper, "B_SPLINE_CURVE")?;
-    let Parameter::List(base) = &bspline.parameter else {
-        return None;
+    let knots = match mapping {
+        SplineMapping::Bezier => {
+            let order = degree.checked_add(1)?;
+            if control_points_mm.len() != order {
+                return None;
+            }
+            let mut knots = vec![0.0; order];
+            knots.extend(std::iter::repeat_n(1.0, order));
+            knots
+        }
+        SplineMapping::Knots | SplineMapping::RationalKnots => {
+            let multiplicities =
+                positive_integer_list(attribute(b_spline_curve_with_knots::KNOT_MULTIPLICITIES)?)?;
+            let values = finite_numeric_list(attribute(b_spline_curve_with_knots::KNOTS)?)?;
+            normalized_expanded_knots(degree, control_points_mm.len(), &multiplicities, &values)?
+        }
     };
-    if base.len() != 5 {
-        return None;
-    }
-    let degree = positive_degree(base.first()?)?;
-    let control_points_mm = control_points_3d(base.get(1)?, entities, index, space)?;
-    if !valid_spline_flag(base.get(3)?, require_simple)
-        || !valid_spline_flag(base.get(4)?, require_simple)
-    {
-        return None;
-    }
-
-    let knot_record = record_by_name(subsuper, "B_SPLINE_CURVE_WITH_KNOTS")?;
-    let Parameter::List(knot_params) = &knot_record.parameter else {
-        return None;
+    let weights = if matches!(mapping, SplineMapping::RationalKnots) {
+        let raw = finite_numeric_list(attribute(rational_b_spline_curve::WEIGHTS_DATA)?)?;
+        if raw.len() != control_points_mm.len() || raw.iter().any(|weight| *weight <= 0.0) {
+            return None;
+        }
+        Some(normalize_weights(raw)?)
+    } else {
+        None
     };
-    if knot_params.len() != 3 {
-        return None;
-    }
-    let multiplicities = positive_integer_list(knot_params.first()?)?;
-    let values = finite_numeric_list(knot_params.get(1)?)?;
-    let knots =
-        normalized_expanded_knots(degree, control_points_mm.len(), &multiplicities, &values)?;
-
-    let rational = record_by_name(subsuper, "RATIONAL_B_SPLINE_CURVE")?;
-    let Parameter::List(rational_params) = &rational.parameter else {
-        return None;
-    };
-    let [Parameter::List(weight_params)] = rational_params.as_slice() else {
-        return None;
-    };
-    let raw_weights = weight_params
-        .iter()
-        .map(|parameter| number(parameter).filter(|weight| weight.is_finite() && *weight > 0.0))
-        .collect::<Option<Vec<_>>>()?;
-    if raw_weights.len() != control_points_mm.len() {
-        return None;
-    }
-
     Some(BSplineSupport {
         degree,
         control_points_mm,
         knots,
-        weights: Some(normalize_weights(raw_weights)?),
+        weights,
     })
-}
-
-fn record_by_name<'a>(subsuper: &'a SubSuperRecord, name: &str) -> Option<&'a Record> {
-    let mut matches = subsuper.0.iter().filter(|record| record.name == name);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
 }
 
 fn positive_degree(parameter: &Parameter) -> Option<usize> {
@@ -1211,9 +1159,10 @@ pub fn axis2_placement_3d(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let params = named_entity_parameters(placement_id, "AXIS2_PLACEMENT_3D", entities, index)?;
-    let (origin_mm, axis) = placement_origin_axis(params, entities, index)?;
-    let raw_x = match params.get(3)? {
+    let entity = indexed_entity(placement_id, entities, index)?;
+    let (origin_mm, axis) =
+        placement_origin_axis(entity, axis2_placement_3d::AXIS, entities, index)?;
+    let raw_x = match CAD_WIRE.attribute(entity, axis2_placement_3d::REF_DIRECTION)? {
         reference @ Parameter::Ref(_) => {
             direction_components(entity_ref_value(reference)?, entities, index)?
         }
@@ -1229,17 +1178,22 @@ pub fn axis1_placement(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let params = named_entity_parameters(placement_id, "AXIS1_PLACEMENT", entities, index)?;
-    placement_origin_axis(params, entities, index)
+    let entity = indexed_entity(placement_id, entities, index)?;
+    placement_origin_axis(entity, axis1_placement::AXIS, entities, index)
 }
 
 fn placement_origin_axis(
-    params: &[Parameter],
+    entity: &EntityInstance,
+    axis_slot: WireAttribute,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let origin = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
-    let axis = match params.get(2)? {
+    let origin = cartesian_point(
+        entity_ref_value(CAD_WIRE.attribute(entity, placement::LOCATION)?)?,
+        entities,
+        index,
+    )?;
+    let axis = match CAD_WIRE.attribute(entity, axis_slot)? {
         reference @ Parameter::Ref(_) => {
             direction_components(entity_ref_value(reference)?, entities, index)?
         }
@@ -1284,14 +1238,11 @@ pub fn manifold_shell(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<u64> {
-    let record = simple_record(indexed_entity(solid_id, entities, index)?)?;
-    if record.name != "MANIFOLD_SOLID_BREP" {
+    let entity = indexed_entity(solid_id, entities, index)?;
+    if simple_record(entity)?.name != "MANIFOLD_SOLID_BREP" {
         return None;
     }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    entity_ref_value(params.get(1)?)
+    entity_ref_value(CAD_WIRE.attribute(entity, manifold_solid_brep::OUTER)?)
 }
 
 pub fn face_surface(
@@ -1299,14 +1250,8 @@ pub fn face_surface(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<u64> {
-    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
-    if record.name != "ADVANCED_FACE" && record.name != "FACE_SURFACE" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    entity_ref_value(params.get(2)?)
+    let entity = indexed_entity(face_id, entities, index)?;
+    entity_ref_value(CAD_WIRE.attribute(entity, face_surface::FACE_GEOMETRY)?)
 }
 
 pub fn face_sense(
@@ -1314,11 +1259,8 @@ pub fn face_sense(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<String> {
-    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    enumeration_value(params.get(3)?)
+    let entity = indexed_entity(face_id, entities, index)?;
+    enumeration_value(CAD_WIRE.attribute(entity, face_surface::SAME_SENSE)?)
 }
 
 pub fn face_edge_curves(
@@ -1326,11 +1268,8 @@ pub fn face_edge_curves(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<HashSet<u64>> {
-    let record = simple_record(indexed_entity(face_id, entities, index)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let Parameter::List(bounds) = params.get(1)? else {
+    let entity = indexed_entity(face_id, entities, index)?;
+    let Parameter::List(bounds) = CAD_WIRE.attribute(entity, face::BOUNDS)? else {
         return None;
     };
 
@@ -1454,6 +1393,47 @@ pub fn toggle_tf(value: &str) -> String {
 mod tests {
     use super::*;
     use step_p21::graph::entity_id;
+
+    #[test]
+    fn schema_topology_reads_preserve_orientation_and_reject_malformed_records()
+    -> anyhow::Result<()> {
+        let entities = [
+            "#1=EDGE_CURVE('',#10,#11,#12,.T.);",
+            "#2=ORIENTED_EDGE('',*,*,#1,.F.);",
+            "#3=ORIENTED_EDGE('',*,*,#2,.F.);",
+            "#4=ORIENTED_EDGE('',*,*,#1,.T.,$);",
+            "#5=ORIENTED_EDGE('',*,*,#5,.T.);",
+            "#6=EDGE_CURVE('',#10,#11);",
+            "#7=ADVANCED_FACE('',(),#20,.F.);",
+            "#8=ADVANCED_FACE('',(),#20,.F.,$);",
+            "#9=MANIFOLD_SOLID_BREP('',#21,$);",
+        ]
+        .into_iter()
+        .map(str::parse::<EntityInstance>)
+        .collect::<Result<Vec<_>, _>>()?;
+        let index = step_p21::graph::build_index(&entities);
+        assert_eq!(
+            resolve_edge_curve_use(1, &entities, &index),
+            Some((1, true))
+        );
+        assert_eq!(
+            resolve_edge_curve_use(2, &entities, &index),
+            Some((1, false))
+        );
+        assert_eq!(
+            resolve_edge_curve_use(3, &entities, &index),
+            Some((1, true))
+        );
+        for id in [4, 5, 6] {
+            assert_eq!(resolve_edge_curve_use(id, &entities, &index), None);
+        }
+        assert_eq!(face_surface(7, &entities, &index), Some(20));
+        assert_eq!(face_sense(7, &entities, &index).as_deref(), Some("F"));
+        assert!(face_surface(8, &entities, &index).is_none());
+        assert!(face_sense(8, &entities, &index).is_none());
+        assert!(manifold_shell(9, &entities, &index).is_none());
+        Ok(())
+    }
 
     #[test]
     fn source_face_and_shell_reads_reject_stale_indices() -> anyhow::Result<()> {
