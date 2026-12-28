@@ -339,7 +339,7 @@ impl<V> Default for Faces<V> {
 
 impl<V> Faces<V> {
     /// Retrieve a face in triangle, quad, then general-polygon order.
-    #[must_use]
+    #[must_use = "Looking up a face has no effect unless the returned face is used."]
     pub fn get(&self, index: usize) -> Option<&[V]> {
         if index < self.tri_faces.len() {
             return self.tri_faces.get(index).map(<[V; 3]>::as_slice);
