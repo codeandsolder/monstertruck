@@ -24,13 +24,13 @@ fn main() -> anyhow::Result<()> {
 
     let (planes, others) = mesh.extract_planes(0.01);
     let file = std::fs::File::create("planes.obj")?;
-    obj::write(&mesh.create_mesh_by_face_indices(&planes), file)?;
+    obj::write(&mesh.select_faces(&planes)?, file)?;
 
-    let mesh = mesh.create_mesh_by_face_indices(&others);
+    let mesh = mesh.select_faces(&others)?;
     let (upper, lower) = mesh.clustering_faces_by_gcurvature(0.1, false);
     let file = std::fs::File::create("lower.obj")?;
-    obj::write(&mesh.create_mesh_by_face_indices(&lower), file)?;
+    obj::write(&mesh.select_faces(&lower)?, file)?;
     let file = std::fs::File::create("upper.obj")?;
-    obj::write(&mesh.create_mesh_by_face_indices(&upper), file)?;
+    obj::write(&mesh.select_faces(&upper)?, file)?;
     Ok(())
 }
