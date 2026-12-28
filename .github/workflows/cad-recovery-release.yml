@@ -11,7 +11,7 @@ permissions:
 jobs:
   release-libs:
     if: startsWith(github.ref, 'refs/tags/')
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e0099d643d3bd62901541df037f76f2e9743a33c # main
     with:
       validation-tier: release
       checkout-submodules: "true"
@@ -26,12 +26,12 @@ jobs:
           persist-credentials: false
       - name: Resolve repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           cache-scope: step-recovery-release
@@ -72,4 +72,4 @@ jobs:
           if-no-files-found: warn
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
