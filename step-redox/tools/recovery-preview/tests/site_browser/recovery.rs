@@ -88,6 +88,11 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
     verify_box_evidence(&app)?;
     verify_replay_diagnostics(&app).await?;
     verify_box_report(&app).await?;
+    let visual = app.visual_report("recovery").await?;
+    assert!(
+        visual["context"]["body"]["id"].as_u64().is_some(),
+        "source identity retained"
+    );
     verify_constructive_examples(&app).await?;
     verify_assembly(&app).await?;
     app.responsive(
