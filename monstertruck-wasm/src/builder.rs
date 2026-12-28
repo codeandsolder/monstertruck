@@ -230,6 +230,7 @@ pub fn extrude(
 }
 
 /// Sweeps a vertex, an edge, a wire, or a face by a rotation.
+/// Pass no angle for a closed full turn; an explicit angle describes a partial sweep.
 ///
 /// # Errors
 /// Returns a JavaScript error for malformed/degenerate revolution parameters or unsupported shapes.
@@ -238,7 +239,7 @@ pub fn revolve(
     shape: &AbstractShape,
     origin: &[f64],
     axis: &[f64],
-    angle: f64,
+    angle: Option<f64>,
     division: usize,
 ) -> std::result::Result<AbstractShape, JsValue> {
     let origin = point3(origin, "origin")?;
@@ -246,6 +247,11 @@ pub fn revolve(
     derive_all_fallible_sweepable!(
         shape,
         builder::revolve,
-        (origin, axis, builder::SweepAngle::Partial(angle), division)
+        (
+            origin,
+            axis,
+            angle.map_or(builder::SweepAngle::Closed, builder::SweepAngle::Partial),
+            division
+        )
     )
 }

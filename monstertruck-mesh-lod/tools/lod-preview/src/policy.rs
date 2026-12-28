@@ -40,7 +40,7 @@ impl TargetSize {
         clippy::cast_sign_loss,
         reason = "A positive validated fraction times a nonnegative triangle count cannot be negative."
     )]
-    fn count(self, source: usize) -> usize {
+    pub(crate) fn count(self, source: usize) -> usize {
         match self {
             Self::Fraction(fraction) => ((source as f64 * fraction) as usize).max(1),
             Self::Triangles(count) => count.min(source),

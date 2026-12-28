@@ -85,8 +85,14 @@ the same deterministic geometry metric correspondence as the release
 validator, without truncating uneven inventories. The report identifies
 both occurrence indices. Each operation reports either a measured nonnegative
 solid volume (zero includes empty or lower-dimensional intersections) or an
-explicit unavailable result. Invalid BReps and inverted solid volumes are
-rejected before integration. The common and both cuts must conserve each
+explicit unavailable result. Invalid BReps and inverted solid volumes are rejected before integration.
+The general OCCT Boolean API returns each operation's typed alert report;
+warnings, alarms, and failures make the material measurement unavailable
+even if its BRep is valid. Trace/info alerts do not invalidate it. Each
+measurement retains its alert class, severity, and exact input topology
+references, when available. Input 0 is the first operand of that operation
+and input 1 the second (reversed for candidate-minus-reference). No new
+geometry tolerances or automatic retries are introduced. The common and both cuts must conserve each
 operand's volume within the requested absolute tolerance; inconsistent or
 unavailable partitions cannot report a physical residual or pass. These are
 diagnostics, not an exact boundary certificate or a proof of globally optimal

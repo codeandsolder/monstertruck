@@ -50,24 +50,26 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Resolve Monstertruck compiler
         id: monstertruck-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - name: Resolve Yarugc compiler
         id: yarugc-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           repository-path: target/recovery-preview-deps/yarugc
       - name: Install Monstertruck compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Install Yarugc compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
         with:
           rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           cache-scope: recovery-preview-website
@@ -76,17 +78,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
-          digest="$(gh release view "$version" --repo wasm-bindgen/wasm-bindgen --json assets --jq ".assets[] | select(.name == \"$archive\") | .digest")"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          host_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)"
+          renderer_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' target/recovery-preview-deps/yarugc/Cargo.lock)"
           mkdir -p "$RUNNER_TEMP/recovery-preview-tools"
           cd "$RUNNER_TEMP/recovery-preview-tools"
-          gh release download "$version" --repo wasm-bindgen/wasm-bindgen --pattern "$archive"
-          printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
-          tar -xzf "$archive"
-          echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+          versions=("$host_version")
+          if [[ "$host_version" != "$renderer_version" ]]; then
+            versions+=("$renderer_version")
+          fi
+          for version in "${versions[@]}"; do
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
+            digest="$(gh release view "$version" --repo wasm-bindgen/wasm-bindgen --json assets --jq ".assets[] | select(.name == \"$archive\") | .digest")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh release download "$version" --repo wasm-bindgen/wasm-bindgen --pattern "$archive"
+            printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
+            tar -xzf "$archive"
+            if [[ "$version" == "$renderer_version" ]]; then
+              echo "YARUGC_WASM_BINDGEN=$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
+            fi
+            if [[ "$version" == "$host_version" ]]; then
+              echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+            fi
+          done
+      - name: Install pinned Trunk worker loader generator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/recovery-preview-tools/trunk"
+          cd "$RUNNER_TEMP/recovery-preview-tools/trunk"
+          gh release download v0.22.2 --repo trunk-rs/trunk --pattern trunk-x86_64-unknown-linux-musl.tar.gz
+          printf '%s  %s\n' 4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b trunk-x86_64-unknown-linux-musl.tar.gz | sha256sum --check
+          tar -xzf trunk-x86_64-unknown-linux-musl.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
       - name: Build website
         run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
       # The hosted runner has no hardware GPU. Use Mesa Vulkan (lavapipe)
@@ -108,7 +133,7 @@ jobs:
         run: bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e0099d643d3bd62901541df037f76f2e9743a33c # main
       - name: Upload static site
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -118,7 +143,7 @@ jobs:
           if-no-files-found: error
       - name: Upload Pages artifact
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: target/recovery-preview-site
 

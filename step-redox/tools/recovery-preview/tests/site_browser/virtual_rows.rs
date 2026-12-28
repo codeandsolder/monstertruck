@@ -1,22 +1,7 @@
 use super::*;
 use js_sys::{Array, Function};
-use wasm_bindgen::prelude::wasm_bindgen;
+use monstertruck_inspection_model::browser::VirtualRows;
 use web_sys::{FocusOptions, HtmlLinkElement};
-
-#[wasm_bindgen(raw_module = "/virtual-list.js")]
-extern "C" {
-    type VirtualRows;
-
-    #[wasm_bindgen(constructor, catch)]
-    fn new(root: &Element, render: &Function) -> std::result::Result<VirtualRows, JsValue>;
-
-    #[wasm_bindgen(method, js_name = setRows, catch)]
-    fn set_rows(
-        this: &VirtualRows,
-        rows: &Array,
-        reset_scroll: bool,
-    ) -> std::result::Result<(), JsValue>;
-}
 
 #[wasm_bindgen_test]
 async fn virtual_rows_retain_identity_at_distant_scroll() -> Result<()> {
@@ -59,17 +44,21 @@ async fn virtual_rows_retain_identity_at_distant_scroll() -> Result<()> {
         row.set_onclick(Some(click.into_js_value().unchecked_ref()));
         row.into()
     });
-    let view = VirtualRows::new(host.as_ref(), render.as_ref().unchecked_ref())?;
+    let view = VirtualRows::new(
+        host.clone(),
+        render.as_ref().unchecked_ref::<Function>().clone(),
+        None,
+    )?;
     let rows = Array::new();
     for index in 0..100_000u32 {
         rows.push(&JsValue::from(index));
     }
-    view.set_rows(&rows, true)?;
+    view.set_rows(rows, true)?;
     assert!(
         host.query_selector_all("button")?.length() < 50,
         "entire dataset mounted"
     );
-    host.set_scroll_top(75_000 * 28);
+    monstertruck_inspection_model::browser::set_scroll_top(host.as_ref(), 75_000.0 * 28.0)?;
     sleep(100).await?;
     let target: HtmlElement = host
         .query_selector("button[data-row-index='75000']")?
@@ -97,17 +86,20 @@ async fn virtual_rows_retain_identity_at_distant_scroll() -> Result<()> {
     let filtered = Array::new();
     filtered.push(&JsValue::from(123u32));
     filtered.push(&JsValue::from(456u32));
-    view.set_rows(&filtered, true)?;
+    view.set_rows(filtered, true)?;
     assert_eq!(
         host.query_selector_all("button")?.length(),
         2,
         "filtered list did not shrink"
     );
-    assert_eq!(host.scroll_top(), 0, "filtered list retained stale scroll");
+    assert_eq!(
+        monstertruck_inspection_model::browser::scroll_top(host.as_ref())?,
+        0.0,
+        "filtered list retained stale scroll"
+    );
     host.remove();
     css.remove();
-    // Observers belong to the legacy JS implementation. Preserve the Rust
-    // renderer closure until the page is torn down.
-    let _ = render.into_js_value();
+    drop(view);
+    drop(render);
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::{cell::OnceCell, collections::BTreeMap, num::NonZeroU32};
 use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
-mod wasm;
+pub mod wasm;
 
 mod budget;
 pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel, ReprojectedCut};
@@ -23,6 +23,7 @@ pub use cluster::ClusterPolicy;
 use cluster::{ClusterInfo, ClusterMesh};
 mod policy;
 pub use policy::{BakeConfig, Policy, Target, TargetSize, TopologyOptions};
+pub mod worker_protocol;
 
 const SCHEMA: &str = "monstertruck-lod-asset-v1";
 const WEIGHTS: [f32; 13] = [

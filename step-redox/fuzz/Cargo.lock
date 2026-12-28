@@ -540,6 +540,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -732,7 +741,7 @@ version = "0.4.1"
 dependencies = [
  "array-macro",
  "bytemuck",
- "itertools",
+ "itertools 0.15.0",
  "monstertruck-core",
  "monstertruck-planar",
  "monstertruck-traits",
@@ -748,7 +757,7 @@ name = "monstertruck-modeling"
 version = "0.4.1"
 dependencies = [
  "derive_more",
- "itertools",
+ "itertools 0.15.0",
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-mesh",
@@ -1307,13 +1316,13 @@ dependencies = [
 [[package]]
 name = "step-p11"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f#51c9e737e6958eeedf6937ab9aee7073602bf93f"
 dependencies = [
  "Inflector",
  "check_keyword",
  "clap",
  "derive_more",
- "itertools",
+ "itertools 0.16.0",
  "nom",
  "nom-language",
  "proc-macro2",
@@ -1326,12 +1335,12 @@ dependencies = [
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f#51c9e737e6958eeedf6937ab9aee7073602bf93f"
 dependencies = [
  "Inflector",
  "derive_more",
  "encoding_rs",
- "itertools",
+ "itertools 0.16.0",
  "nom",
  "nom-language",
  "serde",
@@ -1342,7 +1351,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f#51c9e737e6958eeedf6937ab9aee7073602bf93f"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
@@ -1386,7 +1395,7 @@ dependencies = [
 [[package]]
 name = "step-schema-cad"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=0e85d9e602c6257775899d1ad9fec9161288e077#0e85d9e602c6257775899d1ad9fec9161288e077"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f#51c9e737e6958eeedf6937ab9aee7073602bf93f"
 dependencies = [
  "step-p11",
  "step-p21",
