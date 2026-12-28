@@ -1,6 +1,7 @@
 use super::*;
 use crate::mesh_recovery::{
     AnalyticRecoveryOptions, NativeHybridOptions, NativeRecoveryOptions, SurfaceRegionBudget,
+    partition_recovery_mesh,
 };
 use monstertruck_mesh::{Faces, StandardAttributes};
 

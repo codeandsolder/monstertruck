@@ -5,7 +5,9 @@ use super::{
     AnalyticRecoveryError, AnalyticRecoveryOptions, HybridPlanarSimplification,
     HybridRecoveryError, HybridRefinementOptions, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, NativeTrimOptions, RecoveredAnalyticMesh, RegionPatchOptions,
-    SurfaceRegionBudget, partition_recovery_mesh, recover_analytic_mesh, repair_source_winding,
+    SurfaceRegionBudget, component_partition::partition_welded_source,
+    evidence::analyze_welded_source, recover_analytic_evidence, source_winding::winding_plan,
+    welded_source_polygons,
 };
 use crate::{KERNEL_EPSILON, Shell};
 use monstertruck_mesh::PolygonMesh;
@@ -178,13 +180,16 @@ struct Attempt {
 
 impl Attempt {
     fn recover(
-        mesh: &PolygonMesh,
+        positions: Vec<crate::Point3>,
+        polygons: Vec<Vec<usize>>,
         analytic: &AnalyticRecoveryOptions,
         hybrid: Option<NativeHybridOptions>,
         remaining: usize,
     ) -> Self {
         let start = Instant::now();
-        let recovery = recover_analytic_mesh(mesh, analytic);
+        let recovery = analyze_welded_source(positions, polygons, analytic.evidence)
+            .map_err(AnalyticRecoveryError::from)
+            .and_then(|evidence| recover_analytic_evidence(&evidence, analytic));
         let analytic_duration = start.elapsed();
         let mut attempt = Self {
             analytic: recovery,
@@ -244,16 +249,27 @@ pub fn recover_native_mesh(
     mut observe: impl FnMut(NativeComponentReport<'_>),
 ) -> Result<NativeMeshRecovery, AnalyticRecoveryError> {
     let analytic = options.analytic_policy()?;
-    let winding = repair_source_winding(mesh)?;
-    let partitions =
-        partition_recovery_mesh(&winding.mesh, analytic.evidence.source_position_uncertainty)?;
+    let (positions, mut polygons) = welded_source_polygons(mesh)?;
+    let winding = winding_plan(&polygons);
+    winding.apply(polygons.iter_mut().map(Vec::as_mut_slice));
+    let partitions = partition_welded_source(
+        positions,
+        polygons,
+        analytic.evidence.source_position_uncertainty,
+    );
     let component_count = partitions.len();
     let allowance = options.hybrid.map_or(0, |h| h.max_released_polygons);
     let mut remaining = allowance;
     let mut shell = Shell::new();
     let mut all_closed = true;
     for part in partitions {
-        let mut attempt = Attempt::recover(&part.mesh, &analytic, options.hybrid, remaining);
+        let mut attempt = Attempt::recover(
+            part.positions,
+            part.polygons,
+            &analytic,
+            options.hybrid,
+            remaining,
+        );
         remaining = remaining
             .checked_sub(attempt.released_polygons)
             .ok_or(AnalyticRecoveryError::InvalidOptions)?;
@@ -305,27 +321,45 @@ mod tests {
 
     #[test]
     fn native_assembly_observes_each_closed_chain() -> Result<(), Box<dyn std::error::Error>> {
-        let mut mesh = tetrahedron(0.);
-        mesh.merge(tetrahedron(1.));
-        let mut observed = Vec::new();
-        let result = recover_native_mesh(&mesh, &NativeRecoveryOptions::default(), |part| {
-            assert!(part.independently_closed_source);
-            assert!(part.analytic.is_ok());
-            assert!(part.hybrid.is_none());
-            assert!(part.shell.is_some());
-            observed.extend_from_slice(part.original_polygons);
-        })?;
-        assert_eq!(observed, (0..8).collect::<Vec<_>>());
-        assert_eq!(result.component_count, 2);
-        assert_eq!(result.released_polygons, 0);
-        assert_eq!(
-            result
-                .shell
-                .ok_or("closed assembly")?
-                .connected_components()
-                .len(),
-            2
-        );
+        for reversed in [&[][..], &[1, 6][..]] {
+            let mut mesh = tetrahedron(0.);
+            mesh.merge(tetrahedron(1.));
+            for (id, face) in mesh.face_iter_mut().enumerate() {
+                if reversed.contains(&id) {
+                    face[1..].reverse();
+                }
+            }
+            let source = mesh.clone();
+            let mut observed = Vec::new();
+            let result = recover_native_mesh(&mesh, &NativeRecoveryOptions::default(), |part| {
+                assert!(part.independently_closed_source);
+                assert!(part.hybrid.is_none());
+                assert!(part.shell.is_some());
+                let volume = part
+                    .analytic
+                    .as_ref()
+                    .unwrap()
+                    .evidence
+                    .closed_source_volume()
+                    .unwrap();
+                assert!((volume - 1.0 / 6.0).abs() < 1.0e-12);
+                observed.push(part.original_polygons.to_vec());
+            })?;
+            assert_eq!(observed, [vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
+            assert_eq!(result.reversed_source_polygons, reversed);
+            assert_eq!(result.unresolved_source_winding, [] as [usize; 0]);
+            assert_eq!(result.component_count, 2);
+            assert_eq!(result.released_polygons, 0);
+            assert_eq!(
+                result
+                    .shell
+                    .ok_or("closed assembly")?
+                    .connected_components()
+                    .len(),
+                2
+            );
+            assert_eq!(mesh, source);
+        }
         Ok(())
     }
 
