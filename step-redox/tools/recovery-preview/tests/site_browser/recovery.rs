@@ -90,7 +90,9 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
     verify_box_report(&app).await?;
     let visual = app.visual_report("recovery").await?;
     assert!(
-        visual["context"]["body"]["id"].as_str().is_some_and(|id| !id.is_empty()),
+        visual["context"]["body"]["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
         "source identity retained"
     );
     verify_constructive_examples(&app).await?;
