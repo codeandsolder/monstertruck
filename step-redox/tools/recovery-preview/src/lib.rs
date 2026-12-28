@@ -1901,3 +1901,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub mod browser;

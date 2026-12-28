@@ -1,4 +1,4 @@
-use super::common::solid_angle_contains;
+use super::common::prepare_solid_angle_contains;
 use anyhow::Result;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::Solid;
@@ -42,6 +42,9 @@ fn source_4a6356_upper_round_exact_interface_closes() -> Result<()> {
     both += cutter_box;
     let boxes = [source_box, cutter_box, both];
     let fractions = [0.137, 0.311, 0.509, 0.707, 0.887];
+    let mut contains_source = prepare_solid_angle_contains(&source_mesh);
+    let mut contains_cutter = prepare_solid_angle_contains(&cutter_mesh);
+    let mut contains_result = prepare_solid_angle_contains(&result_mesh);
     let mut checked = 0;
     let mut inside_source = 0;
     let mut inside_cutter = 0;
@@ -57,9 +60,9 @@ fn source_4a6356_upper_round_exact_interface_closes() -> Result<()> {
                         span.y.mul_add(fy, min.y),
                         span.z.mul_add(fz, min.z),
                     );
-                    let in_source = solid_angle_contains(&source_mesh, point);
-                    let in_cutter = solid_angle_contains(&cutter_mesh, point);
-                    let actual = solid_angle_contains(&result_mesh, point);
+                    let in_source = contains_source(point);
+                    let in_cutter = contains_cutter(point);
+                    let actual = contains_result(point);
                     anyhow::ensure!(
                         actual == (in_source && !in_cutter),
                         "difference occupancy mismatch at {point:?}: source={in_source}, cutter={in_cutter}, result={actual}"

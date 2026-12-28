@@ -3,7 +3,9 @@
 use super::{Solid, compare::match_solids};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use occt_wasm::{OcctKernel, ShapeHandle};
+use occt_wasm::{
+    AlertSeverity, AlertShapeKind, BooleanOpRequest, OcctKernel, OperationAlert, ShapeHandle,
+};
 use serde::Serialize;
 use std::{path::PathBuf, process::ExitCode};
 
@@ -40,32 +42,104 @@ impl Inventory {
     }
 }
 
+/// An exact reference into the input topology, without an extra arena handle.
+#[derive(Debug, Serialize)]
+struct AlertInput {
+    input: u32,
+    kind: &'static str,
+    position: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct AlertReport {
+    severity: &'static str,
+    code: String,
+    affected_inputs: Vec<AlertInput>,
+}
+
+impl From<OperationAlert> for AlertReport {
+    fn from(alert: OperationAlert) -> Self {
+        Self {
+            severity: match alert.severity {
+                AlertSeverity::Trace => "trace",
+                AlertSeverity::Info => "info",
+                AlertSeverity::Warning => "warning",
+                AlertSeverity::Alarm => "alarm",
+                AlertSeverity::Failure => "failure",
+            },
+            code: alert.code,
+            affected_inputs: alert
+                .affected_inputs
+                .into_iter()
+                .map(|reference| AlertInput {
+                    input: reference.input,
+                    kind: match reference.kind {
+                        AlertShapeKind::Compound => "compound",
+                        AlertShapeKind::CompSolid => "compsolid",
+                        AlertShapeKind::Solid => "solid",
+                        AlertShapeKind::Shell => "shell",
+                        AlertShapeKind::Face => "face",
+                        AlertShapeKind::Wire => "wire",
+                        AlertShapeKind::Edge => "edge",
+                        AlertShapeKind::Vertex => "vertex",
+                    },
+                    position: reference.position,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// An unavailable operation is not a measured zero-volume result.
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub(super) enum VolumeMeasurement {
+enum VolumeOutcome {
     Measured { volume: f64 },
     Unavailable { error: String },
 }
 
-impl From<Result<f64>> for VolumeMeasurement {
-    fn from(result: Result<f64>) -> Self {
-        match result {
-            Ok(volume) => Self::Measured { volume },
-            Err(error) => Self::Unavailable {
+#[derive(Debug, Serialize)]
+pub(super) struct VolumeMeasurement {
+    #[serde(flatten)]
+    outcome: VolumeOutcome,
+    alerts: Vec<AlertReport>,
+}
+
+impl VolumeMeasurement {
+    fn new(result: Result<f64>, alerts: Vec<OperationAlert>) -> Self {
+        let outcome = match result {
+            Ok(volume) => VolumeOutcome::Measured { volume },
+            Err(error) => VolumeOutcome::Unavailable {
                 error: format!("{error:#}"),
             },
+        };
+        Self {
+            outcome,
+            alerts: alerts.into_iter().map(AlertReport::from).collect(),
+        }
+    }
+
+    fn unavailable(reason: &str) -> Self {
+        Self {
+            outcome: VolumeOutcome::Unavailable {
+                error: reason.to_owned(),
+            },
+            alerts: Vec::new(),
+        }
+    }
+
+    pub(super) const fn value(&self) -> Option<f64> {
+        match self.outcome {
+            VolumeOutcome::Measured { volume } => Some(volume),
+            VolumeOutcome::Unavailable { .. } => None,
         }
     }
 }
 
-impl VolumeMeasurement {
-    pub(super) const fn value(&self) -> Option<f64> {
-        match self {
-            Self::Measured { volume } => Some(*volume),
-            Self::Unavailable { .. } => None,
-        }
-    }
+#[derive(Clone, Copy)]
+enum BooleanKind {
+    Cut = 1,
+    Common = 2,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,21 +151,18 @@ pub(super) struct Partition {
 
 impl Partition {
     fn unavailable(reason: &str) -> Self {
-        let unavailable = || VolumeMeasurement::Unavailable {
-            error: reason.to_owned(),
-        };
         Self {
-            common: unavailable(),
-            reference_minus_candidate: unavailable(),
-            candidate_minus_reference: unavailable(),
+            common: VolumeMeasurement::unavailable(reason),
+            reference_minus_candidate: VolumeMeasurement::unavailable(reason),
+            candidate_minus_reference: VolumeMeasurement::unavailable(reason),
         }
     }
 
     fn measure(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> Self {
         Self {
-            common: operation_volume(kernel, |k| Ok(k.common(a, b)?)).into(),
-            reference_minus_candidate: operation_volume(kernel, |k| Ok(k.cut(a, b)?)).into(),
-            candidate_minus_reference: operation_volume(kernel, |k| Ok(k.cut(b, a)?)).into(),
+            common: boolean_volume(kernel, a, b, BooleanKind::Common),
+            reference_minus_candidate: boolean_volume(kernel, a, b, BooleanKind::Cut),
+            candidate_minus_reference: boolean_volume(kernel, b, a, BooleanKind::Cut),
         }
     }
 
@@ -238,34 +309,70 @@ fn with_temporary_shapes<T>(
     Ok(result)
 }
 
-/// Measure the regularized material of a valid Boolean result. Empty and
-/// lower-dimensional intersections have zero material; an invalid shape or
-/// inverted solid must not be interpreted as a volume residual. Use a shape
-/// checkpoint so every temporary handle is released even on failure.
-fn operation_volume(
+/// Measure the regularized material of a qualified Boolean result. Empty and
+/// lower-dimensional intersections have zero material. A valid BRep alone is
+/// insufficient: OCCT may report an interference or an incomplete solid
+/// partition even when the returned result is a valid empty compound.
+fn material_volume(
     kernel: &mut OcctKernel,
-    operation: impl FnOnce(&mut OcctKernel) -> Result<ShapeHandle>,
+    result: ShapeHandle,
+    alerts: &[OperationAlert],
 ) -> Result<f64> {
-    with_temporary_shapes(kernel, |kernel| {
-        let result = operation(kernel)?;
-        ensure!(
-            kernel.is_valid(result)?,
-            "Boolean operation produced an invalid BRep"
-        );
-        let solids = kernel.get_sub_shape_occurrences(result, "solid")?;
-        let volume = solids
-            .into_iter()
-            .try_fold(0.0, |sum, solid| -> Result<f64> {
-                let volume = kernel.get_b_rep_properties(solid)?.volume;
-                ensure!(
-                    volume.is_finite() && volume > 0.0,
-                    "Boolean result contains a nonpositive or nonfinite solid volume"
-                );
-                Ok(sum + volume)
-            })?;
-        ensure!(volume.is_finite(), "nonfinite total Boolean volume");
-        Ok(volume)
-    })
+    ensure!(
+        kernel.is_valid(result)?,
+        "Boolean operation produced an invalid BRep"
+    );
+    // This is a material comparison of positive, valid solids, not a general
+    // modelling operation. Ordinary disjoint and touching operands do not
+    // require warnings. No warning class has established harmlessness for
+    // this proof, so preserve all reports and qualify only trace/info.
+    ensure!(
+        alerts
+            .iter()
+            .all(|alert| matches!(alert.severity, AlertSeverity::Trace | AlertSeverity::Info)),
+        "OCCT reported warnings or errors; material partition is unqualified"
+    );
+    let solids = kernel.get_sub_shape_occurrences(result, "solid")?;
+    let volume = solids
+        .into_iter()
+        .try_fold(0.0, |sum, solid| -> Result<f64> {
+            let volume = kernel.get_b_rep_properties(solid)?.volume;
+            ensure!(
+                volume.is_finite() && volume > 0.0,
+                "Boolean result contains a nonpositive or nonfinite solid volume"
+            );
+            Ok(sum + volume)
+        })?;
+    ensure!(volume.is_finite(), "nonfinite total Boolean volume");
+    Ok(volume)
+}
+
+/// Keep the actual operation report even when its shape or volume cannot be
+/// qualified. The report is owned and remains useful after releasing the
+/// result and every temporary topology occurrence.
+fn boolean_volume(
+    kernel: &mut OcctKernel,
+    a: ShapeHandle,
+    b: ShapeHandle,
+    kind: BooleanKind,
+) -> VolumeMeasurement {
+    let mut alerts = Vec::new();
+    let result = with_temporary_shapes(kernel, |kernel| {
+        let operation = kernel.boolean_op(BooleanOpRequest {
+            op_code: kind as i32,
+            arg_ids: &[a],
+            tool_ids: &[b],
+            glue: 0,
+            fuzzy_value: 0.0,
+            simplify_angular_tolerance: 0.0,
+            input_face_hashes: &[],
+            hash_upper_bound: 0,
+        })?;
+        let result = operation.result();
+        alerts = operation.alerts;
+        material_volume(kernel, result, &alerts)
+    });
+    VolumeMeasurement::new(result, alerts)
 }
 
 fn compare(
@@ -356,13 +463,19 @@ mod tests {
         let mut kernel = crate::test_kernel()?;
         let a = kernel.make_box(2.0, 3.0, 4.0)?;
         let before = kernel.get_shape_count()?;
-        let reversed = operation_volume(&mut kernel, |k| Ok(k.reverse_shape(a)?));
+        let reversed = with_temporary_shapes(&mut kernel, |k| {
+            let reversed = k.reverse_shape(a)?;
+            material_volume(k, reversed, &[])
+        });
         assert!(
             reversed.is_err(),
             "inverted material must not cancel positive volume"
         );
         assert_eq!(kernel.get_shape_count()?, before);
-        let empty = operation_volume(&mut kernel, |k| Ok(k.cut(a, a)?))?;
+        let empty = boolean_volume(&mut kernel, a, a, BooleanKind::Cut);
+        let empty = empty
+            .value()
+            .context("identical cut must measure zero material")?;
         assert!(empty.abs() < 1e-9);
         assert_eq!(kernel.get_shape_count()?, before);
         Ok(())
@@ -373,7 +486,7 @@ mod tests {
         let mut kernel = crate::test_kernel()?;
         let a = kernel.make_box(2.0, 3.0, 4.0)?;
         let before = kernel.get_shape_count()?;
-        let result = operation_volume(&mut kernel, |k| {
+        let result = with_temporary_shapes(&mut kernel, |k| {
             let faces = k.get_sub_shape_occurrences(a, "face")?;
             ensure!(faces.len() == 6, "expected box faces");
             let shell = k.sew(&faces[..5], 1e-9)?;
@@ -382,7 +495,7 @@ mod tests {
                 !k.is_valid(solid)?,
                 "test must construct an open-shell invalid solid"
             );
-            Ok(solid)
+            material_volume(k, solid, &[])
         });
         let error = result.err().context("open-shell result must be rejected")?;
         assert!(
@@ -394,15 +507,39 @@ mod tests {
     }
 
     #[test]
+    fn warning_bearing_valid_empty_result_is_not_a_measured_zero() -> Result<()> {
+        let mut kernel = crate::test_kernel()?;
+        let a = kernel.make_box(2., 3., 4.)?;
+        let empty = kernel.make_compound(&[])?;
+        let disjoint = kernel.translate(a, 3., 0., 0.)?;
+        let before = kernel.get_shape_count()?;
+        let warned = boolean_volume(&mut kernel, a, empty, BooleanKind::Common);
+        assert!(warned.value().is_none(), "{warned:?}");
+        let json = serde_json::to_value(&warned)?;
+        assert_eq!(json["status"], "unavailable");
+        assert!(warned.alerts.iter().any(|alert| {
+            alert.code == "BOPAlgo_AlertEmptyShape"
+                && alert.severity == "warning"
+                && alert.affected_inputs.iter().any(|reference| {
+                    reference.input == 1 && reference.kind == "compound" && reference.position == 0
+                })
+        }));
+        assert_eq!(kernel.get_shape_count()?, before);
+        let clean = boolean_volume(&mut kernel, a, disjoint, BooleanKind::Common);
+        assert_eq!(clean.value(), Some(0.));
+        assert!(clean.alerts.is_empty());
+        assert_eq!(kernel.get_shape_count()?, before);
+        Ok(())
+    }
+
+    #[test]
     fn inconsistent_or_unavailable_operations_cannot_claim_material_equality() {
-        let measure = |volume| VolumeMeasurement::Measured { volume };
+        let measure = |volume| VolumeMeasurement::new(Ok(volume), Vec::new());
         let incomplete = MaterialResidual::new(
             [24., 24.],
             Partition {
                 common: measure(24.),
-                reference_minus_candidate: VolumeMeasurement::Unavailable {
-                    error: "invalid BRep".into(),
-                },
+                reference_minus_candidate: VolumeMeasurement::unavailable("invalid BRep"),
                 candidate_minus_reference: measure(0.),
             },
             1e-9,
@@ -414,9 +551,7 @@ mod tests {
         let missing_common = MaterialResidual::new(
             [24., 24.],
             Partition {
-                common: VolumeMeasurement::Unavailable {
-                    error: "common unavailable".into(),
-                },
+                common: VolumeMeasurement::unavailable("common unavailable"),
                 reference_minus_candidate: measure(0.),
                 candidate_minus_reference: measure(0.),
             },
