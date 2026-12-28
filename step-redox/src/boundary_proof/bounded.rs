@@ -901,6 +901,48 @@ fn ellipse_correspondence(
     bound.is_finite().then_some(bound)
 }
 
+/// A tube cylinder tangent to the circular spine of a torus can share a
+/// meridian circle. Its center is the projection of the torus center onto
+/// the cylinder axis. This only proposes a locus: both carrier incidences,
+/// the rational arc, its endpoints and directed coverage still need proof.
+fn tube_meridian_proposal(loci: &[SupportLocusKey; 2]) -> Option<([f64; 3], [f64; 3], f64)> {
+    let (axis, closest, radius, center, torus_axis) = match loci {
+        [
+            SupportLocusKey::Cylinder {
+                axis,
+                closest_mm,
+                radius_mm,
+            },
+            SupportLocusKey::Torus {
+                center_mm,
+                axis: torus_axis,
+                ..
+            },
+        ]
+        | [
+            SupportLocusKey::Torus {
+                center_mm,
+                axis: torus_axis,
+                ..
+            },
+            SupportLocusKey::Cylinder {
+                axis,
+                closest_mm,
+                radius_mm,
+            },
+        ] => (axis, closest_mm, radius_mm, center_mm, torus_axis),
+        _ => return None,
+    };
+    let axis = normalize(dequantize_vector(*axis, DIRECTION_Q)?, 0.)?;
+    let torus_axis = normalize(dequantize_vector(*torus_axis, DIRECTION_Q)?, 0.)?;
+    if dot(axis, torus_axis).abs() > 4.0 * DIRECTION_Q {
+        return None;
+    }
+    let origin = decode(*closest)?;
+    let center = add(origin, mul(axis, dot(sub(decode(*center)?, origin), axis)));
+    Some((center, axis, dequantize_scalar(*radius)?))
+}
+
 /// A declared nonsimple curve may still be proved to traverse this
 /// ellipse exactly once. No general curve recognition relies on this path.
 pub(super) fn certify_flagged_angular_section(
@@ -977,6 +1019,7 @@ pub(super) fn classify(
             }
             let proposed = circle_section_of_plane_and_support(&loci[0], &loci[1])
                 .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]))
+                .or_else(|| tube_meridian_proposal(loci))
                 .and_then(|(center, normal, radius)| {
                     Some(brep::CircleSupport {
                         center_mm: center,
@@ -1462,6 +1505,45 @@ mod tests {
         let second = classify_circle(outer);
         assert!(first.is_some() && second.is_some());
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn rational_tube_meridian_needs_full_arc_proof_in_both_carrier_orders() -> anyhow::Result<()> {
+        let cylinder = SupportLocusKey::Cylinder {
+            axis: [0, Z[2], 0],
+            closest_mm: [5 * R, 0, 0],
+            radius_mm: R / 2,
+        };
+        let torus = SupportLocusKey::Torus {
+            center_mm: [0; 3],
+            axis: Z,
+            major_radius_mm: 5 * R,
+            minor_radius_mm: R / 2,
+        };
+        for loci in [[cylinder.clone(), torus.clone()], [torus, cylinder]] {
+            let classify_spline = |rise| -> anyhow::Result<bool> {
+                let curve = CurveSupport::BSpline(BSplineSupport {
+                    degree: 2,
+                    control_points_mm: vec![[5.5, 0., 0.], [5.5, rise, 0.5], [5., 0., 0.5]],
+                    knots: vec![0., 0., 0., 1., 1., 1.],
+                    weights: Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                });
+                let start = point_key([5.5, 0., 0.]).ok_or_else(|| anyhow::anyhow!("start"))?;
+                let end = point_key([5., 0., 0.5]).ok_or_else(|| anyhow::anyhow!("end"))?;
+                let edge = edge(start, end, true, curve.clone());
+                let mut cells = BoundaryProofContext::new(1.0e-4, StepModelSpace::AUTHORED);
+                Ok(matches!(
+                    classify(&edge, &curve, &loci, &mut cells),
+                    Some(BoundedEdge::Circle(_, _))
+                ))
+            };
+            // Same endpoints and exact circular projection. Only the first
+            // two arcs stay on the physical meridian within the full budget.
+            assert!(classify_spline(0.)?);
+            assert!(classify_spline(4.0e-5)?);
+            assert!(!classify_spline(1.0e-2)?);
+        }
+        Ok(())
     }
 
     fn oblique_supports() -> [OrientedSupportKey; 2] {
