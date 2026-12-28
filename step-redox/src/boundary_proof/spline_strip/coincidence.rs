@@ -293,6 +293,32 @@ fn exactly_same_bspline(a: &BSplineSupport, b: &BSplineSupport) -> bool {
         .all(|(&x, &y)| x.to_bits() == ((start + end) - y).to_bits())
 }
 
+/// If the rational basis is identical, the difference at every parameter
+/// is a convex combination of corresponding Cartesian pole differences.
+/// This pairs both full domains, including turns and backtracking. The
+/// caller has already validated each spline and its positive weights.
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+fn common_basis_displacement(a: &BSplineSupport, b: &BSplineSupport) -> Option<f64> {
+    use monstertruck_core::interval::Interval;
+    if a.degree != b.degree
+        || a.knots != b.knots
+        || a.weights != b.weights
+        || a.control_points_mm.len() != b.control_points_mm.len()
+    {
+        return None;
+    }
+    a.control_points_mm
+        .iter()
+        .zip(&b.control_points_mm)
+        .try_fold(0.0_f64, |bound, (p, q)| {
+            let square = p.iter().zip(q).fold(Interval::point(0.0), |sum, (&x, &y)| {
+                let delta = Interval::point(x).sub_outward(Interval::point(y));
+                sum.add_outward(delta.square())
+            });
+            Some(bound.max(square.sqrt()?.hi))
+        })
+}
+
 /// A two-sided full-domain Hausdorff *upper bound*, at a user-supplied source
 /// precision. Returns `None` for unproved geometry, badly conditioned inputs,
 /// unresolved geometry or exhausted proof work. It never edits the source.
@@ -316,6 +342,11 @@ pub fn certified_coincident_spline_loci(
     let mut bb = spans(b, axis)?;
     if exactly_same_bspline(a, b) {
         return Some(0.0);
+    }
+    if let Some(bound) = common_basis_displacement(a, b)
+        && bound <= precision_mm
+    {
+        return Some(bound);
     }
     let a_start = aa.first()?.end(true)?;
     let a_end = aa.last()?.end(false)?;
@@ -666,6 +697,23 @@ mod tests {
         assert_eq!(certified_coincident_spline_loci(&a, &b, 1.0e-9), Some(0.0));
         b.control_points_mm[1][1] += 0.01;
         assert!(certified_coincident_spline_loci(&a, &b, 1.0e-6).is_none());
+    }
+
+    #[test]
+    fn common_rational_basis_bounds_entire_perturbed_curve() {
+        let a = curve(
+            &[[0., 0., 0.], [2., 4., 1.], [-1., -3., 2.], [1., 0., 0.]],
+            3,
+            Some(vec![1., 2., 3., 1.]),
+        );
+        let mut b = a.clone();
+        let delta = 2.0_f64.powi(-24);
+        b.control_points_mm[1][1] += delta;
+        let bound = certified_coincident_spline_loci(&a, &b, 2. * delta);
+        assert!(bound.is_some_and(|upper| (delta..=2. * delta).contains(&upper)));
+        // A shared knot vector alone is not a shared rational basis.
+        b.weights = None;
+        assert!(common_basis_displacement(&a, &b).is_none());
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
