@@ -1,5 +1,5 @@
 //! Shared source representation length and plane-angle unit resolution.
-use super::{LoadError, StepModelSpace, source::representation_items_and_context};
+use super::{LoadError, StepModelSpace, source::representation_items_and_context_iter};
 use std::collections::{HashMap, HashSet};
 use step_p21::{
     ast::EntityInstance,
@@ -366,7 +366,7 @@ impl SourceLengthUnits {
         let mut items = HashMap::<u64, Result<f64, String>>::new();
         let mut angles = HashMap::<u64, Result<Option<f64>, String>>::new();
         for entity in entities.iter() {
-            let Some((represented_items, context)) = representation_items_and_context(entity)
+            let Some((represented_items, context)) = representation_items_and_context_iter(entity)
             else {
                 continue;
             };

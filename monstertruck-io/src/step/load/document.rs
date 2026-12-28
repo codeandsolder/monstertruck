@@ -168,7 +168,7 @@ impl ResolvedStepDocument {
         let representation =
             step_p21::graph::indexed_entity(representation, source.entities, source.index)
                 .ok_or("missing assembly representation")?;
-        let (_, context) = super::source::representation_items_and_context(representation)
+        let (_, context) = super::source::representation_items_and_context_iter(representation)
             .ok_or("assembly representation lacks a valid referenced context")?;
         source.units().context_scale_mm(context)
     }
