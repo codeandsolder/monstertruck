@@ -731,8 +731,7 @@ mod selected_submesh_tests {
         assert_ne!(selected.faces()[0][0].uv, selected.faces()[0][1].uv);
         assert_ne!(selected.faces()[2][2].pos, selected.faces()[2][3].pos);
         let empty = source.select_faces(&[])?;
-        assert!(empty.positions().is_empty());
-        assert!(empty.faces().is_empty());
+        assert_eq!(empty, PolygonMesh::default());
         assert!(matches!(
             source.select_faces(&[4]),
             Err(Error::FaceOutOfRange(4))
