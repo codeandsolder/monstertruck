@@ -84,23 +84,93 @@ pub(super) fn assert_solid(label: &str, solid: &Solid, expected_volume: f64) -> 
 /// under test share the same classifier defect. Instead sum the oriented
 /// solid angle of every triangle: a closed oriented mesh winds by ±4π around
 /// an interior point and approximately zero around an exterior point.
-pub(super) fn solid_angle_contains(mesh: &PolygonMesh, point: Point3) -> bool {
-    let mut winding = 0.0;
-    for triangle in mesh.faces().triangle_iter() {
-        let a = mesh.positions()[triangle[0].pos] - point;
-        let b = mesh.positions()[triangle[1].pos] - point;
-        let c = mesh.positions()[triangle[2].pos] - point;
-        let la = a.norm();
-        let lb = b.norm();
-        let lc = c.norm();
-        let numerator = a.dot(&b.cross(&c));
-        let denominator = c.dot(&a).mul_add(
-            lb,
-            b.dot(&c).mul_add(la, a.dot(&b).mul_add(lc, la * lb * lc)),
-        );
-        winding = 2.0f64.mul_add(numerator.atan2(denominator), winding);
+pub(super) fn prepare_solid_angle_contains(mesh: &PolygonMesh) -> impl FnMut(Point3) -> bool + '_ {
+    let mut winding = prepare_winding(mesh);
+    move |point| winding(point).abs() > std::f64::consts::TAU
+}
+
+fn triangle_winding(winding: f64, [(a, la), (b, lb), (c, lc)]: [(Vector3, f64); 3]) -> f64 {
+    let numerator = a.dot(&b.cross(&c));
+    let denominator = c.dot(&a).mul_add(
+        lb,
+        b.dot(&c).mul_add(la, a.dot(&b).mul_add(lc, la * lb * lc)),
+    );
+    2.0f64.mul_add(numerator.atan2(denominator), winding)
+}
+
+fn prepare_winding(mesh: &PolygonMesh) -> impl FnMut(Point3) -> f64 + '_ {
+    // Preserve fan order; remap only referenced positions so sparse meshes
+    // don't pay for unused source coordinates on every sample.
+    let mut slot_for = vec![None; mesh.positions().len()];
+    let mut positions = Vec::new();
+    let triangles: Vec<_> = mesh
+        .faces()
+        .triangle_iter()
+        .map(|triangle| {
+            triangle.map(|vertex| {
+                *slot_for[vertex.pos].get_or_insert_with(|| {
+                    let slot = positions.len();
+                    positions.push(mesh.positions()[vertex.pos]);
+                    slot
+                })
+            })
+        })
+        .collect();
+    let mut relative = Vec::with_capacity(positions.len());
+    move |point| {
+        relative.clear();
+        relative.extend(positions.iter().map(|position| {
+            let delta = *position - point;
+            (delta, delta.norm())
+        }));
+        triangles.iter().fold(0.0, |winding, triangle| {
+            triangle_winding(winding, triangle.map(|index| relative[index]))
+        })
     }
-    winding.abs() > std::f64::consts::TAU
+}
+
+#[test]
+fn prepared_winding_preserves_streamed_vertex_order_and_bits() {
+    // A shared position, a reversed triangle and a polygon fan exercise order.
+    let mesh = PolygonMesh::new_unchecked(
+        StandardAttributes {
+            positions: vec![
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.0, 0.0, 1.0),
+                Point3::new(-1.0, 0.0, 0.0),
+                Point3::new(0.0, -1.0, 0.0),
+                // Unreferenced by every face.
+                Point3::new(7.0, 8.0, 9.0),
+            ],
+            ..Default::default()
+        },
+        Faces::from_iter([
+            vec![0usize, 1, 2],
+            vec![2, 1, 0],
+            vec![0, 1, 2, 3],
+            vec![4, 3, 2, 1, 0],
+        ]),
+    );
+    let mut prepared = prepare_winding(&mesh);
+    for point in [
+        Point3::origin(),
+        Point3::new(0.13, 0.27, -0.41),
+        Point3::new(-2.0, 3.0, 4.0),
+        mesh.positions()[0],
+        Point3::origin(),
+    ] {
+        let streamed = mesh.faces().triangle_iter().fold(0.0, |winding, face| {
+            triangle_winding(
+                winding,
+                face.map(|vertex| {
+                    let delta = mesh.positions()[vertex.pos] - point;
+                    (delta, delta.norm())
+                }),
+            )
+        });
+        assert_eq!(prepared(point).to_bits(), streamed.to_bits());
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -151,6 +221,9 @@ pub(super) fn assert_union_matches_operand_occupancy(
     // planes/axes in CAD fixtures without introducing randomness.
     let fractions = [0.113, 0.271, 0.419, 0.587, 0.743, 0.901];
 
+    let mut contains_lhs = prepare_solid_angle_contains(&lhs_mesh);
+    let mut contains_rhs = prepare_solid_angle_contains(&rhs_mesh);
+    let mut contains_union = prepare_solid_angle_contains(&union_mesh);
     let mut stats = UnionOccupancyStats::default();
     let mut checked = 0usize;
     for bbox in boxes {
@@ -164,10 +237,10 @@ pub(super) fn assert_union_matches_operand_occupancy(
                         f64::mul_add(diagonal.y, fy, min.y),
                         f64::mul_add(diagonal.z, fz, min.z),
                     );
-                    let in_lhs = solid_angle_contains(&lhs_mesh, point);
-                    let in_rhs = solid_angle_contains(&rhs_mesh, point);
+                    let in_lhs = contains_lhs(point);
+                    let in_rhs = contains_rhs(point);
                     let expected = in_lhs || in_rhs;
-                    let actual = solid_angle_contains(&union_mesh, point);
+                    let actual = contains_union(point);
                     anyhow::ensure!(
                         actual == expected,
                         "{label}: union occupancy disagrees at {point:?}: lhs={in_lhs}, rhs={in_rhs}, union={actual}"
