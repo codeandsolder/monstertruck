@@ -76,17 +76,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
-          digest="$(gh release view "$version" --repo wasm-bindgen/wasm-bindgen --json assets --jq ".assets[] | select(.name == \"$archive\") | .digest")"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          host_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)"
+          renderer_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' target/recovery-preview-deps/yarugc/Cargo.lock)"
           mkdir -p "$RUNNER_TEMP/recovery-preview-tools"
           cd "$RUNNER_TEMP/recovery-preview-tools"
-          gh release download "$version" --repo wasm-bindgen/wasm-bindgen --pattern "$archive"
-          printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
-          tar -xzf "$archive"
-          echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+          versions=("$host_version")
+          if [[ "$host_version" != "$renderer_version" ]]; then
+            versions+=("$renderer_version")
+          fi
+          for version in "${versions[@]}"; do
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
+            digest="$(gh release view "$version" --repo wasm-bindgen/wasm-bindgen --json assets --jq ".assets[] | select(.name == \"$archive\") | .digest")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh release download "$version" --repo wasm-bindgen/wasm-bindgen --pattern "$archive"
+            printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
+            tar -xzf "$archive"
+            if [[ "$version" == "$renderer_version" ]]; then
+              echo "YARUGC_WASM_BINDGEN=$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl/wasm-bindgen" >> "$GITHUB_ENV"
+            fi
+            if [[ "$version" == "$host_version" ]]; then
+              echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+            fi
+          done
       - name: Build website
         run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
       # The hosted runner has no hardware GPU. Use Mesa Vulkan (lavapipe)
