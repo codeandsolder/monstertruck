@@ -836,6 +836,35 @@ fn prove_toroidal_fillet(
     ))
 }
 
+/// Return the authored meridian contact only when all of this carrier's
+/// circle trims agree. Keep the analytic intersection for non-coaxial or
+/// independently rounded split circles instead of choosing one arbitrarily.
+fn common_contact_circle(
+    proof: &TreatmentProof<'_>,
+    carrier: CarrierBoundary<'_>,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Option<(f64, f64)> {
+    let station = |id| {
+        let CurveSupport::Circle(circle) = proof.edge_geometry.get(id)?.support else {
+            return None;
+        };
+        let offset = point_to_unit_line_distance(circle.center_mm, origin, axis);
+        let t = dot(sub(circle.center_mm, origin), axis);
+        (offset <= GEOM_TOL_MM && t.is_finite() && circle.radius_mm.is_finite())
+            .then_some((t, circle.radius_mm))
+    };
+    let (first, rest) = carrier.edges.split_first()?;
+    let (t, r) = station(first)?;
+    rest.iter()
+        .all(|id| {
+            station(id).is_some_and(|(other_t, other_r)| {
+                other_t.to_bits() == t.to_bits() && other_r.to_bits() == r.to_bits()
+            })
+        })
+        .then_some((t, r))
+}
+
 fn prove_conical_chamfer(
     proof: &TreatmentProof<'_>,
     cone: brep::ConeSupport,
@@ -870,12 +899,27 @@ fn prove_conical_chamfer(
     // the cone's reference radius or its semi-angle. A reference station
     // can lie anywhere on the same cone. Keep the dimensions associated
     // with their sorted carrier identities, as for planar chamfers.
-    let contact_setback = |carrier| {
-        let (t, radius) = meridian_line_intersection(carrier, treatment_line)?;
-        let setback = (t - virtual_t).hypot(radius - virtual_radius);
-        (radius >= 0.0 && setback.is_finite() && setback > GEOM_TOL_MM).then_some(setback)
+    let contact_setback = |line, carrier| {
+        let predicted = meridian_line_intersection(line, treatment_line)?;
+        let (contact, residual) = common_contact_circle(proof, carrier, origin, axis)
+            .and_then(|measured| {
+                let difference = (measured.0 - predicted.0).hypot(measured.1 - predicted.1);
+                // Only use trims that independently agree with the carrier
+                // intersection to numerical precision. This is not a new
+                // fitted-feature tolerance or a rule that forces symmetry.
+                (difference <= GEOM_TOL_MM).then_some((measured, difference))
+            })
+            .unwrap_or((predicted, 0.0));
+        let setback = (contact.0 - virtual_t).hypot(contact.1 - virtual_radius);
+        (contact.1 >= 0.0 && setback.is_finite() && setback > GEOM_TOL_MM)
+            .then_some((setback, residual))
     };
-    let setbacks = [contact_setback(first_line)?, contact_setback(second_line)?];
+    let (first_setback, first_residual) = contact_setback(first_line, proof.carriers[0])?;
+    let (second_setback, second_residual) = contact_setback(second_line, proof.carriers[1])?;
+    let setbacks = [first_setback, second_setback];
+    let max_boundary_residual_mm = max_boundary_residual_mm
+        .max(first_residual)
+        .max(second_residual);
     let mut result = proof.evidence(
         EdgeTreatmentKind::ConicalChamfer,
         None,
