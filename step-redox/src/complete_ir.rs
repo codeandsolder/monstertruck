@@ -6460,18 +6460,46 @@ END-ISO-10303-21;
         );
         assert_eq!(report.unrecovered_solid_count, 0);
         let source = report.body_scan.solids[0].source;
-        assert_eq!(report.source_boundary_verified_solids, vec![source]);
         let fragment = selected_unique_source_fragment(&report)?;
         fragment.model.validate()?;
         let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
         let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        assert!(rebuilt_kernel_boundary_matches_source(
-            &kernel,
-            &rebuilt,
-            source.id,
-            &parsed.data[source.data_section].entities
-        )?);
+        let entities = &parsed.data[source.data_section].entities;
+        if !rebuilt_kernel_boundary_matches_source(&kernel, &rebuilt, source.id, entities)? {
+            let exported = monstertruck_io::step::load::ParsedStepSource::parse(
+                kernel.to_step(&rebuilt)?.as_bytes(),
+            )?
+            .exchange;
+            let [section] = exported.data.as_slice() else {
+                bail!("round-tail replay did not export one DATA section");
+            };
+            let ids = crate::brep::manifold_solid_ids(&section.entities);
+            let [id] = ids.as_slice() else {
+                bail!("round-tail replay exported these solid IDs: {ids:?}");
+            };
+            let comparison = crate::boundary_proof::compare_analytic_boundaries(
+                source.id,
+                entities,
+                *id,
+                &section.entities,
+            );
+            bail!(
+                "round-tail replay {:?}: original={:?}, rebuilt={:?}, original signature={:?}, rebuilt signature={:?}, equivalent={}",
+                fragment.source,
+                comparison.first.reason,
+                comparison.second.reason,
+                comparison.first.signature,
+                comparison.second.signature,
+                comparison.equivalent
+            );
+        }
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            vec![source],
+            "public proof ledger omitted independently certified replay {:?}",
+            fragment.source
+        );
         Ok(())
     }
 
