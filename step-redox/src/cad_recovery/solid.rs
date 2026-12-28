@@ -1695,6 +1695,16 @@ mod tests {
             let output = kernel.to_step(&evaluated)?;
             let rebuilt = crate::detect_radial_slot_revolutions_bytes(output.as_bytes())?;
             let [rebuilt] = rebuilt.as_slice() else {
+                // This is the deterministic, independently authored calibration solid,
+                // never an arbitrary user input. Preserve the actual kernel export on
+                // failure so a follow-up can inspect face incidence without rebuilding.
+                const MAX_REPRODUCER_BYTES: usize = 256 * 1024;
+                if output.len() <= MAX_REPRODUCER_BYTES {
+                    eprintln!(
+                        "BEGIN authored-radial-slot-rebuilt.step bytes={}\n{output}\nEND authored-radial-slot-rebuilt.step",
+                        output.len()
+                    );
+                }
                 bail!("reconstructed radial slot lost its analytic carrier structure");
             };
             assert!((rebuilt.slot_half_width_mm - 0.35).abs() < 1e-8);

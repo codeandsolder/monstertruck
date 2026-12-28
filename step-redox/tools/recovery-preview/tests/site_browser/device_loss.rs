@@ -102,8 +102,8 @@ async fn fault_frame(page: &str, module: &str) -> Result<(Frame, Rc<RefCell<Opti
 #[wasm_bindgen_test]
 async fn device_loss_preserves_cpu_recovery_and_projection() -> Result<()> {
     for (page, module, lod) in [
-        ("/index.html", "app.js", false),
-        ("/lod.html", "lod.js", true),
+        ("/index.html", "recovery-app_loader.js", false),
+        ("/lod.html", "lod-app_loader.js", true),
     ] {
         let (app, device) = fault_frame(page, module).await?;
         app.click("graphicsSettings")?;
@@ -126,6 +126,15 @@ async fn device_loss_preserves_cpu_recovery_and_projection() -> Result<()> {
             app.disabled("graphicsSettings")?
                 && app.attribute("#graphicsSettings", "aria-pressed")? == "false",
             "{page} destroyed GPU left modal open"
+        );
+        app.click("reportIssue")?;
+        assert!(
+            app.text("issueStatus")?.starts_with("Screenshot failed:"),
+            "failed capture reports an error"
+        );
+        assert!(
+            !app.element("issueDialog")?.has_attribute("open"),
+            "failure creates no report draft"
         );
         app.click("welcomeSample")?;
         app.comparison_finished("CPU work after GPU loss").await?;

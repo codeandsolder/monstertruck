@@ -1,0 +1,8 @@
+[build]
+target = "web/workers.html"
+public_url = "./"
+locked = true
+filehash = false
+
+# Use Trunk’s Cargo.lock / resolved workspace metadata lookup for wasm-bindgen.
+# A second version pin here overrides the host crate’s locked binding ABI.
