@@ -20,6 +20,8 @@ use profile_graph::{
     shell_faces_connected, unique_neighbor_face,
 };
 
+mod spline_rim;
+
 mod cylinder_profile;
 use cylinder_profile::cylinder_profile_segment_with_angular_trims;
 
@@ -1673,8 +1675,15 @@ fn cone_profile_segment_with_angular_trims_inner(
                 push_unique_point(&mut boundary_samples, boundary_sample);
             }
             CurveSupport::BSpline(_) => {
-                let (t, plane) =
-                    segment_context.neighbor_plane_station(face_index, edge.edge_id)?;
+                let (t, neighbor_residual) = if let Some((t, plane)) =
+                    segment_context.neighbor_plane_station(face_index, edge.edge_id)
+                {
+                    (t, plane.max_residual_mm)
+                } else {
+                    let ([_, t], residual) =
+                        segment_context.cone_cylinder_spline_rim(face_index, edge)?;
+                    (t, residual)
+                };
                 let source_radius = source_support.signed_radius_at(t)?;
                 if source_radius < -source_tolerance_mm {
                     return None;
@@ -1687,7 +1696,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                                 .abs(),
                         );
                 }
-                source_support_residual = source_support_residual.max(plane.max_residual_mm);
+                source_support_residual = source_support_residual.max(neighbor_residual);
                 push_unique_point(&mut boundary_samples, [source_radius.max(0.0), t]);
             }
             CurveSupport::Other { .. } => return None,
