@@ -24,13 +24,14 @@ monstertruck_revision="$(source_revision "$monstertruck")"
 yarugc_revision="$(source_revision "$yarugc")"
 bindgen_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$monstertruck/Cargo.lock")"
 yarugc_bindgen="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$yarugc/Cargo.lock")"
-if [[ "$bindgen_version" != "$yarugc_bindgen" ]]; then
-    echo "WASM binding versions differ between repositories" >&2
-    exit 1
-fi
 bindgen="${3:-wasm-bindgen}"
 if ! command -v "$bindgen" >/dev/null || [[ "$("$bindgen" --version)" != "wasm-bindgen $bindgen_version" ]]; then
     echo "Install wasm-bindgen-cli $bindgen_version, or add its executable to PATH" >&2
+    exit 1
+fi
+renderer_cli="${YARUGC_WASM_BINDGEN:-$bindgen}"
+if ! command -v "$renderer_cli" >/dev/null || [[ "$("$renderer_cli" --version)" != "wasm-bindgen $yarugc_bindgen" ]]; then
+    echo "Set YARUGC_WASM_BINDGEN to a wasm-bindgen-cli $yarugc_bindgen executable" >&2
     exit 1
 fi
 # Optimized deliverables; both compilers still use the host's normal sccache policy.
@@ -55,7 +56,7 @@ if [[ -d "$staging/workers/snippets" ]]; then mv "$staging/workers/snippets" "$s
 rm -r "$staging/workers"
 mkdir -p "$staging/examples" "$staging/pkg/viewport"
 bash "$tool/copy-examples.sh" "$monstertruck/step-redox/validation/fixtures" "$staging/examples"
-"$bindgen" --target web --no-typescript --out-dir "$staging/pkg/viewport" "$yarugc/target/wasm32-unknown-unknown/release/yarugc_inspection_web.wasm"
+"$renderer_cli" --target web --no-typescript --out-dir "$staging/pkg/viewport" "$yarugc/target/wasm32-unknown-unknown/release/yarugc_inspection_web.wasm"
 [[ "$(source_revision "$monstertruck")" == "$monstertruck_revision" && "$(source_revision "$yarugc")" == "$yarugc_revision" ]] || {
     echo "Source revisions changed during build" >&2
     exit 1
