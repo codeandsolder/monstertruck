@@ -122,10 +122,33 @@ fn write_new<M: serde::Serialize>(output: &Path, step: &str, manifest: &M) -> Re
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
+fn heal_hyperbolas(cli: &Cli, original: &[u8], repair: &[String]) -> Result<()> {
+    use step_redox::full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document};
+    let specs = repair
+        .iter()
+        .map(|s| {
+            let (data_section, [solid_id, edge_id, plane_face_id, cone_face_id]) =
+                parse_repair(s)?;
+            Ok(FullSourceHyperbolaRepair {
+                data_section,
+                solid_id,
+                edge_id,
+                plane_face_id,
+                cone_face_id,
+                endpoint_tolerance_mm: cli.endpoint_tolerance_mm,
+                target_gap_mm: cli.target_gap_mm,
+                max_source_displacement_mm: cli.max_source_displacement_mm,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let revised = heal_step_document(original, &specs)?;
+    write_new(&cli.output, &revised.step, &revised.repairs)
+}
+
+#[cfg(feature = "cad-kernel-monstertruck")]
 fn main() -> Result<()> {
     use step_redox::{
         full_source_cylinder_healing::{FullSourceCylinderRepair, heal_cylinder_step_document},
-        full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document},
         source_edge_healing::extrusion_cylinder::{
             FullSourceExtrusionCylinderRepair, heal_extrusion_cylinder_step_document,
         },
@@ -139,27 +162,7 @@ fn main() -> Result<()> {
     let endpoint_tolerance_mm = cli.endpoint_tolerance_mm;
     let target_gap_mm = cli.target_gap_mm;
     match cli.healing {
-        Healing::Hyperbolas { repair } => {
-            let specs = repair
-                .iter()
-                .map(|s| {
-                    let (data_section, [solid_id, edge_id, plane_face_id, cone_face_id]) =
-                        parse_repair(s)?;
-                    Ok(FullSourceHyperbolaRepair {
-                        data_section,
-                        solid_id,
-                        edge_id,
-                        plane_face_id,
-                        cone_face_id,
-                        endpoint_tolerance_mm,
-                        target_gap_mm,
-                        max_source_displacement_mm: cli.max_source_displacement_mm,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let revised = heal_step_document(&original, &specs)?;
-            write_new(&cli.output, &revised.step, &revised.repairs)
-        }
+        Healing::Hyperbolas { ref repair } => heal_hyperbolas(&cli, &original, repair),
         Healing::Cylinders {
             repair,
             leader_tolerance_mm,
