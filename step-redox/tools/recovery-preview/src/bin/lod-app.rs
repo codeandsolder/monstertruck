@@ -8,8 +8,8 @@ mod browser {
         BudgetPlot, LodBudgetCatalogue, LodBudgetCurve, PolicyEditor, demo_asset,
     };
     use monstertruck_recovery_preview::browser::{
-        BrowserApp, Dom, Result, callback2, decode, encode, error, error_text, get, num, precise,
-        precise_number, renderer_call, set, strval, text_file,
+        BrowserApp, Dom, Result, VisualReports, callback2, decode, encode, error, error_text, get,
+        num, precise, precise_number, renderer_call, set, strval, text_file,
     };
     use serde_json::{Value, json};
     use std::{
@@ -72,6 +72,7 @@ mod browser {
     }
     struct App {
         dom: Dom,
+        issues: Rc<VisualReports>,
         state: RefCell<State>,
         view: OnceCell<InspectionView>,
         editor: OnceCell<PolicyEditor>,
@@ -1163,6 +1164,26 @@ mod browser {
             self.activity("Cancelled · Update comparison to reopen the asset");
             Ok(())
         }
+        fn report_issue(&self) -> Result {
+            let context = {
+                let s = self.state.borrow();
+                json!({
+                    "inspector":"lod",
+                    "file":{"name":s.file.as_ref().map(File::name),"bytes":s.file.as_ref().map(|f| f.size())},
+                    "busy":s.busy,
+                    "completed":s.completed,
+                    "selection":{"instance":s.selected},
+                    "executed_settings":s.settings,
+                    "visible_controls":{"mode":self.dom.value("mode")?,"extent_slider":self.dom.value("extent")?,"budget":self.dom.value("budget")?,"tier":self.dom.value("tier")?,"measure":self.dom.checked("measure")?},
+                    "generation_policy":s.summary.as_ref().map(|summary| &summary["config"]),
+                    "edited_policy_pending":self.editor()?.dirty(),
+                    "panels":s.stages.iter().map(Option::is_some).collect::<Vec<_>>(),
+                })
+            };
+            self.issues
+                .capture(self.view()?, "Monstertruck LOD Lab", context)
+        }
+
         fn report(&self) -> Result {
             let s = self.state.borrow();
             if s.busy
@@ -1237,6 +1258,7 @@ mod browser {
                 })?;
             }
             self.listen("exportReport", "click", |a, _| a.report())?;
+            self.listen("reportIssue", "click", |a, _| a.report_issue())?;
             self.listen("instances", "click", |a, event| {
                 if let Some(node) = event
                     .target()
@@ -1275,8 +1297,11 @@ mod browser {
     }
     pub(super) fn start() -> Result {
         console_error_panic_hook::set_once();
+        let dom = Dom::new()?;
+        let issues = VisualReports::new(dom.clone())?;
         let app = Rc::new(App {
-            dom: Dom::new()?,
+            dom,
+            issues,
             state: RefCell::new(State::default()),
             view: OnceCell::new(),
             editor: OnceCell::new(),

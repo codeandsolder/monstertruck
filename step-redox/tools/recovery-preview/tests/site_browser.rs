@@ -2,7 +2,7 @@
 //! Invoke wasm-bindgen-test-runner from the built site's directory.
 #![cfg(target_arch = "wasm32")]
 
-use js_sys::{Date, Promise};
+use js_sys::{Date, Promise, Uint8Array};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -10,8 +10,9 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
     Document, Element, Event, EventInit, HtmlAnchorElement, HtmlDetailsElement, HtmlElement,
-    HtmlIFrameElement, HtmlInputElement, HtmlSelectElement, KeyboardEvent, KeyboardEventInit,
-    PointerEvent, PointerEventInit, Response, WheelEvent, WheelEventInit, Window,
+    HtmlIFrameElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement, KeyboardEvent,
+    KeyboardEventInit, PointerEvent, PointerEventInit, Response, WheelEvent, WheelEventInit,
+    Window,
 };
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -40,6 +41,156 @@ async fn sleep(milliseconds: i32) -> Result<()> {
     });
     JsFuture::from(promise).await?;
     Ok(())
+}
+
+// Read the fixed four-entry USTAR fixture emitted by the shared reporter,
+// checking each exact entry rather than looking for byte substrings.
+fn issue_tar_entries(bytes: &[u8]) -> Result<std::collections::BTreeMap<&str, &[u8]>> {
+    let mut entries = std::collections::BTreeMap::new();
+    let mut remaining = bytes;
+    while let Some(header) = remaining.get(..512) {
+        if header.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let name_end = header[..100]
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or_else(|| error("tar entry name missing terminator"))?;
+        let name =
+            std::str::from_utf8(&header[..name_end]).map_err(|cause| error(cause.to_string()))?;
+        let size =
+            std::str::from_utf8(&header[124..136]).map_err(|cause| error(cause.to_string()))?;
+        let size = usize::from_str_radix(size.trim_matches(['\0', ' ']), 8)
+            .map_err(|cause| error(cause.to_string()))?;
+        remaining = remaining
+            .get(512..)
+            .ok_or_else(|| error("truncated tar header"))?;
+        let content = remaining
+            .get(..size)
+            .ok_or_else(|| error("truncated tar entry"))?;
+        if entries.insert(name, content).is_some() {
+            return Err(error("duplicate tar entry"));
+        }
+        remaining = remaining
+            .get(size.div_ceil(512) * 512..)
+            .ok_or_else(|| error("truncated tar padding"))?;
+    }
+    Ok(entries)
+}
+
+fn verify_visual_archive<'a>(
+    bytes: &'a [u8],
+    inspector: &str,
+    comment: &str,
+) -> Result<(Value, &'a [u8])> {
+    let entries = issue_tar_entries(bytes)?;
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries.get("comments.txt").copied(),
+        Some(comment.as_bytes())
+    );
+    assert!(
+        entries
+            .get("report.txt")
+            .is_some_and(|text| text.starts_with(b"Monstertruck"))
+    );
+    let png = entries
+        .get("screenshot.png")
+        .copied()
+        .ok_or_else(|| error("report has no screenshot"))?;
+    assert!(
+        png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 64,
+        "captured PNG retained"
+    );
+    let metadata: Value = serde_json::from_slice(
+        entries
+            .get("metadata.json")
+            .ok_or_else(|| error("report has no metadata"))?,
+    )
+    .map_err(|cause| error(cause.to_string()))?;
+    assert_eq!(metadata["schema"], "monstertruck-visual-issue-v1");
+    assert_eq!(metadata["context"]["inspector"], inspector);
+    for key in ["monstertruck", "yarugc"] {
+        assert_eq!(
+            metadata["build"][key].as_str().map(str::len),
+            Some(40),
+            "exact build revision"
+        );
+    }
+    let dimensions = |offset: usize| -> Result<u32> {
+        let bytes: [u8; 4] = png
+            .get(offset..offset + 4)
+            .ok_or_else(|| error("PNG header truncated"))?
+            .try_into()
+            .map_err(|_| error("PNG header length"))?;
+        Ok(u32::from_be_bytes(bytes))
+    };
+    assert_eq!(metadata["viewport"]["width_px"], dimensions(16)?);
+    assert_eq!(metadata["viewport"]["height_px"], dimensions(20)?);
+    assert_eq!(metadata["viewport"]["color_space"], "srgb");
+    assert_eq!(metadata["viewport"]["alpha_mode"], "opaque");
+    assert!(
+        metadata["viewport"]["camera"]["zoom"]
+            .as_f64()
+            .is_some_and(|v| v > 0.0)
+    );
+    assert!(
+        metadata["viewport"]["settings"].is_object(),
+        "accepted graphics settings included"
+    );
+    assert!(
+        metadata["captured_at_utc"]
+            .as_str()
+            .is_some_and(|v| v.ends_with('Z'))
+    );
+    Ok((metadata, png))
+}
+
+// Observe generated download anchors without starting a browser download.
+// The guard remains installed across asynchronous cancellation handling.
+struct DownloadProbe {
+    doc: Document,
+    callback: Closure<dyn FnMut(Event)>,
+    url: Rc<RefCell<Option<String>>>,
+}
+
+impl DownloadProbe {
+    fn new(doc: Document) -> Result<Self> {
+        let url = Rc::new(RefCell::new(None));
+        let captured = Rc::clone(&url);
+        let callback = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            if let Some(target) = event.target() {
+                // These elements belong to the same-origin iframe's realm.
+                // Tag checks are valid here; parent-window instanceof is not.
+                let element: Element = target.unchecked_into();
+                if element.tag_name() == "A" {
+                    let anchor: HtmlAnchorElement = element.unchecked_into();
+                    if !anchor.download().is_empty() {
+                        event.prevent_default();
+                        *captured.borrow_mut() = Some(anchor.href());
+                    }
+                }
+            }
+        });
+        doc.add_event_listener_with_callback_and_bool(
+            "click",
+            callback.as_ref().unchecked_ref(),
+            true,
+        )?;
+        Ok(Self { doc, callback, url })
+    }
+
+    fn take(&self) -> Option<String> { self.url.borrow_mut().take() }
+}
+
+impl Drop for DownloadProbe {
+    fn drop(&mut self) {
+        let _ = self.doc.remove_event_listener_with_callback_and_bool(
+            "click",
+            self.callback.as_ref().unchecked_ref(),
+            true,
+        );
+    }
 }
 
 struct Frame(HtmlIFrameElement);
@@ -133,41 +284,18 @@ impl Frame {
     }
 
     async fn report(&self) -> Result<Value> {
-        let doc = self.doc()?;
-        let url = Rc::new(RefCell::new(None));
-        let captured = Rc::clone(&url);
-        // Observe the actual generated download anchor, including its blob
-        // URL, without starting a browser download or changing application data.
-        let callback = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
-            if let Some(target) = event.target() {
-                let element: Element = target.unchecked_into();
-                if element.tag_name() != "A" {
-                    return;
-                }
-                let anchor: HtmlAnchorElement = element.unchecked_into();
-                if anchor.download().is_empty() {
-                    return;
-                }
-                event.prevent_default();
-                *captured.borrow_mut() = Some(anchor.href());
-            }
-        });
-        doc.add_event_listener_with_callback_and_bool(
-            "click",
-            callback.as_ref().unchecked_ref(),
-            true,
-        )?;
-        let clicked = self.click("exportReport");
-        doc.remove_event_listener_with_callback_and_bool(
-            "click",
-            callback.as_ref().unchecked_ref(),
-            true,
-        )?;
-        clicked?;
-        let url = url
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| error("report did not generate a download"))?;
+        let bytes = self.download_bytes("exportReport").await?;
+        serde_json::from_slice(&bytes).map_err(|cause| error(cause.to_string()))
+    }
+
+    async fn download_bytes(&self, button: &str) -> Result<Vec<u8>> {
+        let url = {
+            let probe = DownloadProbe::new(self.doc()?)?;
+            self.click(button)?;
+            probe
+                .take()
+                .ok_or_else(|| error("report did not generate a download"))?
+        };
         let win = self
             .0
             .content_window()
@@ -180,11 +308,107 @@ impl Frame {
             "report blob fetch failed: {}",
             response.status()
         );
-        let value = JsFuture::from(response.text()?)
-            .await?
-            .as_string()
-            .ok_or_else(|| error("report is not text"))?;
-        serde_json::from_str(&value).map_err(|cause| error(cause.to_string()))
+        Ok(Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?).to_vec())
+    }
+
+    async fn open_visual_dialog(&self) -> Result<()> {
+        self.click("reportIssue")?;
+        self.wait("visual report dialog after capture", || {
+            Ok(self.element("issueDialog")?.has_attribute("open"))
+        })
+        .await?;
+        assert!(
+            self.element("issuePreview")?
+                .get_attribute("src")
+                .is_some_and(|url| url.starts_with("blob:")),
+            "actual captured preview"
+        );
+        Ok(())
+    }
+
+    async fn verify_visual_cancel(&self) -> Result<()> {
+        self.open_visual_dialog().await?;
+        let probe = DownloadProbe::new(self.doc()?)?;
+        self.click("issueCancel")?;
+        self.wait("cancelled report", || {
+            Ok(self.text("issueStatus")?.contains("Cancelled"))
+        })
+        .await?;
+        assert!(probe.take().is_none(), "cancel writes nothing");
+        Ok(())
+    }
+
+    async fn visual_report(&self, inspector: &str) -> Result<Value> {
+        self.verify_visual_cancel().await?;
+        self.open_visual_dialog().await?;
+        let comment = "A visible interpolation issue\nReproduce at this zoom";
+        let input = self.element("issueComment")?;
+        assert_eq!(input.tag_name(), "TEXTAREA");
+        let input: HtmlTextAreaElement = input.unchecked_into();
+        input.set_value(comment);
+        let bytes = self.download_bytes("issueSave").await?;
+        let (metadata, png) = verify_visual_archive(&bytes, inspector, comment)?;
+        self.verify_visual_colors(png).await?;
+        self.wait("download status", || {
+            Ok(self
+                .text("issueStatus")?
+                .starts_with("Report download requested"))
+        })
+        .await?;
+        assert!(!self.element("issueDialog")?.has_attribute("open"));
+        Ok(metadata)
+    }
+
+    async fn verify_visual_colors(&self, png: &[u8]) -> Result<()> {
+        // Inspect the actual downloaded PNG. The comparison's dark blue
+        // clear color is R<G<B; swapping red and blue would invert it.
+        let parts = js_sys::Array::of1(&Uint8Array::from(png));
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)?;
+        let win = self
+            .0
+            .content_window()
+            .ok_or_else(|| error("report window unavailable"))?;
+        let bitmap: web_sys::ImageBitmap =
+            JsFuture::from(win.create_image_bitmap_with_blob(&blob)?)
+                .await?
+                .unchecked_into();
+        let canvas: web_sys::HtmlCanvasElement =
+            self.doc()?.create_element("canvas")?.unchecked_into();
+        canvas.set_width(bitmap.width());
+        canvas.set_height(bitmap.height());
+        let ctx: web_sys::CanvasRenderingContext2d = canvas
+            .get_context("2d")?
+            .ok_or_else(|| error("PNG decode context unavailable"))?
+            .unchecked_into();
+        ctx.draw_image_with_image_bitmap(&bitmap, 0.0, 0.0)?;
+        let pixels = ctx
+            .get_image_data(
+                0.,
+                0.,
+                f64::from(bitmap.width()),
+                f64::from(bitmap.height()),
+            )?
+            .data()
+            .0;
+        let (pixels, remainder) = pixels.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        assert!(
+            pixels.iter().all(|px| px[3] == 255),
+            "opaque presentation retained"
+        );
+        assert!(
+            pixels.iter().any(|px| px[0] < px[1] && px[1] < px[2]),
+            "blue-ordered scene color retained"
+        );
+        let corner = pixels
+            .first()
+            .ok_or_else(|| error("empty decoded screenshot"))?;
+        assert!(
+            pixels.iter().any(|px| px != corner),
+            "downloaded screenshot is not blank"
+        );
+        bitmap.close();
+        Ok(())
     }
 
     fn count(&self, selector: &str) -> Result<u32> {

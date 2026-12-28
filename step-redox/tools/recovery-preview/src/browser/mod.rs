@@ -1,7 +1,9 @@
 //! Shared browser application primitives. No embedded or handwritten JS.
+mod report;
 use js_sys::{Array, Function, Object, Reflect};
 use monstertruck_inspection_model::browser::listener::Listener;
 use monstertruck_inspection_model::browser::{InspectionView, element};
+pub use report::VisualReports;
 use serde::Serialize;
 use serde_json::Value;
 use std::rc::Rc;
@@ -160,21 +162,32 @@ impl Dom {
         let options = BlobPropertyBag::new();
         options.set_type("application/json");
         let blob = Blob::new_with_str_sequence_and_options(&parts, &options)?;
-        let url = Url::create_object_url_with_blob(&blob)?;
+        self.download_blob(filename, &blob)
+    }
+
+    fn download_blob(&self, filename: &str, blob: &Blob) -> Result {
         let link: HtmlAnchorElement = self.doc.create_element("a")?.dyn_into()?;
+        let body = self.doc.body().ok_or_else(|| error("Missing body"))?;
+        let url = Url::create_object_url_with_blob(blob)?;
         link.set_href(&url);
         link.set_download(filename);
-        self.doc
-            .body()
-            .ok_or_else(|| error("Missing body"))?
-            .append_child(&link)?;
+        if let Err(cause) = body.append_child(&link) {
+            let _ = Url::revoke_object_url(&url);
+            return Err(cause);
+        }
         link.click();
         link.remove();
+        let revoke_url = url.clone();
         let revoke = Closure::once_into_js(move || {
-            let _ = Url::revoke_object_url(&url);
+            let _ = Url::revoke_object_url(&revoke_url);
         });
-        self.window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 1000)?;
+        if let Err(cause) = self
+            .window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 1000)
+        {
+            let _ = Url::revoke_object_url(&url);
+            log(cause);
+        }
         Ok(())
     }
     pub fn view(&self, panels: Value, callbacks: &[(&str, Function)]) -> Result<InspectionView> {
@@ -208,15 +221,19 @@ impl Dom {
         )
     }
 }
+fn host_call(host: &JsValue, name: &str, args: &[JsValue]) -> Result<JsValue> {
+    let method: Function = get(host, name)?.dyn_into()?;
+    let params = Array::new();
+    for arg in args {
+        params.push(arg);
+    }
+    method.apply(host, &params)
+}
+
 pub fn renderer_call(view: &InspectionView, name: &str, args: &[JsValue]) -> Result {
     let renderer = view.renderer()?;
     if !renderer.is_null() && !renderer.is_undefined() {
-        let method: Function = get(&renderer, name)?.dyn_into()?;
-        let params = Array::new();
-        for arg in args {
-            params.push(arg);
-        }
-        method.apply(&renderer, &params)?;
+        host_call(&renderer, name, args)?;
     }
     Ok(())
 }

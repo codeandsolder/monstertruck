@@ -77,6 +77,19 @@ constructive graph, diagnostics and any isolated intermediate replay as JSON.
 A cancelled comparison with no results cannot be exported. No file content
 is uploaded.
 
+### Report a visual issue
+
+Use **Report visual issue** in either inspector to capture the currently rendered
+Yarugc inspection canvas before a comment dialog opens. Review the captured
+viewport and add reproduction steps; **Download report** creates a single local
+TAR containing `screenshot.png`, `comments.txt`, `report.txt` and
+`metadata.json`. The latter includes the exact built source revisions (when
+available), capture time, viewport dimensions, camera, accepted render settings,
+source/selection identities and the submitted comparison context. It does not
+include the original STEP or LOD file or any other browser tab. Cancelling writes
+nothing. It captures the actual GPU viewport, not the surrounding DOM chrome.
+The site never sends the screenshot, comment or metadata to a server.
+
 ## Inspection host
 
 The site delegates viewport scheduling, canvas resizing, pointer capture,

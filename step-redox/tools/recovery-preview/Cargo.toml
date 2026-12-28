@@ -31,7 +31,7 @@ console_error_panic_hook.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "Document", "DomRect", "HtmlAnchorElement", "Response", "HtmlDetailsElement", "PointerEvent", "PointerEventInit", "Element", "Event", "EventInit", "EventTarget",
-    "HtmlElement", "HtmlButtonElement", "HtmlOptionElement", "HtmlCollection", "BlobPropertyBag", "Url", "console", "HtmlScriptElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
+    "HtmlElement", "HtmlDialogElement", "HtmlTextAreaElement", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageBitmap", "ImageData", "HtmlButtonElement", "HtmlOptionElement", "HtmlCollection", "BlobPropertyBag", "Url", "console", "HtmlScriptElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
     "KeyboardEvent", "KeyboardEventInit", "Node", "NodeList", "Storage",
     "WheelEvent", "WheelEventInit", "Window", "Blob", "File", "DataTransfer", "DataTransferItemList", "DataTransferItem", "DragEvent", "DragEventInit", "Location", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbRequestReadyState", "IdbDatabase", "IdbTransaction", "IdbObjectStore", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Navigator", "Clipboard", "FocusOptions", "HtmlLinkElement", "HtmlHeadElement",
 ] }
