@@ -1,6 +1,6 @@
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
-pub(crate) use monstertruck_io::step::load::source::representation_items_and_context_iter as representation_items_and_context;
+pub use monstertruck_io::step::load::source::representation_items_and_context_iter as representation_items_and_context;
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;

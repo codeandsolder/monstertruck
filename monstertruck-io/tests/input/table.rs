@@ -833,7 +833,7 @@ ENDSEC;"
     let solid = &table.manifold_solid_brep[&1];
     assert_eq!(solid.label, "solid");
     assert_eq!(solid.outer, PlaceHolder::Ref(Name::Entity(20)));
-    assert!(solid.voids.is_empty());
+    assert_eq!(solid.voids, [] as [PlaceHolder<OrientedShellHolder>; 0]);
     let definition = &table.definitional_representation[&2];
     assert_eq!(definition.label, "definition");
     assert_eq!(
