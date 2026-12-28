@@ -159,12 +159,17 @@ impl DownloadProbe {
         let url = Rc::new(RefCell::new(None));
         let captured = Rc::clone(&url);
         let callback = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
-            if let Some(target) = event.target()
-                && let Ok(anchor) = target.dyn_into::<HtmlAnchorElement>()
-                && !anchor.download().is_empty()
-            {
-                event.prevent_default();
-                *captured.borrow_mut() = Some(anchor.href());
+            if let Some(target) = event.target() {
+                // These elements belong to the same-origin iframe's realm.
+                // Tag checks are valid here; parent-window instanceof is not.
+                let element: Element = target.unchecked_into();
+                if element.tag_name() == "A" {
+                    let anchor: HtmlAnchorElement = element.unchecked_into();
+                    if !anchor.download().is_empty() {
+                        event.prevent_default();
+                        *captured.borrow_mut() = Some(anchor.href());
+                    }
+                }
             }
         });
         doc.add_event_listener_with_callback_and_bool(
@@ -337,7 +342,9 @@ impl Frame {
         self.verify_visual_cancel().await?;
         self.open_visual_dialog().await?;
         let comment = "A visible interpolation issue\nReproduce at this zoom";
-        let input: HtmlTextAreaElement = self.element("issueComment")?.dyn_into()?;
+        let input = self.element("issueComment")?;
+        assert_eq!(input.tag_name(), "TEXTAREA");
+        let input: HtmlTextAreaElement = input.unchecked_into();
         input.set_value(comment);
         let bytes = self.download_bytes("issueSave").await?;
         let (metadata, png) = verify_visual_archive(&bytes, inspector, comment)?;
@@ -364,15 +371,15 @@ impl Frame {
         let bitmap: web_sys::ImageBitmap =
             JsFuture::from(win.create_image_bitmap_with_blob(&blob)?)
                 .await?
-                .dyn_into()?;
+                .unchecked_into();
         let canvas: web_sys::HtmlCanvasElement =
-            self.doc()?.create_element("canvas")?.dyn_into()?;
+            self.doc()?.create_element("canvas")?.unchecked_into();
         canvas.set_width(bitmap.width());
         canvas.set_height(bitmap.height());
         let ctx: web_sys::CanvasRenderingContext2d = canvas
             .get_context("2d")?
             .ok_or_else(|| error("PNG decode context unavailable"))?
-            .dyn_into()?;
+            .unchecked_into();
         ctx.draw_image_with_image_bitmap(&bitmap, 0.0, 0.0)?;
         let pixels = ctx
             .get_image_data(
