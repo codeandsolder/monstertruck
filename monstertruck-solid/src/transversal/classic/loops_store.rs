@@ -1550,6 +1550,79 @@ where
     )
 }
 
+/// A shallow crossing may require moving farther along the original trim
+/// than its mesh radius. This is branch discovery only: authorize amplified
+/// motion within the immediate guide, without passing its next sample, and
+/// independently prove the unchanged trim/surface error tubes and exact root.
+fn conditioned_original_trim_motion<C, S>(
+    curve: &C,
+    other: &S,
+    seed: Point3,
+    adjacent: Option<Point3>,
+    witness: (Point3, f64, Point2),
+    tolerances: BooleanTolerance,
+) -> bool
+where
+    C: BoundedCurve<Point = Point3, Vector = Vector3>
+        + SearchNearestParameter<CurveParameter, Point = Point3>,
+    S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let (point, parameter, uv) = witness;
+    let displacement = point - seed;
+    let distance = displacement.norm();
+    let mesh_error = tolerances.mesh_seed;
+    if distance <= mesh_error {
+        return true;
+    }
+    let Some(adjacent) = adjacent else {
+        return false;
+    };
+    let guide = adjacent - seed;
+    let span = guide.norm();
+    let bound = mesh_error + span;
+    if !(distance.is_finite()
+        && span.is_finite()
+        && span > tolerances.length
+        && bound.is_finite()
+        && distance <= bound
+        && (adjacent - point).dot(&guide) > 0.0)
+    {
+        return false;
+    }
+    let (lo, hi) = curve.range_tuple();
+    if !(parameter >= lo
+        && parameter <= hi
+        && curve.evaluate(parameter).distance(point) <= tolerances.length
+        && other.evaluate(uv.x, uv.y).distance(point) <= tolerances.length)
+    {
+        return false;
+    }
+    let tangent = curve.derivative(parameter);
+    let normal = other.normal(uv.x, uv.y);
+    let (tangent_norm, normal_norm) = (tangent.norm(), normal.norm());
+    if !(tangent_norm.is_finite()
+        && normal_norm.is_finite()
+        && tangent_norm > 0.0
+        && normal_norm > 0.0)
+    {
+        return false;
+    }
+    let tangent = tangent / tangent_norm;
+    let normal = normal / normal_norm;
+    if !(tangent.dot(&normal).abs() > tolerances.angular
+        && displacement.cross(&tangent).norm() <= mesh_error
+        && displacement.dot(&normal).abs() <= mesh_error)
+    {
+        return false;
+    }
+    curve
+        .search_nearest_parameter(seed, Some(parameter), 100)
+        .is_some_and(|t| t >= lo && t <= hi && curve.evaluate(t).distance(seed) <= mesh_error)
+        && other
+            .search_nearest_parameter(seed, Some((uv.x, uv.y)), 100)
+            .is_some_and(|(u, v)| other.evaluate(u, v).distance(seed) <= mesh_error)
+}
+
 /// Resolve an SSI endpoint on immutable original trim curves before
 /// consulting previously split intersection edges. A mesh-scale seed
 /// search only discovers candidates; the resulting point must be on the
@@ -1558,6 +1631,7 @@ fn original_trim_contact<C, S>(
     curves: [&[C]; 2],
     surfaces: [&S; 2],
     seed: Point3,
+    adjacent: Option<Point3>,
     tolerances: BooleanTolerance,
 ) -> Option<Point3>
 where
@@ -1580,7 +1654,7 @@ where
             {
                 continue;
             }
-            let Some((point, parameter, _)) = curve_surface_projection(
+            let Some((point, parameter, uv)) = curve_surface_projection(
                 curve,
                 Some(parameter),
                 surfaces[1 - operand],
@@ -1595,15 +1669,21 @@ where
                 continue;
             };
             let (lo, hi) = curve.range_tuple();
-            let point = match kind {
-                ParameterKind::Front => curve.evaluate(lo),
-                ParameterKind::Back => curve.evaluate(hi),
-                ParameterKind::Inner(_) => point,
+            let (point, parameter) = match kind {
+                ParameterKind::Front => (curve.evaluate(lo), lo),
+                ParameterKind::Back => (curve.evaluate(hi), hi),
+                ParameterKind::Inner(_) => (point, parameter),
             };
-            if point.distance(seed) > tolerances.mesh_seed
-                || !surfaces
-                    .iter()
-                    .all(|surface| on_other_carrier(point, *surface, tolerances))
+            if !conditioned_original_trim_motion(
+                curve,
+                surfaces[1 - operand],
+                seed,
+                adjacent,
+                (point, parameter, uv),
+                tolerances,
+            ) || !surfaces
+                .iter()
+                .all(|surface| on_other_carrier(point, *surface, tolerances))
             {
                 continue;
             }
@@ -2064,21 +2144,27 @@ where
             context.tolerances,
         )
     };
-    let original = |seed| {
+    let original = |seed, adjacent| {
         original_trim_contact(
             context.original_trims,
             context.surfaces,
             seed,
+            adjacent,
             context.tolerances,
         )
     };
     let existing_front = existing(raw_front);
     let existing_back = existing(raw_back);
     let mut front = existing_front
-        .or_else(|| original(raw_front))
+        .or_else(|| original(raw_front, polyline.get(1)))
         .unwrap_or(raw_front);
     let mut back = existing_back
-        .or_else(|| original(raw_back))
+        .or_else(|| {
+            original(
+                raw_back,
+                polyline.len().checked_sub(2).and_then(|i| polyline.get(i)),
+            )
+        })
         .unwrap_or(raw_back);
     // Preserve a previously established common vertex. Only undo a collapse
     // when it was introduced by resolving against the original trims.
@@ -2987,6 +3073,138 @@ mod projection_tests {
         assert!(matches!(kind, ParameterKind::Inner(_)));
         assert_eq!(vertex.point(), Point3::new(0.5, 0.0, 0.0));
         assert_eq!(store[0][0].len(), 2);
+    }
+
+    #[test]
+    fn original_trim_contact_recovers_exact_shallow_screw_cone_rim() -> anyhow::Result<()> {
+        use monstertruck_geometry::rational_screw::RationalScrewMotion;
+        use monstertruck_modeling::{Curve, Surface, builder};
+
+        let origin = Point3::origin();
+        let axis = Vector3::z();
+        let cone: Shell<Point3, Curve, Surface> = builder::revolve(
+            &builder::line::<Curve>(
+                &Vertex::new(Point3::new(2.65, 0.0, 4.4)),
+                &Vertex::new(Point3::new(3.1, 0.0, 4.85)),
+            ),
+            origin,
+            axis,
+            builder::SweepAngle::Partial(std::f64::consts::PI),
+            1,
+        )?;
+        let cone_face = &cone[0];
+        let cone_carrier = cone_face.surface();
+        let cone_trims = cone_face
+            .edge_iter()
+            .map(|edge| edge.curve())
+            .collect::<Vec<_>>();
+        let motion = RationalScrewMotion::new(origin, axis, -2.25 * std::f64::consts::TAU, -1.8, 9)
+            .ok_or_else(|| anyhow::anyhow!("valid screw motion"))?;
+        let top = 8.904_748_580_499_398 - 3.2;
+        let outer = Point3::new(-3.1, 0.0, top + 0.25);
+        let inner = Point3::new(-2.666_987_3, 0.0, top);
+        let profile = BsplineCurve::new(
+            KnotVector::bezier_knot(1),
+            vec![outer.to_homogeneous(), inner.to_homogeneous()],
+        )?;
+        let flank = Surface::NurbsSurface(
+            motion
+                .surface(&profile)
+                .ok_or_else(|| anyhow::anyhow!("exact screw flank"))?,
+        );
+        let rim = [Curve::NurbsCurve(
+            motion
+                .curve(outer)
+                .ok_or_else(|| anyhow::anyhow!("exact screw rim"))?,
+        )];
+        let tolerances = BooleanTolerance::new(1.0e-6);
+        // Independent root at radius 3.1, z=4.85, from the authored rational
+        // motion's turn-one axial registration, not a sampled SSI endpoint.
+        let expected = Point3::new(2.264_397_967_317_591_6, 2.117_191_971_836_272, 4.85);
+        let adjacent = Point3::new(
+            2.271_823_809_793_146,
+            2.107_267_061_029_640_2,
+            4.848_670_342_137_662_5,
+        );
+        // Archived Dec 11 seed and the current exact A/C-corrected witness.
+        for seed in [
+            Point3::new(
+                2.263_060_478_019_047,
+                2.118_970_796_136_072_6,
+                4.850_238_694_366_828,
+            ),
+            Point3::new(
+                2.263_046_783_642_808_5,
+                2.118_988_995_510_661_8,
+                4.850_241_137_081_332,
+            ),
+        ] {
+            let contact = |next| {
+                original_trim_contact(
+                    [&cone_trims, &rim],
+                    [&cone_carrier, &flank],
+                    seed,
+                    next,
+                    tolerances,
+                )
+            };
+            let actual =
+                contact(Some(adjacent)).ok_or_else(|| anyhow::anyhow!("conditioned rim root"))?;
+            assert!(actual.distance(expected) <= tolerances.length);
+            assert!(actual.distance(seed) > tolerances.mesh_seed);
+            assert!(contact(None).is_none());
+            // The displacement fits mesh+guide, but would pass its next
+            // sample. This must not be admitted as a reversed branch.
+            let before_root = seed + (expected - seed) * 0.75;
+            assert!(actual.distance(seed) <= tolerances.mesh_seed + before_root.distance(seed));
+            assert!(contact(Some(before_root)).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn original_trim_contact_rejects_disjoint_remote_and_tangent_roots() {
+        let baseline = Plane::xy();
+        let trim = [Line(
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+        )];
+        let tolerances = BooleanTolerance::new(1.0e-6);
+        let seed = Point3::new(0.5, 0.0, 0.0);
+        let adjacent = Point3::new(0.49, 0.0, 0.0);
+        let disjoint = Plane::new(
+            Point3::new(0.0, 0.0, 0.1),
+            Point3::new(1.0, 0.0, 0.1),
+            Point3::new(0.0, 1.0, 0.1),
+        );
+        let shallow = Plane::new(
+            Point3::origin(),
+            Point3::new(1.0, 0.0, 0.001),
+            Point3::new(0.0, 1.0, 0.0),
+        );
+        for other in [disjoint, shallow] {
+            assert!(
+                original_trim_contact(
+                    [&trim, &[]],
+                    [&baseline, &other],
+                    seed,
+                    Some(adjacent),
+                    tolerances
+                )
+                .is_none()
+            );
+        }
+        // A coincident trim admits no transverse crossing evidence, even
+        // when the putative remote point lies on both exact carriers.
+        let root = Point3::new(0.005, 0.0, 0.0);
+        assert!(!conditioned_original_trim_motion(
+            &trim[0],
+            &baseline,
+            Point3::origin(),
+            Some(Point3::new(0.02, 0.0, 0.0)),
+            (root, 0.5025, Point2::new(0.005, 0.0)),
+            tolerances
+        ));
     }
 
     #[test]

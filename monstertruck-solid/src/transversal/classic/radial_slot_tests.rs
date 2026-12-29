@@ -146,3 +146,105 @@ fn radial_slot_curved_ssi_arcs_partition_the_flat_cutter_cap() {
             .expect("curved intersection arcs must separate cap material regions");
     assert_eq!(regions.all_regions().len(), 2);
 }
+
+// Independent 2.25-turn negative-helical cutter oracle recovered from the
+// Dec 11 prototype. No supplier data, expected mesh, or implementation labels.
+#[test]
+fn rational_screw_lower_cone_partition() -> anyhow::Result<()> {
+    use monstertruck_geometry::rational_screw::RationalScrewMotion;
+    use monstertruck_modeling::builder;
+    let motion = RationalScrewMotion::new(
+        Point3::origin(),
+        Vector3::z(),
+        -2.25 * std::f64::consts::TAU,
+        -1.8,
+        9,
+    )
+    .expect("valid screw motion");
+    let r0 = 2.666_987_3;
+    let top = 8.904_748_580_499_398 - 3.2;
+    let profile = [
+        [3.1, top + 0.25],
+        [r0, top],
+        [r0, top - 0.2],
+        [3.1, top - 0.45],
+        [3.2, top - 0.45],
+        [3.2, top + 0.25],
+    ]
+    .map(|[r, z]| Vertex::new(Point3::new(-r, 0.0, z)));
+    let cap: Face<Point3, Curve, Surface> = builder::try_attach_plane(vec![Wire::from(
+        (0..profile.len())
+            .map(|i| builder::line(&profile[i], &profile[(i + 1) % profile.len()]))
+            .collect::<Vec<_>>(),
+    )])?;
+    let cutter = builder::rational_screw_sweep(&cap, motion)?;
+    let cone: Shell<Point3, Curve, Surface> = builder::revolve(
+        &builder::line::<Curve>(
+            &Vertex::new(Point3::new(2.65, 0.0, 4.4)),
+            &Vertex::new(Point3::new(3.1, 0.0, 4.85)),
+        ),
+        Point3::origin(),
+        Vector3::z(),
+        builder::SweepAngle::Partial(std::f64::consts::PI),
+        1,
+    )?;
+    let (loops, geom, _) = split_original_faces(&cone, &cutter.boundaries()[0], 0);
+    let numeric =
+        monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.boolean_default_numeric_length;
+    let regions =
+        divide_face::divide_faces(&geom, &loops.geom[0], loops.sampled[0].as_ref(), numeric)
+            .expect("cone partition");
+    let exact_inside = |p: Point3| {
+        let r = p.x.hypot(p.y);
+        let flank = ((r - r0) / (3.1 - r0)).clamp(0.0, 1.0) * 0.25;
+        let progress = (std::f64::consts::PI - p.y.atan2(p.x)).rem_euclid(std::f64::consts::TAU);
+        let mut nearest = f64::INFINITY;
+        let mut inside = false;
+        for turn in 0..=2 {
+            let angle = f64::from(turn).mul_add(std::f64::consts::TAU, progress);
+            if let Some(t) = motion.parameter_at_azimuth(angle) {
+                let shift = motion.axial_shift_at_parameter(t).expect("valid parameter");
+                let lo = top - 0.2 - flank + shift;
+                let hi = top + flank + shift;
+                let distance = (p.z - lo).min(hi - p.z).min(r - r0).min(3.2 - r);
+                if distance >= 0.0 {
+                    inside = true;
+                }
+                nearest = nearest.min(distance.abs());
+            }
+        }
+        (nearest > 0.003).then_some(inside)
+    };
+    let mut inside = 0;
+    let mut outside = 0;
+    for region in regions.all_regions() {
+        let samples = divide_face::sample_points_on_region(
+            region.absolute_boundaries(),
+            region.surface(),
+            numeric,
+        )
+        .expect("independent trimmed chart witnesses");
+        let labels = samples
+            .iter()
+            .copied()
+            .filter_map(exact_inside)
+            .collect::<Vec<_>>();
+        assert!(
+            !labels.is_empty(),
+            "region {} has no decisive witnesses",
+            region.key()
+        );
+        assert!(
+            labels.iter().all(|&label| label == labels[0]),
+            "mixed cone region {}: {labels:?}",
+            region.key()
+        );
+        if labels[0] {
+            inside += 1;
+        } else {
+            outside += 1;
+        }
+    }
+    assert_eq!((inside, outside), (1, 2));
+    Ok(())
+}
