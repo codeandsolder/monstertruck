@@ -14,7 +14,7 @@ pub(super) struct Segment {
     pub(super) interval: f64,
 }
 
-fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<SmallVec<[Segment; 8]>> {
+fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<SmallVec<Segment, 8>> {
     let corners = spec.each_ref().map(|(origin, _)| *origin);
     let mut segments = SmallVec::new();
     let mut dimensions = [Weight::ZERO; 4];

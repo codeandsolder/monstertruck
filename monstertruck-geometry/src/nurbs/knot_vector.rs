@@ -350,7 +350,7 @@ impl KnotVector {
         degree: usize,
         order: usize,
         t: f64,
-    ) -> smallvec::SmallVec<[BasisWindow; 3]> {
+    ) -> smallvec::SmallVec<BasisWindow, 3> {
         let total = self.len() - 1 - degree;
         let mut windows = smallvec::SmallVec::new();
         windows.resize_with(order.min(degree) + 1, || BasisWindow::empty(total));

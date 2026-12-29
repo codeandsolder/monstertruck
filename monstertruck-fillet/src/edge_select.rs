@@ -23,8 +23,8 @@ use super::types::{
 type Result<T> = std::result::Result<T, FilletError>;
 
 /// Face list for an edge. Manifold edges always have exactly 2 faces,
-/// so `SmallVec<[usize; 2]>` avoids heap allocation.
-type FaceList = SmallVec<[usize; 2]>;
+/// so `SmallVec<usize, 2>` avoids heap allocation.
+type FaceList = SmallVec<usize, 2>;
 
 fn is_manifold_edge(edge_face_map: &HashMap<EdgeId, FaceList>, edge_id: EdgeId) -> bool {
     edge_face_map

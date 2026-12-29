@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 
 // A degree-six basis plus its recurrence sentinel fits inline. Higher
 // degrees transparently spill, without imposing a maximum supported degree.
-type BasisValues = SmallVec<[f64; 8]>;
+type BasisValues = SmallVec<f64, 8>;
 
 /// A non-decreasing sequence of parameter values defining the piecewise structure of a B-spline.
 ///
