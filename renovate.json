@@ -26,6 +26,16 @@
         "/^cadmpeg-/"
       ],
       "groupName": "cadmpeg crate family"
+    },
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDepNames": [
+        "step-p21",
+        "step-schema-cad"
+      ],
+      "groupName": "STEP parser family"
     }
   ]
 }
