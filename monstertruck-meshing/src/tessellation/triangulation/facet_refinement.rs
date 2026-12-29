@@ -308,18 +308,22 @@ fn refine_pass(mesh: &mut PolygonMesh, surface: &impl PreMeshableSurface, plan: 
 // Refinement of a collapsed chart can produce two adjacent position IDs
 // for the exact same lifted chart sample. Retain the chart connectivity
 // during subdivision, then contract only such singular interior edges.
-fn same_chart_site(mesh: &PolygonMesh, a: StandardVertex, b: StandardVertex) -> bool {
-    if a.pos == b.pos || mesh.positions()[a.pos] != mesh.positions()[b.pos] {
+fn same_chart_site(mesh: &PolygonMesh, first: StandardVertex, second: StandardVertex) -> bool {
+    if first.pos == second.pos || mesh.positions()[first.pos] != mesh.positions()[second.pos] {
         return false;
     }
-    let Some([u, v]) =
-        a.uv.zip(b.uv)
-            .map(|(u, v)| [mesh.uv_coords()[u], mesh.uv_coords()[v]])
+    let Some((first_uv, second_uv)) = first
+        .uv
+        .zip(second.uv)
+        .map(|(first, second)| (mesh.uv_coords()[first], mesh.uv_coords()[second]))
     else {
         return false;
     };
-    let p = mesh.positions()[a.pos];
-    [p.x, p.y, p.z, u.x, u.y].into_iter().all(f64::is_finite) && u == v
+    let point = mesh.positions()[first.pos];
+    [point.x, point.y, point.z, first_uv.x, first_uv.y]
+        .into_iter()
+        .all(f64::is_finite)
+        && first_uv == second_uv
 }
 
 type VertexLink = HashMap<usize, [usize; 2]>;
@@ -419,8 +423,7 @@ fn contraction(
             || fixed_positions.contains(&position)
             || link.values().any(|uses| *uses != [1, 1])
     };
-    let [fixed_a, fixed_b] = [fixed(a, &link_a), fixed(b, &link_b)];
-    match (fixed_a, fixed_b) {
+    match (fixed(a, &link_a), fixed(b, &link_b)) {
         (true, true) => None,
         (false, true) => Some((b, a)),
         _ => Some((a, b)),
