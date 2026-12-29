@@ -63,6 +63,7 @@ async fn init_default_device(
             label: None,
             trace: wgpu::Trace::default(),
             experimental_features: ExperimentalFeatures::disabled(),
+            default_queue: wgpu::QueueDescriptor::default(),
         })
         .await?;
     let device_handler = DeviceHandler::new(adapter, device, queue);
@@ -214,6 +215,7 @@ impl SceneDescriptor {
             format: render_texture.format,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             label: None,
         })
     }
@@ -232,6 +234,7 @@ impl SceneDescriptor {
             format: TextureFormat::Depth32Float,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             label: None,
         })
     }
@@ -436,6 +439,7 @@ impl Scene {
             dimension: TextureDimension::D2,
             format: config.format,
             view_formats: &[],
+            texture_binding_view_dimension: None,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         })
     }
@@ -905,9 +909,8 @@ impl Scene {
         device.poll(poll_type)?;
         match receiver.await {
             Ok(Ok(())) => {
-                let mapped = buffer_slice.get_mapped_range()?;
                 if layout.padded_bytes_per_row == layout.unpadded_bytes_per_row {
-                    return Ok(mapped.iter().copied().collect());
+                    return Ok(buffer_slice.get_mapped_range()?.iter().copied().collect());
                 }
                 let row_bytes = usize::try_from(layout.unpadded_bytes_per_row).map_err(|_| {
                     GpuError::ReadbackTooLarge {
@@ -924,9 +927,11 @@ impl Scene {
                     bytes: layout.output_size_u64,
                 })?;
                 let mut output = Vec::with_capacity(layout.output_size);
+                let mapped = buffer_slice.get_mapped_range()?;
                 for row in mapped.chunks_exact(padded_row_bytes).take(rows) {
                     output.extend_from_slice(&row[..row_bytes]);
                 }
+                drop(mapped);
                 Ok(output)
             }
             Ok(Err(error)) => Err(error.into()),
