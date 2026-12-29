@@ -52,5 +52,5 @@ pub(super) fn angle(x: Interval, y: Interval) -> Option<Interval> {
         .scale(2.0)
         .add_outward(Interval::point(128.0 * f64::EPSILON))
         .hi;
-    Some(Interval::point(center).add_outward(Interval::range(-error, error)))
+    Interval::point(center).expanded(error)
 }
