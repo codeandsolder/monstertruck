@@ -949,6 +949,32 @@ mod tests {
     use super::*;
     use monstertruck_geometry::prelude::Plane;
 
+    fn remove_and_reinsert_center(triangulation: &mut Cdt) -> SPoint2 {
+        // Insert two interior vertices, remove the first, reinsert it
+        // and remove the other. The dense handle mapping must be built
+        // afresh after these real changes to Spade's vertex storage.
+        let center = SPoint2::new(0.5, 0.5);
+        let temporary = SPoint2::new(0.25, 0.25);
+        let old_center = triangulation.insert(center).expect("interior center");
+        triangulation
+            .insert(temporary)
+            .expect("temporary interior point");
+        assert_eq!(Triangulation::remove(triangulation, old_center), center);
+        triangulation.insert(center).expect("reinserted center");
+        let temporary_handle = triangulation
+            .locate_vertex(temporary)
+            .expect("temporary point after handle invalidation")
+            .fix();
+        assert_eq!(
+            Triangulation::remove(triangulation, temporary_handle),
+            temporary
+        );
+        assert_eq!(triangulation.num_vertices(), 5);
+        assert_eq!(triangulation.num_constraints(), 4);
+        assert_eq!(triangulation.num_inner_faces(), 4);
+        center
+    }
+
     #[test]
     fn dense_handles_after_vertex_removal_and_reinsertion_preserve_constrained_square() {
         let surface = Plane::xy();
@@ -968,31 +994,7 @@ mod tests {
         let counts = boundary.insert_to(&mut triangulation, &mut boundary_map);
         assert_eq!(counts, (4, 4, 0));
 
-        // Insert two interior vertices, remove the first, reinsert it
-        // and remove the other. The dense handle mapping must be built
-        // afresh after these real changes to Spade's vertex storage.
-        let center = SPoint2::new(0.5, 0.5);
-        let temporary = SPoint2::new(0.25, 0.25);
-        let old_center = triangulation.insert(center).expect("interior center");
-        triangulation
-            .insert(temporary)
-            .expect("temporary interior point");
-        assert_eq!(
-            Triangulation::remove(&mut triangulation, old_center),
-            center
-        );
-        triangulation.insert(center).expect("reinserted center");
-        let temporary_handle = triangulation
-            .locate_vertex(temporary)
-            .expect("temporary point after handle invalidation")
-            .fix();
-        assert_eq!(
-            Triangulation::remove(&mut triangulation, temporary_handle),
-            temporary
-        );
-        assert_eq!(triangulation.num_vertices(), 5);
-        assert_eq!(triangulation.num_constraints(), 4);
-        assert_eq!(triangulation.num_inner_faces(), 4);
+        let center = remove_and_reinsert_center(&mut triangulation);
 
         // Removal invalidates handles: resolve native boundary samples
         // again from the exact authored UVs, rather than assuming old IDs.
