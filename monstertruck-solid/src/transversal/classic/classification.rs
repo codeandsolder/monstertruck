@@ -291,10 +291,10 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    let points = match polygon {
-        Some(polygon) => samples_from_polygon(face, polygon, tol),
-        None => sample_points_on_face(face, tol),
-    }?;
+    let points = polygon.map_or_else(
+        || sample_points_on_face(face, tol),
+        |polygon| samples_from_polygon(face, polygon, tol),
+    )?;
     face.with_geometry(|surface| {
         if face.orientation() {
             classify_points_relation(winding, points, surface, tol)

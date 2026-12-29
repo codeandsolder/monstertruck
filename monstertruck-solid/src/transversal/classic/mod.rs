@@ -762,90 +762,75 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let planar0 = loops_store::PlanarMesh::from_polygons(&evidence0.polygons, partition_geom_tol);
     let planar1 = loops_store::PlanarMesh::from_polygons(&evidence1.polygons, partition_geom_tol);
 
-    let [and0_labeled, or0_labeled, unknown0] = analysis.cls0.and_or_unknown();
-    let mut and0 = Vec::new();
-    let mut or0 = Vec::new();
-    for region in and0_labeled.into_iter().chain(or0_labeled).chain(unknown0) {
-        for region in positive_region_components(&region, tol) {
-            let coincident = evidence0
-                .by_key
-                .get(&region.key())
-                .and_then(|&index| planar0[index].as_ref())
-                .is_some_and(|candidate| {
-                    planar_partition_same_facing(
+    let mut partitions = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    for (shell_index, (classification, evidence, planar, other_evidence, other_planar, winding)) in
+        [
+            (
+                &analysis.cls0,
+                &evidence0,
+                &planar0,
+                &evidence1,
+                &planar1,
+                &analysis.winding1,
+            ),
+            (
+                &analysis.cls1,
+                &evidence1,
+                &planar1,
+                &evidence0,
+                &planar0,
+                &analysis.winding0,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+    {
+        let [and_labeled, or_labeled, unknown] = classification.and_or_unknown();
+        let [and, or] = &mut partitions[shell_index];
+        for region in and_labeled.into_iter().chain(or_labeled).chain(unknown) {
+            for region in positive_region_components(&region, tol) {
+                let coincident = evidence
+                    .by_key
+                    .get(&region.key())
+                    .and_then(|&index| planar[index].as_ref())
+                    .is_some_and(|candidate| {
+                        planar_partition_same_facing(
+                            &region,
+                            candidate,
+                            &other_evidence.regions,
+                            other_planar,
+                            partition_geom_tol,
+                        ) == Some(true)
+                    });
+                let relation = if coincident {
+                    FaceRelation::CoincidentSameFacing
+                } else if let Some(&relation) = evidence.relations.get(&region.key()) {
+                    relation
+                } else {
+                    classify_relation(
+                        winding,
                         &region,
-                        candidate,
-                        &evidence1.regions,
-                        &planar1,
-                        partition_geom_tol,
-                    ) == Some(true)
-                });
-            let relation = if coincident {
-                FaceRelation::CoincidentSameFacing
-            } else if let Some(&relation) = evidence0.relations.get(&region.key()) {
-                relation
-            } else {
-                classify_relation(
-                    &analysis.winding1,
-                    &region,
-                    tol,
-                    0,
-                    evidence0
-                        .by_key
-                        .get(&region.key())
-                        .and_then(|&i| evidence0.polygons[i].as_ref()),
-                )?
-            };
-            match relation {
-                FaceRelation::Inside => and0.push(region),
-                FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
+                        tol,
+                        shell_index,
+                        evidence
+                            .by_key
+                            .get(&region.key())
+                            .and_then(|&i| evidence.polygons[i].as_ref()),
+                    )?
+                };
+                match relation {
+                    FaceRelation::Inside => and.push(region),
+                    FaceRelation::Outside => or.push(region),
+                    FaceRelation::CoincidentSameFacing if shell_index == 0 => or.push(region),
+                    FaceRelation::CoincidentSameFacing => and.push(region),
+                }
             }
         }
     }
-
-    let [and1_labeled, or1_labeled, unknown1] = analysis.cls1.and_or_unknown();
-    let mut and1 = Vec::new();
-    let mut or1 = Vec::new();
-    for region in and1_labeled.into_iter().chain(or1_labeled).chain(unknown1) {
-        for region in positive_region_components(&region, tol) {
-            let coincident = evidence1
-                .by_key
-                .get(&region.key())
-                .and_then(|&index| planar1[index].as_ref())
-                .is_some_and(|candidate| {
-                    planar_partition_same_facing(
-                        &region,
-                        candidate,
-                        &evidence0.regions,
-                        &planar0,
-                        partition_geom_tol,
-                    ) == Some(true)
-                });
-            let relation = if coincident {
-                FaceRelation::CoincidentSameFacing
-            } else if let Some(&relation) = evidence1.relations.get(&region.key()) {
-                relation
-            } else {
-                classify_relation(
-                    &analysis.winding0,
-                    &region,
-                    tol,
-                    1,
-                    evidence1
-                        .by_key
-                        .get(&region.key())
-                        .and_then(|&i| evidence1.polygons[i].as_ref()),
-                )?
-            };
-            match relation {
-                FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
-                FaceRelation::Outside => or1.push(region),
-            }
-        }
-    }
-    let mut selected = planar_union::overlay_source_regions(output.select([and0, or0]), tol);
+    let [first_partition, second_partition] = partitions;
+    let mut selected = planar_union::overlay_source_regions(output.select(first_partition), tol);
     selected.extend(planar_union::overlay_source_regions(
-        output.select([and1, or1]),
+        output.select(second_partition),
         tol,
     ));
     weld_and_convert(&selected, output.operation(), BooleanTolerance::new(tol))
