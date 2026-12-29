@@ -14,7 +14,7 @@ use monstertruck_io::step::load::{
 };
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::compress::CompressedShell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
@@ -265,6 +265,12 @@ fn inspect_shell_faces(
     }
 }
 
+fn load_step_table(input_step_file: &Path) -> Result<Table> {
+    let step_file = std::fs::read(input_step_file)
+        .with_context(|| format!("failed to read {}", input_step_file.display()))?;
+    Table::from_step_bytes(&step_file).context("failed to parse STEP")
+}
+
 fn main() -> Result<()> {
     let Args {
         input_step_file,
@@ -274,9 +280,7 @@ fn main() -> Result<()> {
         mode,
         check_boundaries,
     } = Args::parse();
-    let step_file = std::fs::read_to_string(&input_step_file)
-        .with_context(|| format!("failed to read {}", input_step_file.display()))?;
-    let table = Table::from_step(&step_file).context("failed to parse STEP")?;
+    let table = load_step_table(&input_step_file)?;
     let assy = table.step_assy().context("failed to build STEP assembly")?;
     let mut shells = assy
         .top_nodes()
@@ -348,4 +352,59 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn legacy_metadata_bytes_profile_a_box() -> Result<()> {
+        // Keep geometry ASCII, but mimic exporters writing an unescaped
+        // eight-bit byte in a product name instead of Part 21 escapes.
+        let mut bytes =
+            std::fs::read("../step-redox/validation/fixtures/native_body_corpus_box.step")
+                .context("tracked box fixture must be readable from the package root")?;
+        let product = b"'Open CASCADE STEP translator 8.0 1'";
+        let name = bytes
+            .windows(product.len())
+            .position(|window| window == product)
+            .context("box fixture product name missing")?;
+        bytes[name + 2] = 0xe9;
+        assert!(std::str::from_utf8(&bytes).is_err());
+
+        let path = std::env::temp_dir().join(format!(
+            "monstertruck-profile-legacy-metadata-{}.step",
+            std::process::id()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(&bytes)?;
+        drop(file);
+        let table = load_step_table(&path);
+        std::fs::write(&path, b"not a STEP exchange")?;
+        let malformed = load_step_table(&path);
+        std::fs::remove_file(&path)?;
+        let table = table?;
+        assert!(malformed.is_err());
+        assert!(load_step_table(&path).is_err());
+
+        assert_eq!(table.manifold_solid_brep.len(), 1);
+        let solid = table
+            .manifold_solid_brep
+            .values()
+            .next()
+            .context("box fixture solid missing")?;
+        let solid = table.to_compressed_trimmed_solid(solid, StepModelSpace::AUTHORED)?;
+        assert_eq!(solid.boundaries.len(), 1);
+        let shell = &solid.boundaries[0];
+        assert_eq!(shell.faces.len(), 6);
+        let mesh = shell.robust_triangulation(shell.relative_tolerance(0.001));
+        assert_eq!(mesh.faces.len(), 6);
+        assert!(mesh.faces.iter().all(|face| face.surface.is_some()));
+        Ok(())
+    }
 }

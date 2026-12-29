@@ -84,3 +84,8 @@ monstertruck-modeling = { workspace = true, features = ["fillet"] }
 # through its public `extract_healed_trimmed_solid`.
 monstertruck-healing = { workspace = true }
 vtkio = { workspace = true }
+
+# Run the profiler's byte-input regression as an ordinary Cargo test target.
+[[example]]
+name = "profile-step-tessellation"
+test = true
