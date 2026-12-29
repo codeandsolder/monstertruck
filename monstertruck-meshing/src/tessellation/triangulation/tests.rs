@@ -1159,7 +1159,8 @@ fn all_quad_subdivision_preserves_real_quad_cells_at_different_scales() {
                 ..Default::default()
             },
         );
-        assert_eq!(mesh.tri_faces(), []);
+        let no_triangles: &[[StandardVertex; 3]] = &[];
+        assert_eq!(mesh.tri_faces(), no_triangles);
         assert_eq!(mesh.quad_faces().len(), 3, "scale {scale}");
         for quad in mesh.quad_faces() {
             assert_eq!(quad.iter().map(|vertex| vertex.pos).unique().count(), 4);
