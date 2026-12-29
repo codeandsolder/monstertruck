@@ -139,7 +139,7 @@ pub fn proof_bezier_spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<ProofBezi
 /// homogeneous controls. A linear homogeneous chart can be applied before
 /// extraction, without constructing another curve or copying the knots.
 #[must_use = "all active spans must be available before a whole-domain proof"]
-pub(crate) fn proof_bezier_spans_for_controls(
+pub fn proof_bezier_spans_for_controls(
     points: &[Vector4],
     knots: &[f64],
 ) -> Option<Vec<ProofBezierSpan>> {
