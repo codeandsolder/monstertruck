@@ -960,7 +960,7 @@ mod tests {
         ];
         let boundary = PolyBoundary::from_closed_loops(vec![
             corners
-                .map(|uv| SurfacePoint::from((uv, surface.evaluate(uv.x, uv.y))))
+                .map(|uv| SurfacePoint::from((uv, Point3::new(uv.x, uv.y, 0.0))))
                 .to_vec(),
         ]);
         let mut triangulation = Cdt::new();
@@ -1002,7 +1002,7 @@ mod tests {
                 .locate_vertex(SPoint2::new(corner.x, corner.y))
                 .expect("preserved boundary sample")
                 .fix();
-            boundary_map.insert(handle, surface.evaluate(corner.x, corner.y));
+            boundary_map.insert(handle, Point3::new(corner.x, corner.y, 0.0));
         }
         let protected = triangulation
             .undirected_edges()
@@ -1023,8 +1023,8 @@ mod tests {
             triangle.sort_unstable();
             triangle
         };
-        let corner_keys = corners.map(|point| key(surface.evaluate(point.x, point.y)));
-        let center_key = key(surface.evaluate(center.x, center.y));
+        let corner_keys = corners.map(|point| key(Point3::new(point.x, point.y, 0.0)));
+        let center_key = key(Point3::new(center.x, center.y, 0.0));
         let mut expected = std::array::from_fn::<_, 4, _>(|index| {
             sorted([corner_keys[index], corner_keys[(index + 1) % 4], center_key])
         });
@@ -1037,8 +1037,8 @@ mod tests {
                     let point = mesh.positions()[vertex.pos];
                     let uv = mesh.uv_coords()[vertex.uv.expect("chart UV")];
                     let normal = mesh.normals()[vertex.nor.expect("chart normal")];
-                    assert_eq!(point, surface.evaluate(uv.x, uv.y));
-                    assert_eq!(normal, surface.normal(uv.x, uv.y));
+                    assert_eq!(point, Point3::new(uv.x, uv.y, 0.0));
+                    assert_eq!(normal, Vector3::z());
                     key(point)
                 }))
             })
