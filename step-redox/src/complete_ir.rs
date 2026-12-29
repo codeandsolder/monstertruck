@@ -6640,6 +6640,7 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn unpartitioned_revolved_round_tail_is_automatically_complete_ir() -> Result<()> {
+        const MAX_REPRODUCER_BYTES: usize = 128 * 1024;
         let input =
             include_bytes!("../validation/fixtures/native_minimal_revolved_round_tail.step");
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
@@ -6672,7 +6673,6 @@ END-ISO-10303-21;
             // This is the single independently authored calibration solid,
             // not arbitrary user input. The exact failed export is a small,
             // reproducible witness of the incomplete bounded edge proof.
-            const MAX_REPRODUCER_BYTES: usize = 128 * 1024;
             if output.len() <= MAX_REPRODUCER_BYTES {
                 eprintln!(
                     "BEGIN authored-round-tail-rebuilt.step bytes={}\n{output}\nEND authored-round-tail-rebuilt.step",
