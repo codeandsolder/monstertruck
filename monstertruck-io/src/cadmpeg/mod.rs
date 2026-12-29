@@ -277,7 +277,7 @@ pub(crate) fn decoded<C: Codec, T>(
     convert: impl FnOnce(&cadmpeg_ir::CadIr, Vec<DecoderLoss>) -> Result<T>,
 ) -> Result<T> {
     let options = DecodeOptions {
-        depth: DecodeDepth::Geometry,
+        demand: DecodeDepth::Geometry.into(),
         policy,
         ..DecodeOptions::default()
     };
