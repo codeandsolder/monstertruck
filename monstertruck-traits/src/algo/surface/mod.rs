@@ -2,7 +2,7 @@ use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use newton::Jacobian;
 
 use super::{
-    AffinePoint, CalcOutput, HashGen, InnerProduct, KERNEL_EPSILON, Matrix2, Matrix3, MetricSpace,
+    AffinePoint, CalcOutput, HashGen, InnerProduct, Matrix2, Matrix3, MetricSpace,
     ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3,
     SurfaceParameterRange, Tolerance, Vector2, Vector3, newton, uniform_grid,
 };
@@ -445,7 +445,7 @@ where
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 #[inline]
 pub fn parameter_division<S>(
     surface: &S,
@@ -487,7 +487,7 @@ pub struct BudgetedDivision {
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 pub fn parameter_division_with_budget<S>(
     surface: &S,
     (urange, vrange): SurfaceParameterRange,
@@ -511,7 +511,7 @@ where
 ///
 /// # Panics
 /// Each axis must contain at least two finite nondecreasing coordinates and
-/// tolerance must be greater than or equal to the kernel epsilon.
+/// tolerance must be finite and positive in the surface's coordinate system.
 pub fn parameter_division_from_grid_with_budget<S>(
     surface: &S,
     (udiv, vdiv): (Vec<f64>, Vec<f64>),
@@ -522,7 +522,10 @@ where
     S: ParametricSurface,
     S::Point: AffinePoint<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>,
 {
-    nonpositive_tolerance!(tol);
+    assert!(
+        tol.is_finite() && tol > 0.0,
+        "sampling tolerance must be finite and positive"
+    );
     assert!([&udiv, &vdiv].into_iter().all(|axis| axis.len() >= 2
         && axis.iter().all(|x| x.is_finite())
         && axis.windows(2).all(|pair| pair[0] <= pair[1])));
@@ -539,7 +542,10 @@ where
     S: ParametricSurface,
     S::Point: AffinePoint<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>,
 {
-    nonpositive_tolerance!(tol);
+    assert!(
+        tol.is_finite() && tol > 0.0,
+        "sampling tolerance must be finite and positive"
+    );
     let mut budget = CellBudget {
         remaining: cell_budget,
         exhausted: false,
@@ -574,7 +580,7 @@ where
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 ///
 /// # Errors
 ///
@@ -682,11 +688,26 @@ fn sub_parameter_division<S>(
                     + pt11.position_vector() * p * q,
             );
             if p0.distance2(pt) > tol * tol {
-                let delu = pt00.midpoint(pt01).distance(p0) + pt10.midpoint(pt11).distance(p0);
-                let delv = pt00.midpoint(pt10).distance(p0) + pt01.midpoint(pt11).distance(p0);
-                if delu > delv * 2.0 {
+                // A long curved isoparametric interval can have almost
+                // coincident endpoints (a full revolution, for example).
+                // Physical chord lengths then say nothing about which axis
+                // caused the interpolation error. Probe the two actual
+                // isoparametric midlines at the same jittered parameters.
+                let interpolate =
+                    |start: S::Point, end: S::Point, weight| start + (end - start) * weight;
+                let along_u =
+                    interpolate(surface.evaluate(u[0], v0), surface.evaluate(u[1], v0), p);
+                let along_v =
+                    interpolate(surface.evaluate(u0, v[0]), surface.evaluate(u0, v[1]), q);
+                let error_u = p0.distance2(along_u);
+                let error_v = p0.distance2(along_v);
+                // Splitting the dominant error direction first leaves
+                // exact rulings intact. If neither direction dominates,
+                // or the bilinear interaction alone is inaccurate, refine
+                // both and re-evaluate the complete next grid level.
+                if error_v < error_u * 0.25 {
                     *ub = true;
-                } else if delv > delu * 2.0 {
+                } else if error_u < error_v * 0.25 {
                     *vb = true;
                 } else {
                     (*ub, *vb) = (true, true);

@@ -22,7 +22,6 @@ vtk = ["vtkio", "dep:num-traits"]
 default = ["analyzers", "filters", "tessellation"]
 
 [dependencies]
-monstertruck-planar = { workspace = true, optional = true }
 # `web_time::Instant` is `std::time::Instant` on native and falls back
 # to `performance.now()` on wasm32-unknown-unknown (where std::time::*
 # panics).
@@ -41,6 +40,7 @@ robust = { workspace = true, optional = true }
 monstertruck-core = { workspace = true }
 monstertruck-geometry = { workspace = true }
 monstertruck-mesh = { workspace = true }
+monstertruck-planar = { workspace = true, optional = true }
 monstertruck-topology = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

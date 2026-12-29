@@ -7,7 +7,13 @@ use monstertruck_geometry::analytic_carrier::{
     AnalyticCarrier, AnalyticSupport, CarrierDomainRelation, similarity_scale,
 };
 
-fn carrier(surface: &Surface) -> Option<AnalyticCarrier> {
+/// Certify the oriented analytic carrier of an elementary surface for topology.
+///
+/// Unlike geometric recognition alone, this rejects generic sweeps and requires
+/// the physical support to agree with the declared elementary type. It proves
+/// neither finite trim ownership nor source-edge incidence.
+#[must_use = "check the declared analytic support before using it"]
+pub fn analytic_carrier(surface: &Surface) -> Option<AnalyticCarrier> {
     // Same-domain topology normalization additionally requires an admitted
     // elementary representation and agreement with its declared type.
     let Surface::Elementary(elementary) = surface else {
@@ -334,8 +340,11 @@ pub fn same_surface_domain(
     {
         return None;
     }
-    let relation =
-        carrier(left)?.same_domain(carrier(right)?, linear_tolerance, angular_tolerance)?;
+    let relation = analytic_carrier(left)?.same_domain(
+        analytic_carrier(right)?,
+        linear_tolerance,
+        angular_tolerance,
+    )?;
     Some(match relation {
         CarrierDomainRelation::SameOrientation => SurfaceDomainRelation::SameOrientation,
         CarrierDomainRelation::ReversedOrientation => SurfaceDomainRelation::ReversedOrientation,
@@ -399,7 +408,7 @@ mod tests {
             )),
             shear,
         )));
-        assert!(carrier(&sphere).is_none());
+        assert!(analytic_carrier(&sphere).is_none());
 
         let profile = Line(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0));
         let cylinder = surface(ElementarySurface::CylindricalSurface(
@@ -408,7 +417,7 @@ mod tests {
                 shear,
             ),
         ));
-        assert!(carrier(&cylinder).is_none());
+        assert!(analytic_carrier(&cylinder).is_none());
     }
 
     #[test]

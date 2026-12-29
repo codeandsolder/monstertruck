@@ -549,7 +549,7 @@ pub use analytic_carrier::analytic_surface_carrier;
 
 /// Analytic support equivalence for safe same-domain face normalization.
 mod same_domain;
-pub use same_domain::same_surface_domain;
+pub use same_domain::{analytic_carrier, same_surface_domain};
 
 /// implementation for trait `monstertruck_modeling::builder`.
 mod geom_impls;

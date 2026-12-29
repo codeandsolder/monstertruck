@@ -3603,6 +3603,7 @@ dependencies = [
  "monstertruck-fillet",
  "monstertruck-geometry",
  "monstertruck-io",
+ "monstertruck-meshing",
  "monstertruck-modeling",
  "monstertruck-planar",
  "monstertruck-solid",

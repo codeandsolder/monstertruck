@@ -72,6 +72,66 @@ impl RationalScrewMotion {
     }
 }
 
+/// Register a physical trim vertex on a finite rational screw curve.
+///
+/// Enumerate every turn, use the actual rational azimuth inverse, and reject
+/// competing distant turns instead of selecting the closest sampled point.
+#[must_use = "a unique finite screw parameter must be established"]
+pub fn register_screw_curve_parameter(
+    motion: RationalScrewMotion,
+    phase: crate::prelude::Vector3,
+    curve: &crate::prelude::NurbsCurve<crate::prelude::Vector4>,
+    range: [f64; 2],
+    point: crate::prelude::Point3,
+    tolerance: f64,
+) -> Option<f64> {
+    use crate::prelude::*;
+    if !(tolerance.is_finite()
+        && tolerance > 0.0
+        && range[0] >= 0.0
+        && range[0] < range[1]
+        && range[1] <= 1.0)
+    {
+        return None;
+    }
+    let delta = point - motion.origin();
+    let radial = delta - motion.axis() * delta.dot(&motion.axis());
+    let radius = radial.norm();
+    if !(radius.is_finite() && radius > 0.0) {
+        return None;
+    }
+    let sign = motion.angle_rad().signum();
+    let step = motion.angle_rad().abs() / usize_to_f64(motion.spans());
+    let angle_margin = (tolerance / radius).min(0.1);
+    let mut candidates = Vec::new();
+    for index in 0..motion.spans() {
+        let i = usize_to_f64(index);
+        let (sine, cosine) = (i * step * sign).sin_cos();
+        let x = phase * cosine + motion.axis().cross(&phase) * sine;
+        let angle = motion.axis().dot(&(x.cross(&radial))).atan2(x.dot(&radial)) * sign;
+        if angle < -angle_margin || angle > step + angle_margin {
+            continue;
+        }
+        let progress = step
+            .mul_add(i, angle.clamp(0.0, step))
+            .min(motion.angle_rad().abs());
+        let t = motion
+            .parameter_at_azimuth(progress)?
+            .clamp(range[0], range[1]);
+        let fit = curve.evaluate(t).distance(point);
+        if fit <= tolerance {
+            candidates.push((t, fit));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates.dedup_by(|a, b| (a.0 - b.0).abs() <= 64.0 * f64::EPSILON);
+    let best = candidates.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    candidates
+        .iter()
+        .all(|p| (p.0 - best.0).abs() * motion.angle_rad().abs() <= 2.0 * angle_margin)
+        .then_some(best.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

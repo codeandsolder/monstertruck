@@ -211,11 +211,6 @@ where
         let b = bezier_3rd_basis(0, u);
         (b[0] * pt0 + b[1] * pt1 + b[2] * pt2 + b[3] * pt3).to_point()
     }
-    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }
-    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 1, u, v) }
-    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(2, 0, u, v) }
-    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 1, u, v) }
-    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 2, u, v) }
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
         use std::ops::Bound::Included;
         let (a, b) = (self.knot_vec[0], self.knot_vec[self.knot_vec.len() - 1]);

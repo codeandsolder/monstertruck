@@ -229,6 +229,44 @@ fn disjoint_arcs(
     )
 }
 
+/// Prove a finite projected open curve is regular and one-to-one. The caller
+/// must establish exact shared endpoints of consecutive source spans before
+/// projecting them into a common frame. Their first two homogeneous spatial
+/// coordinates describe that projection; the third coordinate is ignored.
+pub(crate) fn certify_open_projected_arcs(
+    arcs: Vec<Arc>,
+    max_depth: usize,
+    max_cells: usize,
+) -> Option<usize> {
+    if arcs.is_empty() || max_depth > 64 || !(1..=MAX_CELLS).contains(&max_cells) {
+        return None;
+    }
+    let mut budget = Budget {
+        options: TensorChartOptions {
+            projection_axis: 2,
+            positive: true,
+            max_depth,
+            max_cells,
+        },
+        visited: 0,
+        work: MAX_WORK,
+    };
+    let mut pieces = Vec::new();
+    for arc in arcs {
+        monotone_pieces(arc, 0, &mut budget, &mut pieces)?;
+    }
+    let count = pieces.len();
+    if count.checked_mul(count.checked_sub(1)?)? / 2 > max_cells.checked_sub(budget.visited)? {
+        return None;
+    }
+    for i in 0..count {
+        for j in i + 1..count {
+            disjoint_arcs(&pieces[i], &pieces[j], j == i + 1, 0, &mut budget)?;
+        }
+    }
+    Some(count)
+}
+
 fn partitions(surface: &BsplineSurface<Vector4>) -> Option<[Vec<f64>; 2]> {
     let controls = surface.control_points();
     let nv = controls.first()?.len();

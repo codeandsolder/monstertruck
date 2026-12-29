@@ -654,6 +654,21 @@ pub fn authored_radial_disagreement() -> Result<AuthoredRadialDisagreement> {
 }
 
 pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadialDisagreement> {
+    radial_disagreement_with_displacement(precision_mm, [0.0003, 0.0004])
+}
+
+/// A separate authored control for the 300 nm full-document repair budget.
+/// Both inner poles move 250 nm total; positive rational weights make their
+/// normalized aggregate at most one everywhere, without moving either endpoint.
+#[cfg(feature = "cad-kernel-monstertruck")]
+pub fn authored_radial_repair_control() -> Result<AuthoredRadialDisagreement> {
+    radial_disagreement_with_displacement(1.0e-5, [0.00015, 0.0002])
+}
+
+fn radial_disagreement_with_displacement(
+    precision_mm: f64,
+    displacement: [f64; 2],
+) -> Result<AuthoredRadialDisagreement> {
     let exact = std::str::from_utf8(RADIAL_SLOT)?;
     ensure!(
         exact.contains("LENGTH_MEASURE(1.E-07)"),
@@ -669,7 +684,11 @@ pub fn authored_radial_disagreement_at(precision_mm: f64) -> Result<AuthoredRadi
     let cases =
         authored_hyperbola_cases(entities, solid_id, &step_p21::graph::build_index(entities))?;
     for (case, side) in cases.into_iter().zip([1., -1.]) {
-        perturb_radial_cubic(entities, case.curve_id, [0.0003, side * 0.0004, 0.])?;
+        perturb_radial_cubic(
+            entities,
+            case.curve_id,
+            [displacement[0], side * displacement[1], 0.],
+        )?;
     }
     Ok(AuthoredRadialDisagreement {
         source: crate::write_exchange(&exchange)?,
@@ -711,6 +730,10 @@ impl AuthoredHyperbolaCase {
             cone_face_id: self.cone_face_id,
             endpoint_tolerance_mm: 1e-8,
             target_gap_mm: 1e-9,
+            // The original authored disagreement moved both internal controls
+            // by (300, ±400) nm. Its convex 500 nm bound is independent of
+            // all reconstruction; the separate tighter control overrides it.
+            max_source_displacement_mm: 0.0005,
         }
     }
 }

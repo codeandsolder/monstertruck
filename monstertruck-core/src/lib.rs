@@ -19,6 +19,8 @@
 #![cfg_attr(not(debug_assertions), deny(warnings))]
 #![deny(clippy::all, rust_2018_idioms)]
 
+/// Shared analytic carrier and affine facet models.
+pub mod analytic_support;
 /// Defines bounding box
 pub mod bounding_box;
 /// Deterministic content hashing for BRep cache invalidation.

@@ -3,7 +3,15 @@
 //! This is a deliberately named conic regime. Oblique planes and planes
 //! containing the cone axis are not misclassified as hyperbolas.
 
-use crate::prelude::{Matrix4, Point3, Processor, TrimmedCurve, UnitHyperbola, Vector3, Vector4};
+use crate::{
+    analytic_curve_incidence::clamped_continuous,
+    analytic_plane_deviation::{PlaneDeviationBounds, bound_nurbs_plane_deviation},
+    analytic_radial_deviation::{RadialDeviationBounds, bound_nurbs_radial_deviation},
+    prelude::{
+        BoundedCurve, Matrix4, NurbsCurve, Point3, Processor, TrimmedCurve, UnitHyperbola, Vector3,
+        Vector4,
+    },
+};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 
 /// Positive-radius cone/plane intersection, with a unique real branch.
@@ -32,6 +40,18 @@ pub struct OrientedHyperbolaTrim {
 impl OrientedHyperbolaTrim {
     #[must_use = "The returned direction flag identifies increasing hyperbola trim parameters."]
     pub fn forward(self) -> bool { self.start_parameter < self.end_parameter }
+}
+
+/// Whole-locus bounds in the same physical coordinate system as the carriers.
+/// The symmetric upper bound is not a certificate of unchanged source B-rep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HyperbolaSourceLocusBounds {
+    /// Original spline deviation from the orthogonalized analytic plane.
+    pub corrected_plane: PlaneDeviationBounds,
+    /// Original spline deviation from the analytic cone.
+    pub cone: RadialDeviationBounds,
+    /// Upper bound on the Hausdorff distance to the finite healed trim.
+    pub separation_upper: f64,
 }
 
 fn valid_point(point: Point3) -> bool {
@@ -201,6 +221,239 @@ impl AxisParallelPlaneConeHyperbola {
         )
     }
 
+    /// Bound both directed distances between a complete continuous rational
+    /// spline and the finite analytical hyperbola. Use the same transverse
+    /// coordinate on both curves: after projecting the spline onto the
+    /// corrected plane, the axial correction is at most the sum of the
+    /// radial and plane residuals divided by the cone slope. A transverse
+    /// coordinate outside the finite trim is clamped, charging the full
+    /// Lipschitz bound on the analytic curve. Conversely, continuity covers
+    /// the interval between the source endpoints, so only their transverse
+    /// shortfall needs to be charged in the reverse direction.
+    /// On a single regular branch, equal axial stations give an independent
+    /// bound, without charging an axial move for a transverse source error.
+    ///
+    /// These proofs are independent of the two curves' parameterizations. The
+    /// geometric brackets include their finite-f64 conditioning allowances;
+    /// the final frame arithmetic is padded separately. As elsewhere these
+    /// are not directed-rounding IEEE interval certificates.
+    #[must_use = "inspect the whole-locus separation bound before admitting a repair"]
+    pub fn bound_source_locus(
+        self,
+        source: &NurbsCurve<Vector4>,
+        trim: OrientedHyperbolaTrim,
+        target_gap: f64,
+    ) -> Option<HyperbolaSourceLocusBounds> {
+        if !clamped_continuous(source.non_rationalized()) {
+            return None;
+        }
+        let transverse = |p: Point3| (p - self.origin).dot(&self.transverse);
+        let first = transverse(self.evaluate(trim.start_parameter)?);
+        let last = transverse(self.evaluate(trim.end_parameter)?);
+        let (lo, hi) = (first.min(last), first.max(last));
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return None;
+        }
+        let corrected_plane = bound_nurbs_plane_deviation(
+            source,
+            self.origin + self.plane_normal * self.offset,
+            self.plane_normal,
+            target_gap,
+        )?;
+        let cone = bound_nurbs_radial_deviation(
+            source,
+            self.origin,
+            self.axis,
+            self.radius,
+            self.slope,
+            target_gap,
+        )?;
+        let transverse_extent = bound_nurbs_plane_deviation(
+            source,
+            self.origin + self.transverse * f64::midpoint(lo, hi),
+            self.transverse,
+            target_gap,
+        )?;
+        let source_first = transverse(source.front());
+        let source_last = transverse(source.back());
+        if !source_first.is_finite() || !source_last.is_finite() {
+            return None;
+        }
+        let overshoot = (hi - lo).mul_add(-0.5, transverse_extent.upper).max(0.0);
+        let endpoint_gap = (source_first.min(source_last) - lo)
+            .max(hi - source_first.max(source_last))
+            .max(0.0);
+        let trim_gap = overshoot.max(endpoint_gap);
+        let inverse_slope = self.slope.recip();
+        let axial = (cone.radial_upper + corrected_plane.upper) * inverse_slope;
+        let speed = inverse_slope.hypot(1.0);
+        let scale = source
+            .non_rationalized()
+            .control_points()
+            .iter()
+            .fold(
+                self.origin
+                    .x
+                    .abs()
+                    .max(self.origin.y.abs())
+                    .max(self.origin.z.abs())
+                    .max(self.radius)
+                    .max(self.offset.abs())
+                    .max(1.0),
+                |scale, p| {
+                    scale
+                        .max((p.x / p.w).abs())
+                        .max((p.y / p.w).abs())
+                        .max((p.z / p.w).abs())
+                },
+            )
+            .max(lo.abs())
+            .max(hi.abs());
+        let frame_margin =
+            1024.0 * f64::EPSILON * scale * (1.0 + self.slope) * (1.0 + inverse_slope);
+        let separation_upper =
+            speed.mul_add(trim_gap, corrected_plane.upper.hypot(axial)) + frame_margin;
+        let separation_upper = self
+            .same_axial_locus_upper(
+                source,
+                trim,
+                corrected_plane.upper,
+                target_gap,
+                frame_margin,
+            )
+            .map_or(separation_upper, |bound| separation_upper.min(bound));
+        separation_upper
+            .is_finite()
+            .then_some(HyperbolaSourceLocusBounds {
+                corrected_plane,
+                cone,
+                separation_upper,
+            })
+    }
+
+    // Match the source by axial station on any single regular half of the
+    // hyperbola. This avoids converting a transverse source perturbation into
+    // an unnecessarily large axial displacement on a shallow cone.
+    fn same_axial_locus_upper(
+        self,
+        source: &NurbsCurve<Vector4>,
+        trim: OrientedHyperbolaTrim,
+        plane_error: f64,
+        target_gap: f64,
+        frame_margin: f64,
+    ) -> Option<f64> {
+        use crate::prelude::BsplineCurve;
+        let sign = trim.start_parameter.signum();
+        if !frame_margin.is_finite()
+            || sign * trim.start_parameter <= 0.0
+            || sign * trim.end_parameter <= 0.0
+        {
+            return None;
+        }
+        let points = source.non_rationalized().control_points();
+        let max_weight = points.iter().map(|p| p.w).fold(0.0_f64, f64::max);
+        let mut min_transverse = f64::INFINITY;
+        let mut min_axial = f64::INFINITY;
+        let mut projected = Vec::with_capacity(points.len());
+        // Move each control into the orthonormal local frame and project onto
+        // the analytic plane. Positive rational weights preserve the complete
+        // convex-hull bounds, not just endpoint or sampled positions.
+        for p in points {
+            let weight = p.w / max_weight;
+            let position = Point3::new(p.x / p.w, p.y / p.w, p.z / p.w) - self.origin;
+            let x = position.dot(&self.transverse);
+            let z = position.dot(&self.axis);
+            if !(weight.is_normal() && weight > 0.0 && x.is_finite() && z.is_finite()) {
+                return None;
+            }
+            min_transverse = min_transverse.min(sign * x);
+            min_axial = min_axial.min(z);
+            projected.push(Vector4::new(
+                x * weight,
+                self.offset * weight,
+                z * weight,
+                weight,
+            ));
+        }
+        let axial = |point: Point3| (point - self.origin).dot(&self.axis);
+        let first = axial(self.evaluate(trim.start_parameter)?);
+        let last = axial(self.evaluate(trim.end_parameter)?);
+        let (lo, hi) = (first.min(last), first.max(last));
+        let transverse_floor = (min_transverse - frame_margin).next_down();
+        if transverse_floor <= 0.0 || lo >= hi {
+            return None;
+        }
+        let offset = self.offset.abs();
+        // Both R = r0 + slope*z and S = hypot(x, offset) must stay strictly
+        // above the vertex radius. For r >= min(R,S), the derivative of
+        // sqrt(r^2-offset^2) is bounded by this decreasing function of r.
+        let radius_floor = (self
+            .slope
+            .mul_add(min_axial.min(lo), self.radius)
+            .min(transverse_floor.hypot(offset))
+            - frame_margin)
+            .next_down();
+        if radius_floor <= offset || !radius_floor.is_finite() {
+            return None;
+        }
+        let ratio = (offset / radius_floor).next_up();
+        if ratio >= 1.0 {
+            return None;
+        }
+        let denominator = ((1.0 - ratio).next_down() * (1.0 + ratio).next_down())
+            .next_down()
+            .sqrt()
+            .next_down();
+        if denominator <= 0.0 {
+            return None;
+        }
+        let derivative = denominator.recip().next_up();
+        let projected = NurbsCurve::new(BsplineCurve::new_unchecked(
+            source.knot_vector().clone(),
+            projected,
+        ));
+        let radial = bound_nurbs_radial_deviation(
+            &projected,
+            Point3::origin(),
+            Vector3::z(),
+            self.radius,
+            self.slope,
+            target_gap,
+        )?;
+        let transverse_error =
+            ((radial.radial_upper + frame_margin).next_up() * derivative).next_up();
+        // Match equal axial stations wherever possible and clamp the rest,
+        // charging the complete axial extension/missing endpoint distance.
+        // Continuity again supplies reverse-direction coverage between the
+        // original endpoints, even for a nonuniform source parameterization.
+        let extent = bound_nurbs_plane_deviation(
+            source,
+            self.origin + self.axis * lo.midpoint(hi),
+            self.axis,
+            target_gap,
+        )?;
+        let source_first = axial(source.front());
+        let source_last = axial(source.back());
+        if !source_first.is_finite() || !source_last.is_finite() {
+            return None;
+        }
+        let overshoot = (hi - lo).mul_add(-0.5, extent.upper).max(0.0);
+        let endpoint_gap = (source_first.min(source_last) - lo)
+            .max(hi - source_first.max(source_last))
+            .max(0.0);
+        let speed = (self.slope * derivative).hypot(1.0);
+        let bound = frame_margin
+            .mul_add(
+                1.0 + derivative + speed,
+                speed.mul_add(
+                    overshoot.max(endpoint_gap),
+                    plane_error.hypot(transverse_error),
+                ),
+            )
+            .next_up();
+        bound.is_finite().then_some(bound)
+    }
+
     /// Upper bound on the maximum distance of the *entire finite trim*
     /// from its original authored source plane, not only the endpoints.
     ///
@@ -346,6 +599,160 @@ mod tests {
                 "t={t}, deviation={deviation}, upper={upper}"
             );
         }
+    }
+
+    #[test]
+    fn axial_witness_admits_small_transverse_displacement_on_regular_branch() {
+        use crate::prelude::{BsplineCurve, KnotVector, MetricSpace};
+        let hyperbola = AxisParallelPlaneConeHyperbola::from_carriers(
+            Point3::new(0.0, 0.35, 0.0),
+            Vector3::y(),
+            Point3::origin(),
+            Vector3::z(),
+            1.0,
+            0.5,
+        )
+        .unwrap();
+        for sign in [1.0_f64, -1.0] {
+            let [a, b] = [sign * 2.4, sign * 2.7];
+            let endpoints = [a, b].map(|t| hyperbola.evaluate(t).unwrap());
+            let center = hyperbola.origin + hyperbola.plane_normal * hyperbola.offset
+                - hyperbola.axis * (hyperbola.radius / hyperbola.slope);
+            // Exact rational quadratic for the independently specified
+            // finite hyperbola: the middle pole is the tangent intersection,
+            // with homogeneous weight cosh(half of the parameter span).
+            let weight = ((b - a) * 0.5).cosh();
+            let middle = hyperbola.evaluate(a.midpoint(b)).unwrap();
+            let pole = center + (middle - center) / weight;
+            let moved =
+                pole + hyperbola.transverse * (sign * 0.0003) + hyperbola.plane_normal * 0.0004;
+            let homogeneous = |p: Point3, w: f64| Vector4::new(p.x * w, p.y * w, p.z * w, w);
+            let source = NurbsCurve::new(BsplineCurve::new_unchecked(
+                KnotVector::from(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+                vec![
+                    homogeneous(endpoints[0], 1.0),
+                    homogeneous(moved, weight),
+                    homogeneous(endpoints[1], 1.0),
+                ],
+            ));
+            // Neither ordering nor a tiny endpoint shortfall may change
+            // the whole-locus geometric guarantee.
+            for (shift, reverse) in [(0.0, false), (0.0, true), (1e-6, false), (-1e-6, true)] {
+                let ta = sign.mul_add(shift, a);
+                let tb = sign.mul_add(-shift, b);
+                let ends = [ta, tb].map(|t| hyperbola.evaluate(t).unwrap());
+                let trim = if reverse {
+                    hyperbola.oriented_trim(ends[1], ends[0], 1e-10)
+                } else {
+                    hyperbola.oriented_trim(ends[0], ends[1], 1e-10)
+                }
+                .unwrap();
+                let bound = hyperbola
+                    .bound_source_locus(&source, trim, 1e-9)
+                    .unwrap()
+                    .separation_upper;
+                // The authored control moved exactly 500 nm, with the
+                // same rational basis and unchanged endpoints.
+                assert!(bound <= 0.0005, "sign {sign}, bound {bound}");
+                for i in 0..=1024 {
+                    let p = source.evaluate(f64::from(i) / 1024.0);
+                    let radial = hyperbola.slope.mul_add(p.z, hyperbola.radius);
+                    let parameter = sign * (radial / hyperbola.offset.abs()).acosh();
+                    let q = hyperbola
+                        .evaluate(parameter.clamp(ta.min(tb), ta.max(tb)))
+                        .unwrap();
+                    assert!(p.distance(q) <= bound);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn symmetric_locus_bound_covers_interior_departure_and_trim_mismatch() {
+        use crate::prelude::{BsplineCurve, KnotVector, MetricSpace};
+        let hyperbola = example();
+        // Independent, continuous piecewise-linear approximation of a conic
+        // with interior departures from its plane and a transverse overshoot.
+        let points = [-0.5, -0.25, 0.0, 0.25, 0.5]
+            .into_iter()
+            .map(|t| {
+                hyperbola.evaluate(t).unwrap()
+                    + Vector3::new(0.0, 0.003 * (4.0 * t).mul_add(-t, 1.0), 0.0)
+            })
+            .collect::<Vec<_>>();
+        let source = NurbsCurve::<Vector4>::from(BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]),
+            points.clone(),
+        ));
+        // Shorter, equal, and longer finite trims; the reverse direction
+        // requires a separate coverage argument even when both carriers fit.
+        for (start, end) in [(-0.4, 0.4), (-0.5, 0.5), (-0.6, 0.6), (0.6, -0.6)] {
+            let trim = hyperbola
+                .oriented_trim(
+                    hyperbola.evaluate(start).unwrap(),
+                    hyperbola.evaluate(end).unwrap(),
+                    1.0e-12,
+                )
+                .unwrap();
+            let bound = hyperbola
+                .bound_source_locus(&source, trim, 1.0e-9)
+                .unwrap()
+                .separation_upper;
+            let target = (0..=1024)
+                .map(|i| {
+                    hyperbola
+                        .evaluate((end - start).mul_add(f64::from(i) / 1024.0, start))
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let segment_distance = |point: Point3, a: Point3, b: Point3| {
+                let delta = b - a;
+                let fraction = ((point - a).dot(&delta) / delta.norm_squared()).clamp(0.0, 1.0);
+                point.distance(a + delta * fraction)
+            };
+            // Reverse direction: exact point-to-polyline distances, not
+            // another use of the bound's carrier residual construction.
+            for point in &target {
+                let distance = points
+                    .windows(2)
+                    .map(|pair| segment_distance(*point, pair[0], pair[1]))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    distance <= bound,
+                    "reverse distance {distance} exceeds {bound}"
+                );
+            }
+            // Forward direction: dense independent target samples give a
+            // slightly high estimate, allowing one target sample spacing.
+            let sample_spacing = target
+                .windows(2)
+                .map(|pair| pair[0].distance(pair[1]))
+                .fold(0.0_f64, f64::max);
+            for i in 0..=256 {
+                let point = source.evaluate(f64::from(i) / 256.0);
+                let distance = target
+                    .iter()
+                    .map(|q| q.distance(point))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    distance <= bound + sample_spacing,
+                    "forward distance {distance} exceeds {bound}"
+                );
+            }
+            assert!(bound < 0.1, "unusable repair bound: {bound}");
+        }
+        let trim = hyperbola
+            .oriented_trim(points[0], points[4], 1.0e-12)
+            .unwrap();
+        let discontinuous = NurbsCurve::<Vector4>::from(BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.5, 0.5, 1.0, 1.0]),
+            vec![points[0], points[1], points[3], points[4]],
+        ));
+        assert!(
+            hyperbola
+                .bound_source_locus(&discontinuous, trim, 1.0e-9)
+                .is_none()
+        );
     }
 
     #[test]

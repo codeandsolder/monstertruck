@@ -56,6 +56,7 @@ where
 {
     type Point = C0::Point;
     type Vector = C0::Vector;
+    derive_method!(affine_endpoints, Option<[C0::Point; 2]>,);
     derive_method!(evaluate, C0::Point, t: f64);
     derive_method!(derivative, C0::Vector, t: f64);
     derive_method!(derivative_2, C0::Vector, t: f64);
@@ -111,6 +112,10 @@ where
     S0: ParametricSurface3D,
     S1: ParametricSurface3D,
 {
+    derive_method!(
+        analytic_facet_model,
+        Option<monstertruck_core::analytic_support::AnalyticFacetModel>,
+    );
     derive_method!(normal, Vector3, u: f64, v: f64);
 }
 

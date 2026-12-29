@@ -3,6 +3,7 @@
 # DRAWEXE -b -f /path/to/validation/generate-synthetic-fixtures.tcl
 pload MODELING
 pload XDE
+source [file join [file dirname [info script]] generate-authored-healing-fixtures.tcl]
 source [file join [file dirname [info script]] generate-lanced-tab.tcl]
 
 proc export_fixture {name shape {expected_solids 1}} {
@@ -1913,6 +1914,10 @@ if {[catch {
     partial_cap_ruled_ends
     hooked_tube
     split_spherical_reliefs
+    major_cap_relief
+    healing_witness::remote_half_cones
+    healing_witness::extrusion_coupon 0
+    healing_witness::extrusion_coupon 1
     large_stepped_reliefs
     contracting_chamfer
     mixed_carrier_chamfers

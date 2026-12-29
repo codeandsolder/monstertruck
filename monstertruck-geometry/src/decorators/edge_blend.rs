@@ -195,16 +195,6 @@ where
         Point3::from(self.derivatives(0, u, v)[0][0])
     }
     #[inline]
-    fn derivative_u(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 0, u, v) }
-    #[inline]
-    fn derivative_v(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 1, u, v) }
-    #[inline]
-    fn derivative_uu(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(2, 0, u, v) }
-    #[inline]
-    fn derivative_uv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(1, 1, u, v) }
-    #[inline]
-    fn derivative_vv(&self, u: f64, v: f64) -> Self::Vector { self.derivative_mn(0, 2, u, v) }
-    #[inline]
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
         let range0 = self.pcurve0.parameter_range();
         let range1 = self.pcurve1.parameter_range();
