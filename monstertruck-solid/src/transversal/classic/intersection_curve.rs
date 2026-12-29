@@ -904,14 +904,14 @@ where
 fn independent_projection<S>(
     surfaces: [&S; 2],
     point: Point3,
-    hints: Option<ParameterHints>,
+    previous: Option<ParameterHints>,
 ) -> Option<ProjectionWitness>
 where
     S: ParametricSurface3D
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    let [hint0, hint1] = hints.map_or([None, None], |[a, b]| [Some(a), Some(b)]);
+    let [hint0, hint1] = previous.map_or([None, None], |[a, b]| [Some(a), Some(b)]);
     let p0 = surfaces[0]
         .search_parameter(point, hint0, 100)
         .or_else(|| surfaces[0].search_nearest_parameter(point, hint0, 100))?;
@@ -961,7 +961,7 @@ where
     if len < 2 {
         return None;
     }
-    let surfaces = [ic.surface0(), ic.surface1()];
+    let carriers = [ic.surface0(), ic.surface1()];
     let mut prior = None::<ParameterHints>;
     let mut first_witness = None::<ProjectionWitness>;
     let mut polyline = PolylineCurve(Vec::with_capacity(len));
@@ -969,7 +969,7 @@ where
         let point = raw[index];
         let local_span = local_guide_span(&raw, index)?;
         let valid = |&witness: &ProjectionWitness| {
-            certified_projection(surfaces, point, witness, local_span, tolerances)
+            certified_projection(carriers, point, witness, local_span, tolerances)
         };
         if index == len - 1 && raw[0].distance(point) <= tolerances.length {
             // Reuse the certified first UV witness, not a new unhinted
@@ -997,7 +997,7 @@ where
             })
             .or_else(|| {
                 prior
-                    .and_then(|hints| independent_projection(surfaces, point, Some(hints)))
+                    .and_then(|hints| independent_projection(carriers, point, Some(hints)))
                     .filter(valid)
             })
             .or_else(|| ic.search_triple(parameter, 100).filter(valid))
@@ -1005,7 +1005,7 @@ where
                 ic.search_nearest_point(point, None, None, 100)
                     .filter(valid)
             })
-            .or_else(|| independent_projection(surfaces, point, None).filter(valid))?;
+            .or_else(|| independent_projection(carriers, point, None).filter(valid))?;
         let (q, uv0, uv1) = witness;
         if index == 0 {
             first_witness = Some(witness);
