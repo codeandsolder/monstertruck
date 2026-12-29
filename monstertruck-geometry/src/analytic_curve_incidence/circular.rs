@@ -1,7 +1,9 @@
 //! Whole-domain angular coverage of positive-weight rational circular curves.
 use super::certify_nurbs_curve_on_support;
 use crate::{
-    analytic_bezier_partition::proof_bezier_spans, analytic_carrier::AnalyticSupport, prelude::*,
+    analytic_bezier_partition::{proof_bezier_spans, proof_bezier_spans_for_controls},
+    analytic_carrier::AnalyticSupport,
+    prelude::*,
 };
 
 const TURN: f64 = std::f64::consts::TAU;
@@ -67,15 +69,13 @@ impl CircularArcFrame {
         self.center + (self.x * angle.cos() + self.y * angle.sin()) * self.radius
     }
 
-    fn ray(self, point: [f64; 4]) -> Option<[f64; 2]> {
+    fn homogeneous_ray(self, point: Vector4) -> Vector4 {
         let offset = Vector3::new(
-            (-self.center.x).mul_add(point[3], point[0]),
-            (-self.center.y).mul_add(point[3], point[1]),
-            (-self.center.z).mul_add(point[3], point[2]),
+            (-self.center.x).mul_add(point.w, point.x),
+            (-self.center.y).mul_add(point.w, point.y),
+            (-self.center.z).mul_add(point.w, point.z),
         );
-        let ray = [offset.dot(&self.x), offset.dot(&self.y)];
-        let length = ray[0].hypot(ray[1]);
-        (length.is_finite() && length > 0.0).then(|| ray.map(|v| v / length))
+        Vector4::new(offset.dot(&self.x), offset.dot(&self.y), 0.0, point.w)
     }
 }
 
@@ -99,12 +99,23 @@ fn span_sweep(rays: &[[f64; 2]], tolerance: f64) -> Option<f64> {
     if !sweep.is_finite() || sweep == 0.0 || sweep.abs() > std::f64::consts::PI + tolerance {
         return None;
     }
-    // A common half-plane is required; do not accept angular backtracking
-    // or a Bernstein polygon with a turn hidden by angle normalization.
+    // Adjacent principal angles establish a consistently unwrapped
+    // control-ray order within one half-plane. The derivative numerator
+    // uses ordered cross products, not principal angles: at antipodal
+    // endpoints atan2 may return either sign of pi for the same valid
+    // semicircle. Its cross product is zero in either representation.
     let direction = sweep.signum();
+    if rays
+        .windows(2)
+        .any(|pair| direction * angle_between(pair[0], pair[1]) < -tolerance)
+    {
+        return None;
+    }
+    let cross_tolerance = tolerance.sin();
     for (i, &a) in rays.iter().enumerate() {
         for &b in &rays[i + 1..] {
-            if direction * angle_between(a, b) < -tolerance {
+            let cross = a[0].mul_add(b[1], -a[1] * b[0]);
+            if direction * cross < -cross_tolerance {
                 return None;
             }
         }
@@ -183,7 +194,17 @@ fn angular_coverage(
     frame: CircularArcFrame,
     max_deviation_mm: f64,
 ) -> Option<CircularArcCoverage> {
-    let spans = proof_bezier_spans(rational.non_rationalized())?;
+    // The affine homogeneous chart commutes with the B-spline blossom.
+    // Apply it first: extracting a short span in world coordinates can
+    // round a real angular displacement to a stationary point. Preserve
+    // every positive knot interval, including sub-ULP physical motion.
+    let curve = rational.non_rationalized();
+    let controls: Vec<_> = curve
+        .control_points()
+        .iter()
+        .map(|&point| frame.homogeneous_ray(point))
+        .collect();
+    let spans = proof_bezier_spans_for_controls(&controls, curve.knot_vector().as_ref())?;
     // Coverage and winding are topological facts, even if the entire
     // circle fits inside the positional allowance. Do not turn the
     // physical error budget into permission for angular backtracking.
@@ -197,7 +218,11 @@ fn angular_coverage(
         let rays = span
             .controls
             .into_iter()
-            .map(|p| frame.ray(p))
+            .map(|p| {
+                let ray = [p[0], p[1]];
+                let length = ray[0].hypot(ray[1]);
+                (length.is_finite() && length > 0.0).then(|| ray.map(|v| v / length))
+            })
             .collect::<Option<Vec<_>>>()?;
         let a = *rays.first()?;
         let b = *rays.last()?;

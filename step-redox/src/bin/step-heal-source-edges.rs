@@ -123,12 +123,13 @@ fn write_new<M: serde::Serialize>(output: &Path, step: &str, manifest: &M) -> Re
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 fn heal_hyperbolas(cli: &Cli, original: &[u8], repair: &[String]) -> Result<()> {
-    use step_redox::full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document};
+    use step_redox::full_source_hyperbola_healing::{
+        FullSourceHyperbolaRepair, heal_step_document,
+    };
     let specs = repair
         .iter()
         .map(|s| {
-            let (data_section, [solid_id, edge_id, plane_face_id, cone_face_id]) =
-                parse_repair(s)?;
+            let (data_section, [solid_id, edge_id, plane_face_id, cone_face_id]) = parse_repair(s)?;
             Ok(FullSourceHyperbolaRepair {
                 data_section,
                 solid_id,

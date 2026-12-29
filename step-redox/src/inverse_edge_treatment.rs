@@ -1744,54 +1744,64 @@ mod tests {
     /// transaction must remain a one-shell, closed native solid.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_reversed_step_carriers_close_after_inverse_chamfer_replay() -> Result<()> {
+    fn authored_reversed_step_carriers_close_after_inverse_chamfer_replay() -> Result<()> {
         use crate::cad_kernel::monstertruck::MonstertruckKernel;
         use crate::kernel_source_load::SourceStepLoadInspector;
         use crate::kernel_topology::{SourceTopologyEditor, plan_source_edge_treatment_patches};
 
-        let bytes =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+        let bytes = crate::test_fixtures::MIXED_CARRIER_CHAMFERS;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
         let inspected = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let loaded = inspected
-            .solids
-            .iter()
-            .find(|solid| solid.source.id == 19)
-            .context("20-face real source absent")?;
+        let [loaded] = inspected.solids.as_slice() else {
+            anyhow::bail!("expected one authored chamfered prism");
+        };
         let provenance = loaded
             .topology_provenance
             .as_ref()
             .context("source has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
         let index = step_p21::graph::build_index(&section.entities);
-        let evidence = crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
-            &section.entities,
-            &index,
-            &std::collections::HashSet::from([19]),
+        let reduced =
+            crate::kernel_topology::source_reduced_solid(document.as_ref(), loaded.source)?;
+        let bores = reduced
+            .faces()
+            .filter(|face| matches!(face.surface, SurfaceSupport::Cylinder(_)))
+            .collect::<Vec<_>>();
+        let [bore] = bores.as_slice() else {
+            anyhow::bail!("expected the one authored cylindrical bore");
+        };
+        let bore_edges = bore
+            .loop_edges()
+            .map(|edge| edge.edge_id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(bore_edges.len(), 3);
+        assert!(
+            bore.loop_edges()
+                .any(|edge| edge.start_vertex == edge.end_vertex)
         );
-        for face_ids in [
-            vec![85],
-            vec![172],
-            vec![182],
-            vec![382],
-            vec![402],
-            vec![452],
-            vec![172, 182],
-            vec![85, 172, 182, 382, 402, 452],
-        ] {
-            let selected = evidence
-                .iter()
-                .filter(|item| face_ids.contains(&item.treatment_face_id))
-                .cloned()
-                .collect::<Vec<_>>();
-            ensure!(
-                selected.len() == face_ids.len(),
-                "lost real source treatments {face_ids:?}"
-            );
+        let evidence = crate::test_fixtures::authored_corner_chamfers()?;
+        let senses = evidence
+            .iter()
+            .flat_map(|item| &item.carriers)
+            .map(|carrier| {
+                crate::brep::face_sense(carrier.face_id, &section.entities, &index)
+                    .context("carrier face sense")
+            })
+            .collect::<Result<std::collections::BTreeSet<_>>>()?;
+        assert_eq!(
+            senses,
+            std::collections::BTreeSet::from(["F".to_owned(), "T".to_owned()])
+        );
+        let mut selections = (0..evidence.len())
+            .map(|i| vec![evidence[i].clone()])
+            .collect::<Vec<_>>();
+        selections.push(vec![evidence[0].clone(), evidence[2].clone()]);
+        selections.push(evidence);
+        for selected in selections {
             let patch = plan_source_edge_treatment_patches(
                 document.as_ref(),
                 loaded.source,
@@ -1800,20 +1810,32 @@ mod tests {
             )?;
             let edited = kernel
                 .edit_source_topology(&document, loaded.source, &[patch])
-                .with_context(|| format!("real source treatments {face_ids:?} are not closed"))?;
+                .with_context(|| {
+                    format!("authored source treatments {selected:?} are not closed")
+                })?;
             let summary = kernel.inspect_edited_source(&edited)?;
-            assert_eq!(summary.boundary_shells, 1, "{face_ids:?}");
-            assert_eq!(summary.faces, 20 - face_ids.len(), "{face_ids:?}");
+            assert_eq!(summary.boundary_shells, 1, "{selected:?}");
+            assert_eq!(summary.faces, 11 - selected.len(), "{selected:?}");
+            let retained = &summary.retained_source_topology;
+            assert_eq!(
+                retained.face_for_source_id(loaded.source.data_section, bore.id),
+                provenance.face_for_source_id(loaded.source.data_section, bore.id)
+            );
+            for &edge in &bore_edges {
+                assert_eq!(
+                    retained.edge_for_source_id(loaded.source.data_section, edge),
+                    provenance.edge_for_source_id(loaded.source.data_section, edge)
+                );
+            }
         }
         Ok(())
     }
 
-    /// A real 81-face antenna body with three split-ring families, and a
-    /// real 178-face perforated cylinder with a split fillet at each end.
+    /// Independently authored closed and open ring families.
     /// Source STEP representations are imported once; surgery operates
     /// entirely on Monstertruck's exact-trim native topology.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn verify_real_split_ring_native_transaction(
+    fn verify_ring_native_transaction(
         input: &[u8],
         source_id: u64,
         treatment_ids: &[u64],
@@ -1833,11 +1855,11 @@ mod tests {
             .solids
             .iter()
             .find(|item| item.source.id == source_id)
-            .context("real split-ring fixture source is missing")?;
+            .context("ring fixture source is missing")?;
         let provenance = loaded
             .topology_provenance
             .as_ref()
-            .context("real split-ring fixture has no stable topology provenance")?;
+            .context("ring fixture has no stable topology provenance")?;
         let section = &document.as_ref().data[loaded.source.data_section];
         let index = step_p21::graph::build_index(&section.entities);
         let evidence =
@@ -1886,52 +1908,30 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_split_ring_families_apply_atomically_with_original_native_identity() -> Result<()> {
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_antenna.step"),
-            4570,
-            &[131, 1542, 463, 2621, 4057, 4159],
-            81,
-        )?;
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_antenna.step"),
-            4570,
-            &[2031, 3387],
-            81,
-        )?;
-        // The same two open arcs must coexist atomically with the three
-        // complete split-ring families. All neighboring source face IDs
-        // outside these eight removed treatments remain unchanged.
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_antenna.step"),
-            4570,
-            &[131, 1542, 463, 2621, 2031, 3387, 4057, 4159],
-            81,
-        )?;
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step"),
-            7849,
-            &[4123],
-            178,
-        )?;
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step"),
-            7849,
-            &[7044],
-            178,
-        )?;
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step"),
-            7849,
-            &[3393, 3413, 7654, 7840],
-            178,
-        )?;
-        verify_real_split_ring_native_transaction(
-            include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step"),
-            7849,
-            &[3393, 3413, 4123, 7044, 7654, 7840],
-            178,
-        )
+    fn authored_split_and_open_ring_families_apply_atomically_with_original_native_identity()
+    -> Result<()> {
+        use crate::test_fixtures::{
+            MULTI_OPEN_RINGS, MULTI_SPLIT_RINGS, authored_ring_families, authored_solid_id,
+        };
+        for (input, pieces, faces) in [(MULTI_SPLIT_RINGS, 2, 18), (MULTI_OPEN_RINGS, 1, 11)] {
+            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+            let source_id = authored_solid_id(&exchange.data[0].entities)?;
+            let families = authored_ring_families(input, pieces)?;
+            let ids = families.map(|family| {
+                family
+                    .into_iter()
+                    .map(|item| item.treatment_face_id)
+                    .collect::<Vec<_>>()
+            });
+            for selection in &ids {
+                verify_ring_native_transaction(input, source_id, selection, faces)?;
+            }
+            let ends = ids[0].iter().chain(&ids[2]).copied().collect::<Vec<_>>();
+            verify_ring_native_transaction(input, source_id, &ends, faces)?;
+            let all = ids.into_iter().flatten().collect::<Vec<_>>();
+            verify_ring_native_transaction(input, source_id, &all, faces)?;
+        }
+        Ok(())
     }
 
     const DATA_SECTION: usize = 0;

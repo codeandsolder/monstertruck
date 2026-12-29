@@ -96,29 +96,31 @@ pub(super) fn assert_repaired_shell(
 
 #[test]
 fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
-    let source = include_bytes!("../../validation/fixtures/production_radial_slot.step");
-    let requests = [(93_481, 125_603, 58_899), (120_654, 75_450, 36_791)].map(
-        |(edge_id, plane_face_id, cone_face_id)| FullSourceHyperbolaRepair {
-            data_section: 0,
-            solid_id: 15_385,
-            edge_id,
-            plane_face_id,
-            cone_face_id,
-            endpoint_tolerance_mm: 1e-8,
-            target_gap_mm: 1e-9,
-            max_source_displacement_mm: 0.000_3,
-        },
-    );
+    let authored = crate::test_fixtures::authored_radial_repair_control()?;
+    let source = authored.source.as_bytes();
+    let requests = authored.cases.map(|case| FullSourceHyperbolaRepair {
+        max_source_displacement_mm: 0.000_3,
+        ..case.repair(authored.solid_id)
+    });
     let repaired = heal_step_document(source, &requests)?;
-    assert_repaired_shell(source, repaired.step.as_bytes(), 15_385, 66, 76.838, 7.603)
+    // Independent OCCT measurement of the intact unperturbed authored solid.
+    assert_repaired_shell(
+        source,
+        repaired.step.as_bytes(),
+        authored.solid_id,
+        14,
+        137.5045365194964,
+        81.46363275056419,
+    )
 }
 
 #[test]
 fn healed_mixed_treatment_closes_at_the_original_refusal_tolerance() -> Result<()> {
-    let source = include_bytes!("../../validation/fixtures/native_mixed_treatment_4a6356.step");
-    let requests = [1049, 1063].map(|edge_id| FullSourceCylinderRepair {
+    let authored = crate::test_fixtures::authored_cylinder_disagreement()?;
+    let source = authored.source.as_bytes();
+    let requests = authored.edges.map(|edge_id| FullSourceCylinderRepair {
         data_section: 0,
-        solid_id: 171,
+        solid_id: authored.solid_id,
         edge_id,
         endpoint_tolerance_mm: 1e-8,
         target_gap_mm: 1e-9,
@@ -127,5 +129,13 @@ fn healed_mixed_treatment_closes_at_the_original_refusal_tolerance() -> Result<(
         max_leader_segments: 8192,
     });
     let repaired = heal_cylinder_step_document(source, &requests)?;
-    assert_repaired_shell(source, repaired.step.as_bytes(), 171, 46, 56.985, 7.368)
+    // Independent OCCT measurement of the intact unperturbed authored solid.
+    assert_repaired_shell(
+        source,
+        repaired.step.as_bytes(),
+        authored.solid_id,
+        8,
+        39.06278949747165,
+        11.211140023927317,
+    )
 }

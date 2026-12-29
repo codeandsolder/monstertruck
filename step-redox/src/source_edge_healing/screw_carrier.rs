@@ -453,22 +453,22 @@ pub fn heal_screw_carrier_step_document(
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SOURCE: &[u8] =
-        include_bytes!("../../validation/fixtures/native_split_ring_antenna.step");
-
+    // The checked-in authored groove has three independent rational screw
+    // strips. Choose two edges on each, distributed over both cone shoulders.
+    // These are authored incidence identities, not repair-candidate discovery.
     fn requests() -> [FullSourceScrewCarrierRepair; 6] {
         [
-            (4438, 2174, 69),
-            (866, 2174, 783),
-            (3414, 467, 69),
-            (2651, 1504, 872),
-            (731, 467, 4378),
-            (3777, 1504, 783),
+            (438, 338, 18),
+            (443, 381, 25),
+            (450, 372, 45),
+            (538, 381, 254),
+            (549, 338, 283),
+            (554, 372, 290),
         ]
         .map(
             |(edge_id, strip_face_id, carrier_face_id)| FullSourceScrewCarrierRepair {
                 data_section: 0,
-                solid_id: 4570,
+                solid_id: 16,
                 edge_id,
                 strip_face_id,
                 carrier_face_id,
@@ -480,20 +480,149 @@ mod tests {
         )
     }
 
+    use std::collections::{BTreeMap, HashMap};
+    use step_p21::ast::{EntityInstance, Parameter};
+    use step_p21::graph::{entity_ref_value, simple_record_mut};
+    use step_schema_cad::{
+        CAD_WIRE,
+        ap214e3::automotive_design::attributes::{b_spline_curve, surface_curve, vertex_point},
+    };
+
+    fn authored_poles<'a>(
+        edge: StepEdge<'a>,
+        index: &HashMap<u64, usize>,
+    ) -> Result<(&'a [Parameter], super::super::SourceEdgeTopology)> {
+        let topology = source_edge_topology(edge, index)?;
+        let wrapper = &edge.entities[index[&topology.basis_curve_id]];
+        let curve = CAD_WIRE
+            .attribute(wrapper, surface_curve::CURVE_3D)
+            .and_then(entity_ref_value)
+            .context("authored three-dimensional screw curve")?;
+        let controls = CAD_WIRE
+            .attribute(
+                &edge.entities[index[&curve]],
+                b_spline_curve::CONTROL_POINTS_LIST,
+            )
+            .context("authored rational screw controls")?;
+        let Parameter::List(poles) = controls else {
+            bail!("authored screw control list")
+        };
+        ensure!(matches!(poles.len(), 5 | 9), "authored quartic span count");
+        Ok((poles, topology))
+    }
+
+    fn move_shared_junction(
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        moves: &mut BTreeMap<u64, f64>,
+    ) -> Result<()> {
+        // The negative control moves one fixed multi-use vertex and BOTH
+        // corresponding curve endpoints identically: neither curve merely
+        // ends short of its own vertex. The two 45-degree cones then miss
+        // the point by 10 microns in radius (10/sqrt(2) microns normally).
+        let junction = 590;
+        let junction_point = crate::step_entities::vertex_point(junction, entities, index)
+            .context("authored common screw junction")?;
+        for (id, at_start) in [(465, false), (468, true)] {
+            let (poles, topology) = authored_poles(StepEdge { id, entities }, index)?;
+            let endpoint = if at_start {
+                topology.start_vertex_id
+            } else {
+                topology.end_vertex_id
+            };
+            ensure!(
+                topology.curve_same_sense && endpoint == junction,
+                "authored shared endpoint changed"
+            );
+            let pole = if at_start {
+                poles.first()
+            } else {
+                poles.last()
+            };
+            let pole_id = pole
+                .and_then(entity_ref_value)
+                .context("authored common endpoint pole")?;
+            let xyz = crate::step_entities::cartesian_point(pole_id, entities, index)
+                .context("authored endpoint coordinates")?;
+            ensure!(
+                crate::math3::sub(xyz, junction_point)
+                    .iter()
+                    .all(|d| d.abs() < 1e-12),
+                "curve end and its vertex differ"
+            );
+            ensure!(
+                moves.insert(pole_id, 0.01).is_none(),
+                "unexpected shared endpoint pole"
+            );
+        }
+        let vertex = CAD_WIRE
+            .attribute(&entities[index[&junction]], vertex_point::VERTEX_GEOMETRY)
+            .and_then(entity_ref_value)
+            .context("authored junction representation")?;
+        ensure!(
+            moves.insert(vertex, 0.01).is_none(),
+            "unexpected source control alias"
+        );
+        Ok(())
+    }
+
+    fn translated_source() -> Result<String> {
+        let mut source = monstertruck_io::step::load::ParsedStepSource::parse(
+            crate::test_fixtures::SCREW_GROOVE,
+        )?;
+        let entities = &mut source.exchange.data[0].entities;
+        let index = build_index(entities);
+        let mut moves = BTreeMap::new();
+        // These private poles are neither endpoints nor carrier poles.
+        // Positive rational weights bound the full displacement by 400 nm.
+        for req in requests() {
+            let (poles, _) = authored_poles(
+                StepEdge {
+                    id: req.edge_id,
+                    entities,
+                },
+                &index,
+            )?;
+            for pole in &poles[1..poles.len() - 1] {
+                let id = entity_ref_value(pole).context("authored private pole ID")?;
+                ensure!(
+                    moves.insert(id, 0.0004).is_none(),
+                    "shared authored control pole"
+                );
+            }
+        }
+        move_shared_junction(entities, &index, &mut moves)?;
+        for (id, dz) in moves {
+            let r = simple_record_mut(&mut entities[index[&id]]).context("authored point")?;
+            ensure!(r.name == "CARTESIAN_POINT", "expected an authored point");
+            let Parameter::List(p) = &mut r.parameter else {
+                bail!("point fields")
+            };
+            let Some(Parameter::List(xyz)) = p.get_mut(1) else {
+                bail!("point coordinates")
+            };
+            let z = xyz.get_mut(2).context("third Cartesian coordinate")?;
+            *z = Parameter::Real(crate::step_entities::number(z).context("numeric z")? + dz);
+        }
+        crate::write_exchange(&source.exchange)
+    }
+
     #[test]
-    fn original_antenna_cone_intersections_have_bounded_direct_repairs() -> Result<()> {
+    fn authored_screw_cone_intersections_have_bounded_direct_repairs() -> Result<()> {
+        let source = translated_source()?;
+        let source = source.as_bytes();
         let requests = requests();
-        // Both edges terminate at #1144, which is outside the admissible
+        // Both edges terminate at the shared authored vertex #590, which is outside the admissible
         // intersection of the original screw strip and cone. The other
         // incident seam also needs repair; a fixed-vertex operation must refuse.
-        for (edge_id, carrier_face_id) in [(816, 1601), (1441, 69)] {
+        for (edge_id, carrier_face_id) in [(465, 81), (468, 88)] {
             let request = FullSourceScrewCarrierRepair {
                 edge_id,
-                strip_face_id: 1504,
+                strip_face_id: 338,
                 carrier_face_id,
                 ..requests[0]
             };
-            let refusal = heal_screw_carrier_step_document(SOURCE, &[request])
+            let refusal = heal_screw_carrier_step_document(source, &[request])
                 .expect_err("off-carrier shared vertex cannot be retained");
             assert!(
                 format!("{refusal:#}")
@@ -501,8 +630,8 @@ mod tests {
                 "unexpected refusal: {refusal:#}"
             );
         }
-        let result = heal_screw_carrier_step_document(SOURCE, &requests)?;
-        let original = monstertruck_io::step::load::ParsedStepSource::parse(SOURCE)?;
+        let result = heal_screw_carrier_step_document(source, &requests)?;
+        let original = monstertruck_io::step::load::ParsedStepSource::parse(source)?;
         let repaired =
             monstertruck_io::step::load::ParsedStepSource::parse(result.step.as_bytes())?;
         let new = &repaired.exchange.data[0].entities;

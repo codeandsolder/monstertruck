@@ -68,16 +68,19 @@ fn explicit_torus_seams_preserve_a_closed_nonplanar_mesh() -> anyhow::Result<()>
 #[test]
 fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::Result<()> {
     let source =
-        include_bytes!("../../step-redox/validation/fixtures/native_relief_blind_636f2bd5.step");
+        include_bytes!("../../step-redox/validation/fixtures/synthetic_major_cap_relief.step");
     let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
-    let imported = document.import_solid(0, 1673)?;
+    let imported = document.import_solid(0, 15)?;
     let shell = imported
         .solid
         .boundaries
         .first()
         .context("missing relief shell")?;
-    for (source_face, tolerances) in [(709, &[0.1, 0.01, 0.001][..]), (1584, &[0.001, 0.0001][..])]
-    {
+    for (source_face, tolerances) in [
+        (1256, &[0.1, 0.01, 0.001][..]),
+        (1304, &[0.1, 0.01, 0.001][..]),
+        (1310, &[0.001, 0.0001][..]),
+    ] {
         let face_index = imported
             .provenance
             .faces
@@ -110,8 +113,9 @@ fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::
                 })
                 .sum();
             assert!(area.is_finite() && area > 0.0);
-            if source_face == 709 {
-                // A half spherical cap, radius 0.125 and height 0.2.
+            if matches!(source_face, 1256 | 1304) {
+                // Distinct halves of an authored major cap, radius 0.125 mm,
+                // height 0.2 mm. Their shared 3-D meridians do not move.
                 // Its native wire encloses the parameter pole. A seam
                 // chord that replaces the material patch misses this area.
                 let expected = std::f64::consts::PI * 0.125 * 0.2;
@@ -287,32 +291,33 @@ fn stepped_cylinder_winding_cut_preserves_axial_native_edge() -> anyhow::Result<
 
 #[test]
 fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Result<()> {
-    let source = include_bytes!("../../step-redox/validation/fixtures/production_radial_slot.step");
+    let source =
+        include_bytes!("../../step-redox/validation/fixtures/synthetic_remote_half_cones.step");
     let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
-    let imported = document.import_solid(0, 15_385)?;
+    let imported = document.import_solid(0, 15)?;
     let shell = imported
         .solid
         .boundaries
         .first()
         .context("missing radial-slot shell")?;
+    // Circular barrel plus its two cones; independent of the import/mesh.
+    let expected_volume = std::f64::consts::PI
+        * (0.5_f64.powi(2) * 9.5 + (0.5_f64.powi(2) * 0.3 + 0.35_f64.powi(2) * 0.21) / 3.0);
     // Both authored half-cones have an apex outside the nominal generator
     // interval and a negative-X rim. Test actual facet geometry, not merely
     // whether the seam and apex positions happen to stitch.
-    let caps = [
-        (140_138, 0.4699_f64, 0.282_344_404_881_049_f64),
-        (143_281, 0.3302_f64, 0.198_404_176_402_884_f64),
-    ]
-    .into_iter()
-    .map(|(source_face, radius, height)| {
-        let index = imported
-            .provenance
-            .faces
-            .iter()
-            .position(|face| face.source.face_surface_id == Some(source_face))
-            .context("missing half-conical cap")?;
-        Ok((source_face, index, radius, height))
-    })
-    .collect::<anyhow::Result<Vec<_>>>()?;
+    let caps = [(3088, 0.5_f64, 0.3_f64), (3123, 0.35_f64, 0.21_f64)]
+        .into_iter()
+        .map(|(source_face, radius, height)| {
+            let index = imported
+                .provenance
+                .faces
+                .iter()
+                .position(|face| face.source.face_surface_id == Some(source_face))
+                .context("missing half-conical cap")?;
+            Ok((source_face, index, radius, height))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     for tolerance in [0.1, 0.01, 0.001] {
         for mode in [
             TessellationPrimitiveMode::Triangles,
@@ -366,7 +371,7 @@ fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Re
                     settings()
                 );
                 assert!(
-                    (stitched.volume().abs() - 7.60).abs() < 0.8,
+                    (stitched.volume().abs() - expected_volume).abs() < 0.8,
                     "{}",
                     settings()
                 );
@@ -404,9 +409,7 @@ fn assert_half_cone_geometry(
         .map(|tri| {
             let [a, b, c] = tri.map(|v| cap.positions()[v.pos]);
             assert!(
-                [a, b, c]
-                    .into_iter()
-                    .all(|p| p.x <= 59.384_373_707_781_975 + KERNEL_EPSILON),
+                [a, b, c].into_iter().all(|p| p.x <= KERNEL_EPSILON),
                 "opposite half-cone #{source_face}: {settings}"
             );
             0.5 * (b - a).cross(&(c - a)).norm()

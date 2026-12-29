@@ -135,9 +135,6 @@ pub(crate) fn detect_one_revolved_round_tail(
     let solid_id = solid.solid_id();
     let tolerance_mm = solid.recovery_tolerance_mm();
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    if face_ids.len() < 8 {
-        return None;
-    }
 
     let mut cylinders = Vec::<CylinderRun>::new();
     let mut tori = Vec::<TorusBend>::new();
@@ -248,7 +245,9 @@ pub(crate) fn detect_one_revolved_round_tail(
                     if translation_len <= 0.0 {
                         continue;
                     }
-                    let translation_dir = normalize(translation, NORMALIZE_MIN)?;
+                    let Some(translation_dir) = normalize(translation, NORMALIZE_MIN) else {
+                        continue;
+                    };
                     if dot(translation_dir, bend_exit_tangent)
                         < 1.0 - DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_tangent_cosine
                     {
@@ -283,39 +282,51 @@ pub(crate) fn detect_one_revolved_round_tail(
                     {
                         continue;
                     }
-                    prove_cylinder_between_points(
+                    if prove_cylinder_between_points(
                         outgoing,
                         bend_end_mm,
                         sphere.center_mm,
                         radius,
                         solid,
                         tolerance_mm,
-                    )?;
-                    prove_hemispherical_end(sphere, outgoing, solid, tolerance_mm)?;
+                    )
+                    .is_none()
+                    {
+                        continue;
+                    }
+                    let Some(end_fit_mm) =
+                        prove_hemispherical_end(sphere, outgoing, solid, tolerance_mm)
+                    else {
+                        continue;
+                    };
 
                     let path_start_mm = interface_mm;
 
                     let profile_x_axis = bend.axis;
-                    let profile_y_axis =
-                        normalize(cross(path_tangent, profile_x_axis), NORMALIZE_MIN)?;
+                    let Some(profile_y_axis) =
+                        normalize(cross(path_tangent, profile_x_axis), NORMALIZE_MIN)
+                    else {
+                        continue;
+                    };
                     if dot(cross(profile_x_axis, profile_y_axis), path_tangent)
                         < 1.0 - DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_tangent_cosine
                     {
                         continue;
                     }
-                    let max_residual_mm = head.max_residual_mm.max(
-                        (distance(interface_mm, bend.center_mm) - bend.major_radius_mm)
-                            .abs()
-                            .max(
-                                (distance(bend_end_mm, bend.center_mm) - bend.major_radius_mm)
-                                    .abs(),
-                            )
-                            .max(point_to_unit_line_distance(
-                                sphere.center_mm,
-                                outgoing.origin_mm,
-                                outgoing.direction,
-                            )),
-                    );
+                    let max_residual_mm =
+                        head.max_residual_mm.max(span.residual).max(end_fit_mm).max(
+                            (distance(interface_mm, bend.center_mm) - bend.major_radius_mm)
+                                .abs()
+                                .max(
+                                    (distance(bend_end_mm, bend.center_mm) - bend.major_radius_mm)
+                                        .abs(),
+                                )
+                                .max(point_to_unit_line_distance(
+                                    sphere.center_mm,
+                                    outgoing.origin_mm,
+                                    outgoing.direction,
+                                )),
+                        );
                     if max_residual_mm > tolerance_mm {
                         continue;
                     }
@@ -349,7 +360,7 @@ fn prove_hemispherical_end(
     run: &CylinderRun,
     solid: &ReducedSolid,
     tolerance_mm: f64,
-) -> Option<()> {
+) -> Option<f64> {
     if !near(sphere.radius_mm, run.radius_mm, tolerance_mm) {
         return None;
     }
@@ -393,23 +404,15 @@ fn prove_hemispherical_end(
     {
         return None;
     }
-    boundary
-        .iter()
-        .all(|edge| {
-            let CurveSupport::Circle(circle) = edge.support else {
-                return false;
-            };
-            near(circle.radius_mm, sphere.radius_mm, tolerance_mm)
-                && distance(circle.center_mm, sphere.center_mm) <= tolerance_mm
-                && 1.0
-                    - dot(
-                        normalize(circle.normal, NORMALIZE_MIN).unwrap_or([0.0; 3]),
-                        run.direction,
-                    )
-                    .abs()
-                    <= DIR_TOL
-        })
-        .then_some(())
+    let rim = crate::circular_edges::certify_circular_ring(boundary, tolerance_mm)?;
+    let circle = rim.circle;
+    if !near(circle.radius_mm, sphere.radius_mm, tolerance_mm)
+        || distance(circle.center_mm, sphere.center_mm) > tolerance_mm
+        || 1.0 - dot(normalize(circle.normal, NORMALIZE_MIN)?, run.direction).abs() > DIR_TOL
+    {
+        return None;
+    }
+    Some(rim.max_curve_deviation_mm)
 }
 
 fn prove_cylinder_between_points(

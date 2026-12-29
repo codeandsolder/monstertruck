@@ -1,282 +1,119 @@
 use monstertruck_mesh::*;
 
-fn resource_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../resources/obj")
-        .join(name)
-}
-
-fn read_resource(name: &str) -> Option<Vec<u8>> {
-    let path = resource_path(name);
-    std::fs::read(path).ok()
-}
+// A small closed pentagonal prism, authored directly as OBJ text. Each
+// face encoding and every attribute index is chosen independently of the
+// reader and writer, including mixed optional attributes within a face.
+const PRISM_OBJ: &[u8] = b"# authored pentagonal prism
+v -0.25 -0.5 0
+v 1.75 -0.5 0
+v 2.25 0.5 0
+v 0.75 1.5 0
+v -0.25 0.5 0
+v -0.25 -0.5 1.25
+v 1.75 -0.5 1.25
+v 2.25 0.5 1.25
+v 0.75 1.5 1.25
+v -0.25 0.5 1.25
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0.5 1
+vt 0 1
+vn 0 0 1
+vn 0.8944271909999159 -0.4472135954999579 0
+vn 0.5547001962252291 0.8320502943378437 0
+g bottom
+f 5 4 3 2 1
+g top
+f 6/1/1 7/2/1 8/3/1 9/4/1 10/5/1
+g sides
+f 1/1 2/2 7/3 6/5
+f 2//2 3//2 8//2 7//2
+f 3/2/3 4//3 9/4 8
+f 4 5 10 9
+f 5 1 6 # split side
+f 5 6 10
+";
 
 #[test]
-fn position_obj_ioi_test() {
-    let Some(data) = read_resource("teapot.obj") else {
-        eprintln!("skipping: teapot.obj not found");
-        return;
+fn authored_obj_prism_preserves_all_face_and_attribute_encodings() -> anyhow::Result<()> {
+    let attributes = StandardAttributes {
+        positions: vec![
+            Point3::new(-0.25, -0.5, 0.),
+            Point3::new(1.75, -0.5, 0.),
+            Point3::new(2.25, 0.5, 0.),
+            Point3::new(0.75, 1.5, 0.),
+            Point3::new(-0.25, 0.5, 0.),
+            Point3::new(-0.25, -0.5, 1.25),
+            Point3::new(1.75, -0.5, 1.25),
+            Point3::new(2.25, 0.5, 1.25),
+            Point3::new(0.75, 1.5, 1.25),
+            Point3::new(-0.25, 0.5, 1.25),
+        ],
+        uv_coords: vec![
+            Vector2::new(0., 0.),
+            Vector2::new(1., 0.),
+            Vector2::new(1., 1.),
+            Vector2::new(0.5, 1.),
+            Vector2::new(0., 1.),
+        ],
+        normals: vec![
+            Vector3::new(0., 0., 1.),
+            Vector3::new(0.894_427_190_999_915_9, -0.447_213_595_499_957_9, 0.),
+            Vector3::new(0.554_700_196_225_229_1, 0.832_050_294_337_843_7, 0.),
+        ],
     };
-    let read_mesh0 = obj::read(data.as_slice()).unwrap();
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&read_mesh0, &mut gened_obj).unwrap();
-    let read_mesh1 = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(read_mesh0, read_mesh1);
-}
-
-#[test]
-fn withtexcoord_obj_ioi_test() {
-    let Some(data) = read_resource("skull-with-texcoord.obj") else {
-        eprintln!("skipping: skull-with-texcoord.obj not found");
-        return;
-    };
-    let read_mesh0 = obj::read(data.as_slice()).unwrap();
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&read_mesh0, &mut gened_obj).unwrap();
-    let read_mesh1 = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(read_mesh0, read_mesh1);
-}
-
-#[test]
-fn withnormals_obj_ioi_test() {
-    let Some(data) = read_resource("teapot-with-normals.obj") else {
-        eprintln!("skipping: teapot-with-normals.obj not found");
-        return;
-    };
-    let read_mesh0 = obj::read(data.as_slice()).unwrap();
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&read_mesh0, &mut gened_obj).unwrap();
-    let read_mesh1 = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(read_mesh0, read_mesh1);
-}
-
-#[test]
-fn complete_obj_ioi_test() {
-    let Some(data) = read_resource("pony-complete.obj") else {
-        eprintln!("skipping: pony-complete.obj not found");
-        return;
-    };
-    let read_mesh0 = obj::read(data.as_slice()).unwrap();
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&read_mesh0, &mut gened_obj).unwrap();
-    let read_mesh1 = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(read_mesh0, read_mesh1);
-}
-
-mod cube {
-    use super::*;
-    pub const POSITIONS: [Point3; 8] = [
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(0.0, 1.0, 0.0),
-        Point3::new(0.0, 0.0, 1.0),
-        Point3::new(1.0, 1.0, 0.0),
-        Point3::new(1.0, 0.0, 1.0),
-        Point3::new(0.0, 1.0, 1.0),
-        Point3::new(1.0, 1.0, 1.0),
-    ];
-
-    pub const UV_COORDS: [Vector2; 4] = [
-        Vector2::new(0.0, 0.0),
-        Vector2::new(1.0, 0.0),
-        Vector2::new(0.0, 1.0),
-        Vector2::new(1.0, 1.0),
-    ];
-
-    pub const NORMALS: [Vector3; 6] = [
-        Vector3::new(1.0, 0.0, 0.0),
-        Vector3::new(0.0, 1.0, 0.0),
-        Vector3::new(0.0, 0.0, 1.0),
-        Vector3::new(-1.0, 0.0, 0.0),
-        Vector3::new(0.0, -1.0, 0.0),
-        Vector3::new(0.0, 0.0, -1.0),
-    ];
-}
-
-#[test]
-fn positions_obj_oi_test() {
-    let faces = Faces::from_iter(&[
-        [(0, None, None), (1, None, None), (2, None, None)].as_ref(),
-        &[(4, None, None), (2, None, None), (1, None, None)],
-        &[(1, None, None), (0, None, None), (3, None, None)],
-        &[(1, None, None), (3, None, None), (5, None, None)],
-        &[
-            (1, None, None),
-            (5, None, None),
+    let faces = Faces::from_iter([
+        [
             (4, None, None),
-            (7, None, None),
-        ],
-        &[(2, None, None), (4, None, None), (7, None, None)],
-        &[(2, None, None), (7, None, None), (6, None, None)],
-        &[
-            (0, None, None),
-            (2, None, None),
-            (6, None, None),
             (3, None, None),
-        ],
-        &[(3, None, None), (6, None, None), (7, None, None)],
-        &[(3, None, None), (7, None, None), (5, None, None)],
-    ]);
-    let mesh = PolygonMesh::new(
-        StandardAttributes {
-            positions: cube::POSITIONS.to_vec(),
-            ..Default::default()
-        },
-        faces,
-    )
-    .expect("test mesh is valid");
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&mesh, &mut gened_obj).unwrap();
-    let read_mesh = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(mesh, read_mesh);
-}
-
-#[test]
-fn withtexcoords_obj_oi_test() {
-    let faces = Faces::from_iter(&[
-        [(0, Some(0), None), (1, Some(1), None), (2, Some(2), None)].as_ref(),
-        &[(4, Some(3), None), (2, Some(2), None), (1, Some(1), None)],
-        &[(1, Some(0), None), (0, Some(1), None), (3, Some(2), None)],
-        &[(1, Some(3), None), (3, Some(2), None), (5, Some(1), None)],
+            (2, None, None),
+            (1, None, None),
+            (0, None, None),
+        ]
+        .as_slice(),
         &[
-            (1, Some(0), None),
-            (5, Some(1), None),
-            (4, Some(2), None),
-            (7, Some(1), None),
+            (5, Some(0), Some(0)),
+            (6, Some(1), Some(0)),
+            (7, Some(2), Some(0)),
+            (8, Some(3), Some(0)),
+            (9, Some(4), Some(0)),
         ],
-        &[(2, Some(0), None), (4, Some(1), None), (7, Some(2), None)],
-        &[(2, Some(3), None), (7, Some(2), None), (6, Some(1), None)],
         &[
             (0, Some(0), None),
-            (2, Some(1), None),
+            (1, Some(1), None),
             (6, Some(2), None),
-            (3, Some(1), None),
-        ],
-        &[(3, Some(0), None), (6, Some(1), None), (7, Some(2), None)],
-        &[(3, Some(3), None), (7, Some(2), None), (5, Some(1), None)],
-    ]);
-    let mesh = PolygonMesh::new(
-        StandardAttributes {
-            positions: cube::POSITIONS.to_vec(),
-            uv_coords: cube::UV_COORDS.to_vec(),
-            ..Default::default()
-        },
-        faces,
-    )
-    .expect("test mesh is valid");
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&mesh, &mut gened_obj).unwrap();
-    let read_mesh = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(mesh, read_mesh);
-}
-
-#[test]
-fn withnormals_obj_oi_test() {
-    let faces = Faces::from_iter(&[
-        [(0, None, Some(5)), (1, None, Some(5)), (2, None, Some(5))].as_ref(),
-        &[(4, None, Some(5)), (2, None, Some(5)), (1, None, Some(5))],
-        &[(1, None, Some(4)), (0, None, Some(4)), (3, None, Some(4))],
-        &[(1, None, Some(4)), (3, None, Some(4)), (5, None, Some(4))],
-        &[
-            (1, None, Some(0)),
-            (5, None, Some(0)),
-            (4, None, Some(0)),
-            (7, None, Some(0)),
-        ],
-        &[(2, None, Some(1)), (4, None, Some(1)), (7, None, Some(1))],
-        &[(2, None, Some(1)), (7, None, Some(1)), (6, None, Some(1))],
-        &[
-            (0, None, Some(3)),
-            (2, None, Some(3)),
-            (6, None, Some(3)),
-            (3, None, Some(3)),
-        ],
-        &[(3, None, Some(2)), (6, None, Some(2)), (7, None, Some(2))],
-        &[(3, None, Some(2)), (7, None, Some(2)), (5, None, Some(2))],
-    ]);
-    let mesh = PolygonMesh::new(
-        StandardAttributes {
-            positions: cube::POSITIONS.to_vec(),
-            normals: cube::NORMALS.to_vec(),
-            ..Default::default()
-        },
-        faces,
-    )
-    .expect("test mesh is valid");
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&mesh, &mut gened_obj).unwrap();
-    let read_mesh = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(mesh, read_mesh);
-}
-
-#[test]
-fn incomplete_obj_oi_test() {
-    let faces = Faces::from_iter(&[
-        [
-            (0, Some(0), Some(5)),
-            (1, Some(1), Some(5)),
-            (2, Some(2), Some(5)),
-        ]
-        .as_ref(),
-        &[
-            (4, Some(3), Some(5)),
-            (2, Some(2), Some(5)),
-            (1, Some(1), Some(5)),
+            (5, Some(4), None),
         ],
         &[
-            (1, Some(0), Some(4)),
-            (0, None, Some(4)),
-            (3, Some(2), Some(4)),
+            (1, None, Some(1)),
+            (2, None, Some(1)),
+            (7, None, Some(1)),
+            (6, None, Some(1)),
         ],
         &[
-            (1, Some(3), Some(4)),
-            (3, Some(2), Some(4)),
-            (5, None, Some(4)),
-        ],
-        &[
-            (1, Some(0), None),
-            (5, Some(1), Some(0)),
-            (4, Some(2), Some(0)),
-            (7, Some(1), Some(0)),
-        ],
-        &[
-            (2, Some(3), Some(1)),
-            (7, Some(2), Some(1)),
-            (6, Some(1), Some(1)),
-            (0, Some(0), Some(3)),
-            (2, None, None),
-        ],
-        &[
-            (0, Some(3), Some(3)),
-            (6, Some(2), Some(3)),
-            (3, Some(1), Some(3)),
-        ],
-        &[
+            (2, Some(1), Some(2)),
             (3, None, Some(2)),
-            (6, Some(1), Some(2)),
-            (7, Some(2), Some(2)),
-            (0, None, None),
-            (1, Some(0), Some(4)),
+            (8, Some(3), None),
+            (7, None, None),
         ],
         &[
-            (3, Some(3), Some(2)),
-            (7, Some(2), Some(2)),
-            (5, Some(1), Some(2)),
+            (3, None, None),
+            (4, None, None),
+            (9, None, None),
+            (8, None, None),
         ],
+        &[(4, None, None), (0, None, None), (5, None, None)],
+        &[(4, None, None), (5, None, None), (9, None, None)],
     ]);
-    let mesh = PolygonMesh::new(
-        StandardAttributes {
-            positions: cube::POSITIONS.to_vec(),
-            uv_coords: cube::UV_COORDS.to_vec(),
-            normals: cube::NORMALS.to_vec(),
-        },
-        faces,
-    )
-    .expect("test mesh is valid");
-    let mut gened_obj: Vec<u8> = Vec::new();
-    obj::write(&mesh, &mut gened_obj).unwrap();
-    let read_mesh = obj::read(AsRef::<[u8]>::as_ref(&gened_obj)).unwrap();
-    assert_eq!(mesh, read_mesh);
+    let expected = PolygonMesh::new(attributes, faces)?;
+    let source = obj::read(PRISM_OBJ)?;
+    assert_eq!(source, expected);
+
+    let mut serialized = Vec::new();
+    obj::write(&expected, &mut serialized)?;
+    assert_eq!(obj::read(serialized.as_slice())?, expected);
+    Ok(())
 }
 
 #[test]

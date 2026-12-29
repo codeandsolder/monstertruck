@@ -284,13 +284,10 @@ mod tests {
     use monstertruck_io::step::load::EdgeCurveHolder;
     use step_p21::tables::EntityTable;
 
-    const SOURCE: &[u8] =
-        include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
-
-    fn request(edge_id: u64) -> FullSourceCylinderRepair {
+    fn request(solid_id: u64, edge_id: u64) -> FullSourceCylinderRepair {
         FullSourceCylinderRepair {
             data_section: 0,
-            solid_id: 171,
+            solid_id,
             edge_id,
             endpoint_tolerance_mm: 1e-8,
             target_gap_mm: 1e-9,
@@ -302,14 +299,15 @@ mod tests {
 
     #[test]
     fn explicit_displacement_budget_rejects_excessive_or_invalid_repair() -> Result<()> {
-        // Both actual repairs fit a 400 nm allowance. Edge 1049 cannot fit
-        // 100 nm (even its independently measured lower bound exceeds it).
+        let authored = crate::test_fixtures::authored_cylinder_disagreement()?;
+        // Negative control: the tilted and radially distorted intersection
+        // does not satisfy a 100 nm budget; 400 nm is tested separately.
         for budget in [0.000_1, 0.0, f64::NAN, f64::INFINITY] {
             let request = FullSourceCylinderRepair {
                 max_source_displacement_mm: budget,
-                ..request(1049)
+                ..request(authored.solid_id, authored.edges[0])
             };
-            let result = heal_cylinder_step_document(SOURCE, &[request]);
+            let result = heal_cylinder_step_document(authored.source.as_bytes(), &[request]);
             let Err(error) = result else {
                 bail!("invalid displacement budget admitted")
             };
@@ -320,9 +318,15 @@ mod tests {
 
     #[test]
     fn original_cylinder_faces_and_directed_topology_survive_repaired_step() -> Result<()> {
-        let original = ParsedStepSource::parse(SOURCE)?
+        let authored = crate::test_fixtures::authored_cylinder_disagreement()?;
+        let solid_id = authored.solid_id;
+        let bytes = authored.source.as_bytes();
+        let original = ParsedStepSource::parse(bytes)?
             .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
-        let revised = heal_cylinder_step_document(SOURCE, &[request(1049), request(1063)])?;
+        let revised = heal_cylinder_step_document(
+            bytes,
+            &authored.edges.map(|edge| request(solid_id, edge)),
+        )?;
         let parsed = ParsedStepSource::parse(revised.step.as_bytes())?
             .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let source = &original.exchange().data[0].entities;
@@ -331,7 +335,7 @@ mod tests {
         for entity in source {
             let id = entity_id(entity);
             let other = &target[index[&id]];
-            if id != 1049 && id != 1063 {
+            if !authored.edges.contains(&id) {
                 assert_eq!(entity, other, "source entity #{id} was altered");
             }
         }
@@ -355,7 +359,7 @@ mod tests {
                     table, edge,
                 )?;
             assert_eq!(holder.same_sense, repair.original.source_curve_same_sense);
-            let request = request(edge);
+            let request = request(solid_id, edge);
             let candidate = propose_cylinder_intersection_healing(CylinderHealingRequest {
                 solid_id: request.solid_id,
                 source: StepEdge {
@@ -397,21 +401,22 @@ mod tests {
                 repair.leader_error_upper_mm
             );
         }
-        let proof = crate::boundary_proof::compare_analytic_boundaries(171, target, 171, target);
+        let proof =
+            crate::boundary_proof::compare_analytic_boundaries(solid_id, target, solid_id, target);
         assert!(
             proof.equivalent,
             "healed self proof: {:?}",
             proof.first.reason
         );
         let original_proof =
-            crate::boundary_proof::compare_analytic_boundaries(171, source, 171, target);
+            crate::boundary_proof::compare_analytic_boundaries(solid_id, source, solid_id, target);
         // The independently bounded source-to-leader deviations above exceed
         // the exporter declaration but are below the engineering recovery
         // allowance. They do not constitute a different physical boundary.
         assert!(original_proof.equivalent);
         assert!(original_proof.first.supported);
-        let initial = original.import_solid(0, 171)?;
-        let healed = parsed.import_solid(0, 171)?;
+        let initial = original.import_solid(0, solid_id)?;
+        let healed = parsed.import_solid(0, solid_id)?;
         assert_eq!(initial.provenance, healed.provenance);
         assert_eq!(initial.shell_reports, healed.shell_reports);
         Ok(())

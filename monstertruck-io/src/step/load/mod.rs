@@ -210,6 +210,23 @@ pub struct Table {
     pub entity_report: EntityLoadReport,
 }
 
+#[derive(Clone, Copy)]
+enum OrientedKind {
+    Edge,
+    Face,
+    OpenShell,
+    ClosedShell,
+}
+
+fn insert_decoded<'de, T: Deserialize<'de>>(
+    table: &mut HashMap<u64, T>,
+    id: u64,
+    source: impl serde::Deserializer<'de, Error = step_p21::error::Error>,
+) -> step_p21::error::Result<()> {
+    table.insert(id, T::deserialize(source)?);
+    Ok(())
+}
+
 impl Table {
     /// Record an entity instance the pass is about to swallow, then drop it.
     ///
@@ -264,437 +281,354 @@ impl Table {
         );
     }
 
-    fn push_simple_primitives(
+    // Route a simple entity once. Ordinary holders use one common insertion
+    // path; entities with CAD-specific projections keep named handlers.
+    fn push_simple_instance(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         record: &Record,
-    ) -> step_p21::error::Result<bool> {
+    ) -> step_p21::error::Result<()> {
         match record.name.as_str() {
-            "CARTESIAN_POINT" => {
-                self.cartesian_point
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "DIRECTION" => {
-                self.direction.insert(id, Deserialize::deserialize(record)?);
-            }
-            "VECTOR" => {
-                self.vector.insert(id, Deserialize::deserialize(record)?);
-            }
-            "PLACEMENT" => {
-                self.placement.insert(id, Deserialize::deserialize(record)?);
-            }
-            "AXIS1_PLACEMENT" => {
-                self.axis1_placement
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
+            "CARTESIAN_POINT" => insert_decoded(&mut self.cartesian_point, id, record),
+            "DIRECTION" => insert_decoded(&mut self.direction, id, record),
+            "VECTOR" => insert_decoded(&mut self.vector, id, record),
+            "PLACEMENT" => insert_decoded(&mut self.placement, id, record),
+            "AXIS1_PLACEMENT" => insert_decoded(&mut self.axis1_placement, id, &record.parameter),
             "AXIS2_PLACEMENT_2D" => {
-                self.axis2_placement_2d
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.axis2_placement_2d, id, &record.parameter)
             }
             "AXIS2_PLACEMENT_3D" => {
-                self.axis2_placement_3d
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.axis2_placement_3d, id, &record.parameter)
             }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn push_simple_curves(&mut self, id: u64, record: &Record) -> step_p21::error::Result<bool> {
-        match record.name.as_str() {
-            "LINE" => {
-                self.line
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "POLYLINE" => {
-                self.polyline.insert(id, Deserialize::deserialize(record)?);
-            }
+            "LINE" => insert_decoded(&mut self.line, id, &record.parameter),
+            "POLYLINE" => insert_decoded(&mut self.polyline, id, record),
             "B_SPLINE_CURVE_WITH_KNOTS" => {
-                self.b_spline_curve_with_knots
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.b_spline_curve_with_knots, id, &record.parameter)
             }
-            "BEZIER_CURVE" => {
-                self.bezier_curve
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "QUASI_UNIFORM_CURVE" => {
-                self.quasi_uniform_curve
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "UNIFORM_CURVE" => {
-                self.uniform_curve
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "CIRCLE" => {
-                self.circle.insert(id, Deserialize::deserialize(record)?);
-            }
-            "ELLIPSE" => {
-                self.ellipse.insert(id, Deserialize::deserialize(record)?);
-            }
-            "HYPERBOLA" => {
-                self.hyperbola.insert(id, Deserialize::deserialize(record)?);
-            }
-            "PARABOLA" => {
-                self.parabola.insert(id, Deserialize::deserialize(record)?);
-            }
-            "PCURVE" => {
-                self.pcurve.insert(id, Deserialize::deserialize(record)?);
-            }
-            "SURFACE_CURVE" => {
-                let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
-                self.surface_curve.insert(
-                    id,
-                    curve.into_holder(step_types::SurfaceCurveEntityKind::Surface),
-                );
-            }
-            "SEAM_CURVE" => {
-                let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
-                self.surface_curve.insert(
-                    id,
-                    curve.into_holder(step_types::SurfaceCurveEntityKind::Seam),
-                );
-            }
-            "INTERSECTION_CURVE" => {
-                let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
-                self.surface_curve.insert(
-                    id,
-                    curve.into_holder(step_types::SurfaceCurveEntityKind::Intersection),
-                );
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn push_simple_surfaces(&mut self, id: u64, record: &Record) -> step_p21::error::Result<bool> {
-        match record.name.as_str() {
-            "PLANE" => {
-                self.plane.insert(id, Deserialize::deserialize(record)?);
-            }
-            "SPHERICAL_SURFACE" => {
-                self.spherical_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "CYLINDRICAL_SURFACE" => {
-                self.cylindrical_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "TOROIDAL_SURFACE" => {
-                self.toroidal_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            // A distinct entity, not a spelling of the above: it carries a
-            // fifth attribute (`select_outer`) and its own WHERE rule
-            // (`major_radius < minor_radius`). Without this arm the record
-            // fell into `opaque` and every face on it could only be refused as
-            // `Lookup failed for #<id>`, naming neither class nor reason --
-            // 253 corpus faces (spec 011 T1).
+            "BEZIER_CURVE" => insert_decoded(&mut self.bezier_curve, id, record),
+            "QUASI_UNIFORM_CURVE" => insert_decoded(&mut self.quasi_uniform_curve, id, record),
+            "UNIFORM_CURVE" => insert_decoded(&mut self.uniform_curve, id, record),
+            "CIRCLE" => insert_decoded(&mut self.circle, id, record),
+            "ELLIPSE" => insert_decoded(&mut self.ellipse, id, record),
+            "HYPERBOLA" => insert_decoded(&mut self.hyperbola, id, record),
+            "PARABOLA" => insert_decoded(&mut self.parabola, id, record),
+            "PCURVE" => insert_decoded(&mut self.pcurve, id, record),
+            "PLANE" => insert_decoded(&mut self.plane, id, record),
+            "SPHERICAL_SURFACE" => insert_decoded(&mut self.spherical_surface, id, record),
+            "CYLINDRICAL_SURFACE" => insert_decoded(&mut self.cylindrical_surface, id, record),
+            "TOROIDAL_SURFACE" => insert_decoded(&mut self.toroidal_surface, id, record),
+            // A distinct five-attribute toroid; not interchangeable with TOROIDAL_SURFACE.
             "DEGENERATE_TOROIDAL_SURFACE" => {
-                self.degenerate_toroidal_surface
-                    .insert(id, Deserialize::deserialize(record)?);
+                insert_decoded(&mut self.degenerate_toroidal_surface, id, record)
             }
-            "CONICAL_SURFACE" => {
-                self.conical_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
+            "CONICAL_SURFACE" => insert_decoded(&mut self.conical_surface, id, record),
             "B_SPLINE_SURFACE_WITH_KNOTS" => {
-                self.b_spline_surface_with_knots
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.b_spline_surface_with_knots, id, &record.parameter)
             }
-            "UNIFORM_SURFACE" => {
-                self.uniform_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "QUASI_UNIFORM_SURFACE" => {
-                self.quasi_uniform_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "BEZIER_SURFACE" => {
-                self.bezier_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
+            "UNIFORM_SURFACE" => insert_decoded(&mut self.uniform_surface, id, record),
+            "QUASI_UNIFORM_SURFACE" => insert_decoded(&mut self.quasi_uniform_surface, id, record),
+            "BEZIER_SURFACE" => insert_decoded(&mut self.bezier_surface, id, record),
             "SURFACE_OF_LINEAR_EXTRUSION" => {
-                self.surface_of_linear_extrusion
-                    .insert(id, Deserialize::deserialize(record)?);
+                insert_decoded(&mut self.surface_of_linear_extrusion, id, record)
             }
-            "SURFACE_OF_REVOLUTION" => {
-                self.surface_of_revolution
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-
-            _ => return Ok(false),
+            "SURFACE_OF_REVOLUTION" => insert_decoded(&mut self.surface_of_revolution, id, record),
+            _ => self.push_topology_or_product_instance(id, instance, record),
         }
-        Ok(true)
     }
 
-    fn push_simple_topology(&mut self, id: u64, record: &Record) -> step_p21::error::Result<bool> {
-        match record.name.as_str() {
-            "VERTEX_POINT" => {
-                self.vertex_point
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "EDGE_CURVE" => {
-                self.edge_curve
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "ORIENTED_EDGE" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() == 5
-                {
-                    self.oriented_edge.insert(
-                        id,
-                        OrientedEdgeHolder {
-                            label: Deserialize::deserialize(&params[0])?,
-                            edge_element: Deserialize::deserialize(&params[3])?,
-                            orientation: Deserialize::deserialize(&params[4])?,
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(
-                        "ORIENTED_EDGE",
-                        id,
-                        "a list of 5",
-                        &record.parameter,
-                    );
-                }
-            }
-            "EDGE_LOOP" => {
-                self.edge_loop.insert(id, Deserialize::deserialize(record)?);
-            }
-            // A `loop` subtype with no edges at all -- the point boundary at a
-            // cone apex, a sphere pole, or a stand-in for the closed torus.
-            // Without this arm the record fell into `opaque` and the WIRE that
-            // referenced it was discarded by a `filter_map` with no error and
-            // no message: the only truly silent drop the spec 011 Phase 0
-            // census found, and it bit four in-repo fixtures
-            // (`boxy-with-surfacetex.step` lost 10 of 160 wires). The arm does
-            // not make the loop representable; it makes the loss reportable.
-            "VERTEX_LOOP" => {
-                self.vertex_loop
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "FACE_BOUND" => {
-                self.face_bound
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "FACE_OUTER_BOUND" => {
-                self.face_bound
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "FACE_SURFACE" => {
-                self.face_surface
-                    .insert(id, Deserialize::deserialize(record)?);
-            }
-            "ADVANCED_FACE" => {
-                self.face_surface
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "ORIENTED_FACE" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() == 4
-                {
-                    self.oriented_face.insert(
-                        id,
-                        OrientedFaceHolder {
-                            label: Deserialize::deserialize(&params[0])?,
-                            face_element: Deserialize::deserialize(&params[2])?,
-                            orientation: Deserialize::deserialize(&params[3])?,
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(
-                        "ORIENTED_FACE",
-                        id,
-                        "a list of 4",
-                        &record.parameter,
-                    );
-                }
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn push_simple_shells(&mut self, id: u64, record: &Record) -> step_p21::error::Result<bool> {
-        match record.name.as_str() {
-            "OPEN_SHELL" | "CLOSED_SHELL" => {
-                self.shell
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            // Both oriented shell subtypes have identical STEP attributes. Keep
-            // the original subtype name in diagnostics on malformed records.
-            "ORIENTED_OPEN_SHELL" | "ORIENTED_CLOSED_SHELL" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() == 4
-                {
-                    self.oriented_shell.insert(
-                        id,
-                        OrientedShellHolder {
-                            label: Deserialize::deserialize(&params[0])?,
-                            shell_element: Deserialize::deserialize(&params[2])?,
-                            orientation: Deserialize::deserialize(&params[3])?,
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(&record.name, id, "a list of 4", &record.parameter);
-                }
-            }
-            "SHELL_BASED_SURFACE_MODEL" => {
-                self.shell_based_surface_model
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "MANIFOLD_SOLID_BREP" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() == 2
-                {
-                    self.manifold_solid_brep.insert(
-                        id,
-                        ManifoldSolidBrepHolder {
-                            label: Deserialize::deserialize(&params[0])?,
-                            outer: Deserialize::deserialize(&params[1])?,
-                            voids: Vec::new(),
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(
-                        "MANIFOLD_SOLID_BREP",
-                        id,
-                        "a list of 2",
-                        &record.parameter,
-                    );
-                }
-            }
-            "BREP_WITH_VOIDS" => {
-                self.manifold_solid_brep
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn push_simple_representations(
+    fn push_topology_or_product_instance(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         record: &Record,
-    ) -> step_p21::error::Result<bool> {
+    ) -> step_p21::error::Result<()> {
         match record.name.as_str() {
+            "VERTEX_POINT" => insert_decoded(&mut self.vertex_point, id, record),
+            "EDGE_CURVE" => insert_decoded(&mut self.edge_curve, id, record),
+            "EDGE_LOOP" => insert_decoded(&mut self.edge_loop, id, record),
+            // Retain point boundaries for later geometry/loss accounting.
+            "VERTEX_LOOP" => insert_decoded(&mut self.vertex_loop, id, record),
+            "FACE_BOUND" => insert_decoded(&mut self.face_bound, id, record),
+            "FACE_OUTER_BOUND" => insert_decoded(&mut self.face_bound, id, &record.parameter),
+            "FACE_SURFACE" => insert_decoded(&mut self.face_surface, id, record),
+            "ADVANCED_FACE" => insert_decoded(&mut self.face_surface, id, &record.parameter),
+            "OPEN_SHELL" | "CLOSED_SHELL" => insert_decoded(&mut self.shell, id, &record.parameter),
+            "SHELL_BASED_SURFACE_MODEL" => {
+                insert_decoded(&mut self.shell_based_surface_model, id, &record.parameter)
+            }
+            "BREP_WITH_VOIDS" => {
+                insert_decoded(&mut self.manifold_solid_brep, id, &record.parameter)
+            }
             "GEOMETRIC_CURVE_SET" => {
-                self.geometric_curve_set
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.geometric_curve_set, id, &record.parameter)
             }
-            "DEFINITIONAL_REPRESENTATION" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() == 3
-                {
-                    self.definitional_representation.insert(
-                        id,
-                        DefinitionalRepresentationHolder {
-                            label: Deserialize::deserialize(&params[0])?,
-                            representation_item: Deserialize::deserialize(&params[1])?,
-                            context_of_items: match &params[2] {
-                                Parameter::Ref(x) => PlaceHolder::Ref(x.clone()),
-                                _ => PlaceHolder::Owned(OpaqueEntityHolder {
-                                    entity_type: match &params[2] {
-                                        Parameter::Typed { keyword, .. } => keyword.to_string(),
-                                        _ => "<inline context>".into(),
-                                    },
-                                }),
-                            },
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(
-                        "DEFINITIONAL_REPRESENTATION",
-                        id,
-                        "a list of 3",
-                        &record.parameter,
-                    );
-                }
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
-    fn push_simple_products(&mut self, id: u64, record: &Record) -> step_p21::error::Result<bool> {
-        match record.name.as_str() {
             "APPLICATION_CONTEXT" => {
-                self.application_context
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.application_context, id, &record.parameter)
             }
-            "PRODUCT_CONTEXT" => {
-                self.product_context
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "PRODUCT" => {
-                self.product
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "PRODUCT_DEFINITION_FORMATION" => {
-                self.product_definition_formation
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
-                if let Parameter::List(params) = &record.parameter
-                    && params.len() >= 3
-                {
-                    self.product_definition_formation.insert(
-                        id,
-                        ProductDefinitionFormationHolder {
-                            id: Deserialize::deserialize(&params[0])?,
-                            description: Deserialize::deserialize(&params[1])?,
-                            of_product: Deserialize::deserialize(&params[2])?,
-                        },
-                    );
-                } else {
-                    self.note_unexpected_shape(
-                        "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
-                        id,
-                        "a list of 3 or more",
-                        &record.parameter,
-                    );
-                }
-            }
+            "PRODUCT_CONTEXT" => insert_decoded(&mut self.product_context, id, &record.parameter),
+            "PRODUCT" => insert_decoded(&mut self.product, id, &record.parameter),
+            "PRODUCT_DEFINITION_FORMATION" => insert_decoded(
+                &mut self.product_definition_formation,
+                id,
+                &record.parameter,
+            ),
             "PRODUCT_DEFINITION_CONTEXT" => {
-                self.product_definition_context
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.product_definition_context, id, &record.parameter)
             }
             "PRODUCT_DEFINITION" => {
-                self.product_definition
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.product_definition, id, &record.parameter)
             }
             "PRODUCT_DEFINITION_SHAPE" => {
-                self.product_definition_shape
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.product_definition_shape, id, &record.parameter)
             }
-            "SHAPE_DEFINITION_REPRESENTATION" => {
-                self.shape_definition_representation
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
+            "SHAPE_DEFINITION_REPRESENTATION" => insert_decoded(
+                &mut self.shape_definition_representation,
+                id,
+                &record.parameter,
+            ),
             "SHAPE_REPRESENTATION" | "ADVANCED_BREP_SHAPE_REPRESENTATION" => {
-                self.shape_representation
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.shape_representation, id, &record.parameter)
             }
-            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
-                self.context_dependent_shape_representation
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "SHAPE_REPRESENTATION_RELATIONSHIP" => {
-                self.shape_representation_relationship
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
-            "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => {
-                self.next_assembly_usage_occurrence
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
-            }
+            "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => insert_decoded(
+                &mut self.context_dependent_shape_representation,
+                id,
+                &record.parameter,
+            ),
+            "SHAPE_REPRESENTATION_RELATIONSHIP" => insert_decoded(
+                &mut self.shape_representation_relationship,
+                id,
+                &record.parameter,
+            ),
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => insert_decoded(
+                &mut self.next_assembly_usage_occurrence,
+                id,
+                &record.parameter,
+            ),
             "ITEM_DEFINED_TRANSFORMATION" => {
-                self.item_defined_transformation
-                    .insert(id, Deserialize::deserialize(&record.parameter)?);
+                insert_decoded(&mut self.item_defined_transformation, id, &record.parameter)
             }
-            _ => return Ok(false),
+            "ORIENTED_EDGE" => self.push_oriented(id, instance, record, OrientedKind::Edge),
+            "ORIENTED_FACE" => self.push_oriented(id, instance, record, OrientedKind::Face),
+            "ORIENTED_OPEN_SHELL" => {
+                self.push_oriented(id, instance, record, OrientedKind::OpenShell)
+            }
+            "ORIENTED_CLOSED_SHELL" => {
+                self.push_oriented(id, instance, record, OrientedKind::ClosedShell)
+            }
+            "MANIFOLD_SOLID_BREP" => self.push_manifold_solid(id, instance, record),
+            "DEFINITIONAL_REPRESENTATION" => {
+                self.push_definitional_representation(id, instance, record)
+            }
+            "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" => {
+                self.push_product_formation_with_source(id, instance, record)
+            }
+            "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
+                let kind = match record.name.as_str() {
+                    "SURFACE_CURVE" => step_types::SurfaceCurveEntityKind::Surface,
+                    "SEAM_CURVE" => step_types::SurfaceCurveEntityKind::Seam,
+                    _ => step_types::SurfaceCurveEntityKind::Intersection,
+                };
+                let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
+                self.surface_curve.insert(id, curve.into_holder(kind));
+                Ok(())
+            }
+            _ => {
+                self.opaque.insert(
+                    id,
+                    OpaqueEntityHolder {
+                        entity_type: record.name.clone(),
+                    },
+                );
+                Ok(())
+            }
         }
-        Ok(true)
+    }
+
+    fn push_oriented(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+        kind: OrientedKind,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{
+                oriented_closed_shell, oriented_edge, oriented_face, oriented_open_shell,
+                representation_item,
+            },
+        };
+        let (element, orientation, expected) = match kind {
+            OrientedKind::Edge => (
+                oriented_edge::EDGE_ELEMENT,
+                oriented_edge::ORIENTATION,
+                "a list of 5",
+            ),
+            OrientedKind::Face => (
+                oriented_face::FACE_ELEMENT,
+                oriented_face::ORIENTATION,
+                "a list of 4",
+            ),
+            OrientedKind::OpenShell => (
+                oriented_open_shell::OPEN_SHELL_ELEMENT,
+                oriented_open_shell::ORIENTATION,
+                "a list of 4",
+            ),
+            OrientedKind::ClosedShell => (
+                oriented_closed_shell::CLOSED_SHELL_ELEMENT,
+                oriented_closed_shell::ORIENTATION,
+                "a list of 4",
+            ),
+        };
+        let (Some(label), Some(element), Some(orientation)) = (
+            CAD_WIRE.attribute(instance, representation_item::NAME),
+            CAD_WIRE.attribute(instance, element),
+            CAD_WIRE.attribute(instance, orientation),
+        ) else {
+            self.note_unexpected_shape(&record.name, id, expected, &record.parameter);
+            return Ok(());
+        };
+        let label = Deserialize::deserialize(label)?;
+        let orientation = Deserialize::deserialize(orientation)?;
+        match kind {
+            OrientedKind::Edge => {
+                self.oriented_edge.insert(
+                    id,
+                    OrientedEdgeHolder {
+                        label,
+                        edge_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
+            OrientedKind::Face => {
+                self.oriented_face.insert(
+                    id,
+                    OrientedFaceHolder {
+                        label,
+                        face_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
+            OrientedKind::OpenShell | OrientedKind::ClosedShell => {
+                self.oriented_shell.insert(
+                    id,
+                    OrientedShellHolder {
+                        label,
+                        shell_element: Deserialize::deserialize(element)?,
+                        orientation,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn push_manifold_solid(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{manifold_solid_brep, representation_item},
+        };
+        let [Some(label), Some(outer)] = [representation_item::NAME, manifold_solid_brep::OUTER]
+            .map(|slot| CAD_WIRE.attribute(instance, slot))
+        else {
+            self.note_unexpected_shape(
+                &record.name,
+                id,
+                "a schema-compatible record",
+                &record.parameter,
+            );
+            return Ok(());
+        };
+        self.manifold_solid_brep.insert(
+            id,
+            ManifoldSolidBrepHolder {
+                label: Deserialize::deserialize(label)?,
+                outer: Deserialize::deserialize(outer)?,
+                voids: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    fn push_definitional_representation(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::representation};
+        let [Some(label), Some(items), Some(context)] = [
+            representation::NAME,
+            representation::ITEMS,
+            representation::CONTEXT_OF_ITEMS,
+        ]
+        .map(|slot| CAD_WIRE.attribute(instance, slot)) else {
+            self.note_unexpected_shape(
+                &record.name,
+                id,
+                "a schema-compatible record",
+                &record.parameter,
+            );
+            return Ok(());
+        };
+        self.definitional_representation.insert(
+            id,
+            DefinitionalRepresentationHolder {
+                label: Deserialize::deserialize(label)?,
+                representation_item: Deserialize::deserialize(items)?,
+                context_of_items: match context {
+                    Parameter::Ref(name) => PlaceHolder::Ref(name.clone()),
+                    _ => PlaceHolder::Owned(OpaqueEntityHolder {
+                        entity_type: match context {
+                            Parameter::Typed { keyword, .. } => keyword.to_string(),
+                            _ => "<inline context>".into(),
+                        },
+                    }),
+                },
+            },
+        );
+        Ok(())
+    }
+
+    fn push_product_formation_with_source(
+        &mut self,
+        id: u64,
+        instance: &EntityInstance,
+        record: &Record,
+    ) -> step_p21::error::Result<()> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::product_definition_formation as formation,
+        };
+        let [Some(identifier), Some(description), Some(product)] =
+            [formation::ID, formation::DESCRIPTION, formation::OF_PRODUCT]
+                .map(|slot| CAD_WIRE.attribute(instance, slot))
+        else {
+            self.note_unexpected_shape(
+                &record.name,
+                id,
+                "a schema-compatible record",
+                &record.parameter,
+            );
+            return Ok(());
+        };
+        self.product_definition_formation.insert(
+            id,
+            ProductDefinitionFormationHolder {
+                id: Deserialize::deserialize(identifier)?,
+                description: Deserialize::deserialize(description)?,
+                of_product: Deserialize::deserialize(product)?,
+            },
+        );
+        Ok(())
     }
 
     fn records_named(records: &[Record], expected: &[&str]) -> bool {
@@ -708,8 +642,16 @@ impl Table {
     fn push_complex_relationship(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         records: &[Record],
     ) -> step_p21::error::Result<bool> {
+        use step_schema_cad::{
+            CAD_WIRE,
+            ap214e3::automotive_design::attributes::{
+                representation_relationship as rr,
+                representation_relationship_with_transformation as transform,
+            },
+        };
         if !Self::records_named(
             records,
             &[
@@ -720,17 +662,23 @@ impl Table {
         ) {
             return Ok(false);
         }
-        let (Parameter::List(rr_parameter), Parameter::List(transformation)) =
-            (&records[0].parameter, &records[1].parameter)
-        else {
-            return Ok(false);
+        let malformed = || {
+            step_p21::error::Error::DeserializeFailed(
+                "invalid representation relationship component layout".to_owned(),
+            )
         };
+        CAD_WIRE
+            .component(instance, "SHAPE_REPRESENTATION_RELATIONSHIP")
+            .ok_or_else(malformed)?;
+        let attribute = |slot| CAD_WIRE.attribute(instance, slot).ok_or_else(malformed);
         let entity = ShapeRepresentationRelationshipWithTransformationHolder {
-            name: Deserialize::deserialize(&rr_parameter[0])?,
-            description: Deserialize::deserialize(&rr_parameter[1])?,
-            rep_1: Deserialize::deserialize(&rr_parameter[2])?,
-            rep_2: Deserialize::deserialize(&rr_parameter[3])?,
-            transformation_operator: Deserialize::deserialize(&transformation[0])?,
+            name: Deserialize::deserialize(attribute(rr::NAME)?)?,
+            description: Deserialize::deserialize(attribute(rr::DESCRIPTION)?)?,
+            rep_1: Deserialize::deserialize(attribute(rr::REP_1)?)?,
+            rep_2: Deserialize::deserialize(attribute(rr::REP_2)?)?,
+            transformation_operator: Deserialize::deserialize(attribute(
+                transform::TRANSFORMATION_OPERATOR,
+            )?)?,
         };
         self.shape_representation_relationship_with_transformation
             .insert(id, entity);
@@ -740,11 +688,12 @@ impl Table {
     fn push_complex_instance(
         &mut self,
         id: u64,
+        instance: &EntityInstance,
         records: &[Record],
     ) -> step_p21::error::Result<()> {
         let handled = match records.len() {
-            7 => self.push_rational_complex(id, records)?,
-            3 => self.push_complex_relationship(id, records)?,
+            7 => self.push_rational_complex(id, instance, records)?,
+            3 => self.push_complex_relationship(id, instance, records)?,
             _ => false,
         };
         if !handled {
@@ -771,27 +720,12 @@ impl Table {
     pub fn push_instance(&mut self, instance: &EntityInstance) -> step_p21::error::Result<()> {
         match instance {
             EntityInstance::Simple { id, record } => {
-                let handled = self.push_simple_primitives(*id, record)?
-                    || self.push_simple_curves(*id, record)?
-                    || self.push_simple_surfaces(*id, record)?
-                    || self.push_simple_topology(*id, record)?
-                    || self.push_simple_shells(*id, record)?
-                    || self.push_simple_representations(*id, record)?
-                    || self.push_simple_products(*id, record)?;
-                if !handled {
-                    self.opaque.insert(
-                        *id,
-                        OpaqueEntityHolder {
-                            entity_type: record.name.clone(),
-                        },
-                    );
-                }
-                Ok(())
+                self.push_simple_instance(*id, instance, record)
             }
             EntityInstance::Complex {
                 id,
                 subsuper: SubSuperRecord(records),
-            } => self.push_complex_instance(*id, records),
+            } => self.push_complex_instance(*id, instance, records),
         }
     }
 

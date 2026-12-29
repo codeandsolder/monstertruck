@@ -385,31 +385,33 @@ mod tests {
     use super::*;
     use monstertruck_io::step::load::{ParsedStepSource, StepCoordinateSpace};
     const SOURCE: &[u8] =
-        include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        include_bytes!("../../validation/fixtures/synthetic_extrusion_cylinder_disagreement.step");
 
     fn requests() -> [FullSourceExtrusionCylinderRepair; 16] {
+        // Four independent parameter spans on both source extrusions and both
+        // cylinder branches. These are authored incidence IDs, not candidates.
         [
-            (5466, 7429, 5608),
-            (4059, 7429, 4082),
-            (4043, 7197, 4082),
-            (3504, 7197, 3588),
-            (3744, 4915, 3748),
-            (3526, 4915, 3588),
-            (3847, 5697, 3853),
-            (5506, 5811, 5608),
-            (5462, 7370, 5608),
-            (4063, 7370, 4082),
-            (4047, 7602, 4082),
-            (3872, 5992, 3876),
-            (5520, 5992, 5608),
-            (5524, 6055, 5608),
-            (3740, 4975, 3748),
-            (3530, 4975, 3588),
+            (4156, 4168, 4197),
+            (4178, 4190, 4197),
+            (4161, 4168, 4204),
+            (4183, 4190, 4204),
+            (4214, 4226, 4255),
+            (4236, 4248, 4255),
+            (4219, 4226, 4262),
+            (4241, 4248, 4262),
+            (4272, 4284, 4313),
+            (4294, 4306, 4313),
+            (4277, 4284, 4320),
+            (4299, 4306, 4320),
+            (4330, 4342, 4371),
+            (4352, 4364, 4371),
+            (4335, 4342, 4378),
+            (4357, 4364, 4378),
         ]
         .map(|(edge_id, extrusion_face_id, cylinder_face_id)| {
             FullSourceExtrusionCylinderRepair {
                 data_section: 0,
-                solid_id: 7849,
+                solid_id: 15,
                 edge_id,
                 extrusion_face_id,
                 cylinder_face_id,
@@ -423,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn original_split_ring_profile_and_topology_survive_bounded_intersections() -> Result<()> {
+    fn authored_spline_profile_and_topology_survive_bounded_intersections() -> Result<()> {
         let requests = requests();
         let repaired = heal_extrusion_cylinder_step_document(SOURCE, &requests)?;
         let original = ParsedStepSource::parse(SOURCE)?.resolve(StepCoordinateSpace::Millimetres);
@@ -453,24 +455,24 @@ mod tests {
                     .all(|&x| x <= request.endpoint_tolerance_mm)
             );
         }
-        let old = original.import_solid(0, 7849)?;
-        let new = target.import_solid(0, 7849)?;
+        let old = original.import_solid(0, 15)?;
+        let new = target.import_solid(0, 15)?;
         assert_eq!(old.provenance, new.provenance);
         assert_eq!(old.shell_reports, new.shell_reports);
         super::super::tessellation_tests::assert_repaired_shell(
             SOURCE,
             repaired.step.as_bytes(),
-            7849,
-            178,
-            238.956,
-            212.537,
+            15,
+            18,
+            79.033_141_712_976_57,
+            45.783_933_928_694_66,
         )
     }
 
     #[test]
     fn repairs_respect_independent_vertex_and_whole_locus_budgets() {
         let mut request = requests()[0];
-        // This fixture has a genuine ~32.6 pm analytical endpoint mismatch.
+        // Each authored endpoint is displaced along the extrusion direction by 32.6 pm.
         request.endpoint_tolerance_mm = 1e-8;
         let error = heal_extrusion_cylinder_step_document(SOURCE, &[request]).unwrap_err();
         assert!(matches!(error.downcast_ref::<monstertruck_geometry::analytic_extrusion_cylinder::ExtrusionCylinderError>(), Some(monstertruck_geometry::analytic_extrusion_cylinder::ExtrusionCylinderError::EndpointMismatch(_))));

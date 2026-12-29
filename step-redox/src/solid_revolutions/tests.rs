@@ -267,6 +267,7 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
                 axis: [0.0, 0.0, 1.0],
                 x_direction: [1.0, 0.0, 0.0],
                 radius_mm: 1.0,
+                chart_outward: true,
             }),
             vec![
                 test_circle_edge(
@@ -481,6 +482,7 @@ fn cone_profile_uses_neighbor_constraint_plus_repeated_trim_circle() -> anyhow::
             axis: [0.0, 0.0, 1.0],
             x_direction: [1.0, 0.0, 0.0],
             radius_mm: 1.5,
+            chart_outward: true,
         }),
         vec![bottom],
     );
@@ -526,6 +528,7 @@ fn split_hemisphere_faces(cylinder_radius_mm: f64) -> Vec<FaceInfo> {
         axis: [0.0, 0.0, 1.0],
         x_direction: [1.0, 0.0, 0.0],
         radius_mm: cylinder_radius_mm,
+        chart_outward: true,
     };
     let plane = brep::PlaneSupport {
         origin_mm: [0.0, 0.0, 2.0],
@@ -632,8 +635,15 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
 
     assert_eq!(recovered.profile_curves.len(), 4);
     assert!(recovered.max_residual_mm <= 1.0e-12);
@@ -678,7 +688,17 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -690,8 +710,15 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
     assert_eq!(recovered.profile_curves.len(), 4);
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
@@ -714,7 +741,17 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -948,6 +985,7 @@ fn split_quarter_torus_faces(
         axis: [0.0, 0.0, 1.0],
         x_direction: [1.0, 0.0, 0.0],
         radius_mm: torus_major_radius_mm + torus_minor_radius_mm,
+        chart_outward: true,
     };
     let bottom_plane = brep::PlaneSupport {
         origin_mm: [0.0, 0.0, 1.0],
@@ -1084,8 +1122,15 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5, 6],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
     assert_eq!(recovered.profile_curves.len(), 5);
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
@@ -1105,8 +1150,15 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &spindle,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &spindle, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5, 6],
+        &spindle,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
         RecoveredProfileCurve::CircleArc {
@@ -1149,7 +1201,17 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5, 6],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -1723,7 +1785,7 @@ fn rejects_branching_or_self_intersecting_profiles() {
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
-fn manufacturer_full_cubic(
+fn authored_full_cubic(
     edge_id: u64,
     expected_curve_id: u64,
     entities: &[step_p21::ast::EntityInstance],
@@ -1733,7 +1795,7 @@ fn manufacturer_full_cubic(
 > {
     let edge_params =
         crate::step_entities::named_entity_parameters(edge_id, "EDGE_CURVE", entities, index)
-            .ok_or_else(|| anyhow::anyhow!("missing manufacturer EDGE_CURVE #{edge_id}"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing authored EDGE_CURVE #{edge_id}"))?;
     let curve_id = edge_params
         .get(3)
         .and_then(entity_ref_value)
@@ -1753,89 +1815,43 @@ fn manufacturer_full_cubic(
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 #[test]
-fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()> {
+fn authored_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()> {
     use monstertruck_geometry::analytic_plane_deviation::bound_nurbs_plane_deviation;
     use monstertruck_geometry::prelude::{Point3, Vector3};
-
-    let source = include_bytes!("../../validation/fixtures/production_radial_slot.step");
-    let exchange = step_p21::parser::parse(std::str::from_utf8(source)?)?;
+    let authored = crate::test_fixtures::authored_radial_disagreement()?;
+    let exchange = step_p21::parser::parse(&authored.source)?;
     let entities = &exchange.data[0].entities;
     let index = build_index(entities);
-    let curve = manufacturer_full_cubic(93481, 60612, entities, &index)?;
-
-    let solid_id = entities
-        .iter()
-        .find(|entity| simple_record(entity).is_some_and(|r| r.name == "MANIFOLD_SOLID_BREP"))
-        .map(entity_id)
-        .ok_or_else(|| anyhow::anyhow!("missing source solid"))?;
-    let source_tolerance =
-        crate::source_accuracy::declared_source_uncertainty_by_representation_item(
-            entities, &index,
-        )
-        .get(&solid_id)
-        .copied()
-        .ok_or_else(|| anyhow::anyhow!("missing declared source tolerance"))?;
-    let faces = brep::solid_face_ids(solid_id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("missing source faces"))?;
-    let mut checked_faces = 0;
-    for face_id in faces {
-        let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
-            .ok_or_else(|| anyhow::anyhow!("malformed face loops"))?;
-        if !loops
-            .iter()
-            .flat_map(|loop_| &loop_.edges)
-            .any(|edge| edge.edge_id == 93481)
-        {
-            continue;
-        }
-        let surface_id = brep::face_surface(face_id, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing surface"))?;
-        let brep::SurfaceSupport::Plane(plane) = brep::surface_support(
-            surface_id,
+    for case in authored.cases {
+        let curve = authored_full_cubic(case.edge_id, case.curve_id, entities, &index)?;
+        let plane = crate::source_edge_locus::incident_edge_plane(
+            case.plane_face_id,
+            case.edge_id,
             entities,
-            &index,
-            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
-            StepModelSpace::AUTHORED,
-        ) else {
-            continue;
-        };
-        let origin = Point3::new(plane.origin_mm[0], plane.origin_mm[1], plane.origin_mm[2]);
-        let normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
+        )?;
+        let origin = Point3::from(plane.origin_mm);
+        let normal = Vector3::from(plane.normal);
         let bracket = bound_nurbs_plane_deviation(&curve, origin, normal, 1.0e-10)
             .ok_or_else(|| anyhow::anyhow!("source cubic plane bound failed"))?;
-        eprintln!(
-            "source edge #93481 on face #{face_id}: source_tol={source_tolerance:.15e} bounds={bracket:?}"
-        );
-        assert!(bracket.lower <= bracket.upper);
+        // Both interior poles move 0.0004 mm perpendicular to the plane;
+        // the positive-weight degree-elevated conic peaks near 0.0003 mm.
         assert!(
-            bracket.exceeds(source_tolerance),
-            "source edge should fail its declared uncertainty: {bracket:?}"
+            bracket.lower > 0.00029 && bracket.upper < 0.00032,
+            "{bracket:?}"
         );
-        assert!(
-            bracket.exceeds(1.54455e-4),
-            "source curve also exceeds the previously measured imported OCCT edge tolerance: {bracket:?}"
-        );
-        assert!(
-            bracket.upper - bracket.lower < 2.0e-9,
-            "source spline bound is too loose: {bracket:?}"
-        );
-        checked_faces += 1;
+        assert!(bracket.upper - bracket.lower < 2.0e-9, "{bracket:?}");
     }
-    assert!(
-        checked_faces > 0,
-        "edge must belong to at least one plane face"
-    );
     Ok(())
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 #[test]
-fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> anyhow::Result<()> {
+fn authored_radial_slot_cubics_depart_from_their_own_conical_carriers() -> anyhow::Result<()> {
     use monstertruck_geometry::analytic_radial_deviation::bound_nurbs_radial_deviation;
     use monstertruck_geometry::prelude::{Point3, Vector3};
 
-    let source = include_bytes!("../../validation/fixtures/production_radial_slot.step");
-    let exchange = step_p21::parser::parse(std::str::from_utf8(source)?)?;
+    let authored = crate::test_fixtures::authored_radial_disagreement()?;
+    let exchange = step_p21::parser::parse(&authored.source)?;
     let [section] = exchange.data.as_slice() else {
         anyhow::bail!("expected one manufacturer source DATA section");
     };
@@ -1845,19 +1861,17 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         crate::source_accuracy::declared_source_uncertainty_by_representation_item(
             entities, &index,
         )
-        .get(&15385)
+        .get(&authored.solid_id)
         .copied()
         .ok_or_else(|| anyhow::anyhow!("source representation tolerance missing"))?;
     assert_eq!(source_tolerance, 1.0e-5);
 
     // STEP face-edge incidence, not a nearest-cone candidate. Both topological
     // edges cover their entire referenced B-spline parameter range, verified
-    // by manufacturer_full_cubic before the whole-domain bound is applied.
-    for (edge_id, curve_id, cone_face_id, minimum_witness) in [
-        (93481, 60612, 58899, 1.5e-5),
-        (120654, 122924, 36791, 8.0e-5),
-    ] {
-        let curve = manufacturer_full_cubic(edge_id, curve_id, entities, &index)?;
+    // by authored_full_cubic before the whole-domain bound is applied.
+    for case in authored.cases {
+        let (edge_id, curve_id, cone_face_id) = (case.edge_id, case.curve_id, case.cone_face_id);
+        let curve = authored_full_cubic(edge_id, curve_id, entities, &index)?;
         let loops = brep::face_loops(cone_face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("manufacturer conical face has invalid topology"))?;
         assert!(
@@ -1900,7 +1914,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
             "manufacturer cubic diverges from authored cone above source tolerance: {bounds:?}"
         );
         assert!(
-            bounds.lower > minimum_witness,
+            bounds.lower > 8e-5,
             "source 3D curve must retain an interior off-cone witness: {bounds:?}"
         );
         assert!(
@@ -1908,5 +1922,74 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
             "global radial upper bound remains excessively loose: {bounds:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn complete_circular_rim_requires_connected_once_covered_edges() {
+    let center = [0.0; 3];
+    let normal = [0.0, 0.0, 1.0];
+    let p = [1.0, 0.0, 0.0];
+    let q = [-1.0, 0.0, 0.0];
+    let mut first = test_circle_edge(1, p, q, center, normal, 1.0);
+    let mut second = test_circle_edge(2, q, p, center, normal, 1.0);
+    first.start_vertex = 1;
+    first.end_vertex = 2;
+    second.start_vertex = 2;
+    second.end_vertex = 1;
+    let certify = |edges: Vec<&brep::OrientedEdgeUse>| {
+        crate::circular_edges::certify_circular_ring(edges, 1.0e-7).is_some()
+    };
+    assert!(certify(vec![&first, &second]));
+    second.parameter_forward = false;
+    assert!(!certify(vec![&first, &second]));
+    second.parameter_forward = true;
+    second.end_vertex = 3;
+    assert!(!certify(vec![&first, &second]));
+    let mut whole = test_circle_edge(3, p, p, center, normal, 1.0);
+    whole.end_vertex = whole.start_vertex;
+    assert!(certify(vec![&whole]));
+}
+
+#[test]
+fn mixed_literal_and_rational_rim_retains_curve_deviation_and_identity() -> anyhow::Result<()> {
+    let center = [0.0; 3];
+    let normal = [0.0, 0.0, 1.0];
+    let p = [1.0, 0.0, 0.0];
+    let q = [-1.0, 0.0, 0.0];
+    let mut first = test_circle_edge(1, p, q, center, normal, 1.0);
+    let mut second = test_circle_edge(2, q, p, center, normal, 1.0);
+    first.start_vertex = 1;
+    first.end_vertex = 2;
+    second.start_vertex = 2;
+    second.end_vertex = 1;
+    // Two rational quadrants, with a small independently measurable axial
+    // deviation at their interior poles. The actual source trim stays intact.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    second.support = CurveSupport::BSpline(brep::BSplineSupport {
+        degree: 2,
+        control_points_mm: vec![
+            q,
+            [-1.0, -1.0, 1.0e-6],
+            [0.0, -1.0, 0.0],
+            [1.0, -1.0, 1.0e-6],
+            p,
+        ],
+        knots: vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        weights: Some(vec![1.0, w, 1.0, w, 1.0]),
+    });
+    let rim = crate::circular_edges::certify_circular_ring(vec![&second, &first], 1.0e-5)
+        .ok_or_else(|| anyhow::anyhow!("complete mixed circle rim was refused"))?;
+    assert!(rim.max_curve_deviation_mm > 0.0);
+    assert!(rim.max_curve_deviation_mm <= 1.0e-5);
+    let normalized = rim
+        .edges
+        .iter()
+        .find(|edge| edge.edge_id == second.edge_id)
+        .ok_or_else(|| anyhow::anyhow!("missing rational edge identity"))?;
+    assert!(matches!(normalized.support, CurveSupport::Circle(_)));
+    assert_eq!(normalized.start_vertex, second.start_vertex);
+    assert_eq!(normalized.end_vertex, second.end_vertex);
+    assert!(matches!(second.support, CurveSupport::BSpline(_)));
     Ok(())
 }

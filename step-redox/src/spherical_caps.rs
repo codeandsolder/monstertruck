@@ -101,7 +101,6 @@ pub fn instance_planar_spherical_caps(entities: &mut Vec<EntityInstance>) -> Sph
         };
 
         let solid_ids = item_ids
-            .into_iter()
             .filter(|id| is_manifold_solid(*id, entities, &index))
             .collect::<Vec<_>>();
         for solid_id in solid_ids {

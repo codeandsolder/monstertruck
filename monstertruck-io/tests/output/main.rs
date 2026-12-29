@@ -9,3 +9,6 @@ mod surface_curve_dedup;
 mod templates;
 mod topology;
 mod watertight;
+
+#[path = "../../../monstertruck-modeling/examples/common/solid_fixtures.rs"]
+mod fixtures;

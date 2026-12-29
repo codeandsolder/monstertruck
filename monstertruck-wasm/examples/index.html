@@ -1,7 +1,7 @@
 <html>
   <head>
     <meta name="”robots”" content="”noindex”" />
-    <script src="./bootstrap.js" type="module"></script>
+    <link data-trunk rel="rust" href="../Cargo.toml" data-bin="mesh-viewer" data-cargo-features="browser-example" data-wasm-opt="0">
     <script id="vertexshader" type="x-shader/x-vertex">
       #version 300 es
       in vec3 position;
@@ -197,14 +197,14 @@
       }
 
       canvas {
-        box-shadow: 0px 0px 0px 1px gray;
+        box-shadow: 0px 0px 0px 1px gray; touch-action: none;
       }
     </style>
   </head>
 
   <body>
     <canvas id="canvas"></canvas><br />
-    <input type="file" /><br />
-    <button id="download-mesh">download meshdata</button>
+    <input id="file" type="file" accept=".json,.step,.stp" /><br />
+    <button id="download-mesh">Download OBJ</button><p id="status" role="status"></p>
   </body>
 </html>

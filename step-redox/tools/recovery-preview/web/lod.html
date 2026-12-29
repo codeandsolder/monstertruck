@@ -7,7 +7,7 @@
 <title>Monstertruck · LOD Lab</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="lod.css">
-<script type="module" src="lod.js"></script>
+<script type="module" src="lod-app_loader.js"></script>
 </head>
 <body class="lod-page">
 <header class="top">
@@ -42,6 +42,8 @@
       <button id="run" class="primary full" disabled>Apply &amp; compare</button>
       <button id="cancel" class="full" disabled>Cancel</button>
       <button id="exportReport" class="full" disabled>Export report</button>
+      <button id="reportIssue" class="full" title="Capture viewport and save a local issue archive with your comment">Report visual issue</button>
+      <p id="issueStatus" class="muted small" role="status"></p>
       <details class="policy-editor" id="generation">
         <summary>LOD generation <span id="policyStatus">Load a model</span></summary>
         <div id="policyEditor"></div>
