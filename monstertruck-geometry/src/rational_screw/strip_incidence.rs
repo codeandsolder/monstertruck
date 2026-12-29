@@ -244,7 +244,7 @@ mod tests {
         .unwrap();
         assert!(bound < 1e-10, "exact intersection strip error {bound}");
         let mut shifted = intersection.curve.clone();
-        shifted.transform_by(Matrix4::new_translation(&Vector3::z() * 0.1));
+        shifted.transform_by(Matrix4::new_translation(&(Vector3::z() * 0.1)));
         assert!(
             bound_screw_strip_curve_incidence(strip, &shifted, intersection.motion_range).unwrap()
                 > 0.01
