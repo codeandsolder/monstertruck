@@ -199,9 +199,8 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Ok(label) = classify_unknown(winding, region, tol, shell_index) {
-        return Ok(label);
-    }
+    // Use the very same geometric witnesses for volume classification and,
+    // only when it is inconclusive, the oriented boundary-contact proof.
     let points = region
         .try_face()
         .map_or_else(
@@ -215,6 +214,9 @@ where
             |face| classification::sample_points_on_face(&face, tol),
         )
         .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
+    if let Some(label) = classify_points_inside(winding, points.iter().copied()) {
+        return Ok(label);
+    }
     let [exterior, interior] = classification::unanimous_boundary_contact_sides(
         winding,
         &points,
@@ -1113,6 +1115,38 @@ mod structural_classification_tests {
             key,
             key,
         )
+    }
+
+    #[test]
+    fn difference_contact_reuses_witnesses_without_reversing_material_sides() -> ClassicResult<()> {
+        let solid = unit_cube();
+        let poly_shell = solid.boundaries()[0].triangulation(0.01);
+        let winding = WindingClassifier::new(&poly_shell);
+        let mut top = flat_region(0.25, 0.75, 1.0, 7);
+        for (interior, exterior) in [(true, false), (false, true)] {
+            assert_eq!(
+                classify_difference_unknown(
+                    &winding,
+                    &top,
+                    1.0e-5,
+                    0,
+                    DifferenceContactSide::SourceInterior
+                )?,
+                interior
+            );
+            assert_eq!(
+                classify_difference_unknown(
+                    &winding,
+                    &top,
+                    1.0e-5,
+                    1,
+                    DifferenceContactSide::CutterExterior
+                )?,
+                exterior
+            );
+            top.invert();
+        }
+        Ok(())
     }
 
     #[test]
