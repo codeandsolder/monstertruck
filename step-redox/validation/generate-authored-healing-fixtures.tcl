@@ -134,7 +134,8 @@ namespace eval healing_witness {
         set text [fresh_template 3000]
         set x [direction 1. 0. 0.]
         set z [direction 0. 0. 1.]; set minus_z [direction 0. 0. -1.]
-        set r0 .5; set r1 .35; set z0 .3; set z1 9.8; set top 10.01
+        # Part 21 REAL requires an integral digit, even for values below one.
+        set r0 0.5; set r1 0.35; set z0 0.3; set z1 9.8; set top 10.01
         lassign [ring $r0 $z0] a0 b0 l0 r0arc
         lassign [ring $r0 $z1] a1 b1 l1 r1arc
         lassign [ring $r1 $z1] a2 b2 l2 r2arc
