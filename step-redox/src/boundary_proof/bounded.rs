@@ -906,32 +906,32 @@ fn ellipse_correspondence(
 /// the cylinder axis. This only proposes a locus: both carrier incidences,
 /// the rational arc, its endpoints and directed coverage still need proof.
 fn tube_meridian_proposal(loci: &[SupportLocusKey; 2]) -> Option<([f64; 3], [f64; 3], f64)> {
-    let (axis, closest, radius, center, torus_axis) = match loci {
-        [
-            SupportLocusKey::Cylinder {
-                axis,
-                closest_mm,
-                radius_mm,
-            },
-            SupportLocusKey::Torus {
-                center_mm,
-                axis: torus_axis,
-                ..
-            },
-        ]
-        | [
-            SupportLocusKey::Torus {
-                center_mm,
-                axis: torus_axis,
-                ..
-            },
-            SupportLocusKey::Cylinder {
-                axis,
-                closest_mm,
-                radius_mm,
-            },
-        ] => (axis, closest_mm, radius_mm, center_mm, torus_axis),
-        _ => return None,
+    let ([
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm: closest,
+            radius_mm: radius,
+        },
+        SupportLocusKey::Torus {
+            center_mm: center,
+            axis: torus_axis,
+            ..
+        },
+    ]
+    | [
+        SupportLocusKey::Torus {
+            center_mm: center,
+            axis: torus_axis,
+            ..
+        },
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm: closest,
+            radius_mm: radius,
+        },
+    ]) = loci
+    else {
+        return None;
     };
     let axis = normalize(dequantize_vector(*axis, DIRECTION_Q)?, 0.)?;
     let torus_axis = normalize(dequantize_vector(*torus_axis, DIRECTION_Q)?, 0.)?;

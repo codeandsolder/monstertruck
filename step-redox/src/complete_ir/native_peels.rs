@@ -596,8 +596,11 @@ mod tests {
 
         let mut journal = Journal::default();
         journal.screw(grooves);
-        let (layers, stop) =
-            treatment_layers::peel_native(&kernel, &mut edited, source.data_section, provenance)?;
+        let (layers, stop) = treatment_layers::peel_native(
+            &kernel,
+            &mut edited,
+            treatment_layers::TreatmentPolicy::All,
+        )?;
         ensure!(
             !layers.is_empty(),
             "restored stock chamfers must peel: {stop:?}"
