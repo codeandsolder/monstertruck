@@ -1574,14 +1574,21 @@ mod tests {
 
         // This is the concrete seed and carrier geometry from the generic
         // Boolean of the authored split-ring antenna's isolated stock.
-        let seed = Point3::new(2.4698213952661727, 1.8197770729137819, 4.8178341414779355);
+        let seed = Point3::new(
+            2.469_821_395_266_172_7,
+            1.819_777_072_913_781_9,
+            4.817_834_141_477_935_5,
+        );
         let origin = Point3::origin();
         let axis = Vector3::z();
         let radial = -Vector3::x();
         let motion =
             RationalScrewMotion::new(origin, axis, -6.25 * std::f64::consts::TAU, -5.0, 50)
                 .ok_or_else(|| anyhow::anyhow!("valid screw"))?;
-        let section = [[2.6669873, 8.904748580499398], [3.1, 9.154748579406922]];
+        let section = [
+            [2.666_987_3, 8.904_748_580_499_398],
+            [3.1, 9.154_748_579_406_922],
+        ];
         let carrier = ScrewMeridianCarrier {
             start: [2.65, 4.4],
             end: [3.1, 4.85],
@@ -1610,7 +1617,8 @@ mod tests {
         );
         let exact = intersect_screw_meridian_carrier(motion, radial, section, carrier)
             .ok_or_else(|| anyhow::anyhow!("exact finite intersection"))?;
-        let progress = std::f64::consts::PI - seed.y.atan2(seed.x) + 5.0 * std::f64::consts::TAU;
+        let completed_turns = 5.0 * std::f64::consts::TAU;
+        let progress = std::f64::consts::PI - seed.y.atan2(seed.x) + completed_turns;
         let t = motion
             .parameter_at_azimuth(progress)
             .ok_or_else(|| anyhow::anyhow!("witnessed azimuth"))?;
