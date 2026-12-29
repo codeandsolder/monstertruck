@@ -937,7 +937,7 @@ impl SplineRead {
 /// Unlike recognition, retain the actual knot stations and rational weights:
 /// normalization in floating point is not an exact same-basis witness.
 #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
-pub(crate) fn authored_spline(
+pub fn authored_spline(
     id: u64,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
