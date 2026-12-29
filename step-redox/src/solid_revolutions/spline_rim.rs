@@ -26,7 +26,7 @@ fn section_displacement(
     }
     let distance = point_to_unit_line_distance(center, source_origin, source_axis);
     let aligned = mul(source_axis, dot(axis, source_axis).signum());
-    let bound = distance + radius * norm(sub(axis, aligned)) + (radius - source_radius).abs();
+    let bound = radius.mul_add(norm(sub(axis, aligned)), distance) + (radius - source_radius).abs();
     bound.is_finite().then_some(bound)
 }
 
