@@ -350,7 +350,7 @@ impl KnotVector {
         degree: usize,
         order: usize,
         t: f64,
-    ) -> smallvec::SmallVec<[BasisWindow; 3]> {
+    ) -> smallvec::SmallVec<BasisWindow, 3> {
         let total = self.len() - 1 - degree;
         let mut windows = smallvec::SmallVec::new();
         windows.resize_with(order.min(degree) + 1, || BasisWindow::empty(total));
@@ -380,7 +380,7 @@ impl KnotVector {
             let rank = degree - order;
             if let Some(derivative) = derivatives.get_mut(rank - 1) {
                 derivative.start = start;
-                derivative.values.extend_from_slice(&value.values);
+                derivative.values.extend(value.values.iter());
                 for derivative_order in order + 1..=degree {
                     self.basis_derivative_step(
                         &mut derivative.values,
@@ -421,7 +421,8 @@ impl KnotVector {
     #[inline]
     fn basis_seed(degree: usize, span: usize, start: usize) -> BasisValues {
         // A trailing sentinel permits the same recurrence at the final span.
-        let mut eval = smallvec::smallvec![0.0; degree + 2];
+        let mut eval = BasisValues::new();
+        eval.resize(degree + 2, 0.0);
         eval[span - start] = 1.0;
         eval
     }

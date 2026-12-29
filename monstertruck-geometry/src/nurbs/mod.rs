@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 
 // A degree-six basis plus its recurrence sentinel fits inline. Higher
 // degrees transparently spill, without imposing a maximum supported degree.
-type BasisValues = SmallVec<[f64; 8]>;
+type BasisValues = SmallVec<f64, 8>;
 
 /// A non-decreasing sequence of parameter values defining the piecewise structure of a B-spline.
 ///
@@ -64,12 +64,12 @@ impl BasisWindow {
     /// the empty window produced when `degree < der_rank`.
     #[inline]
     #[must_use = "The computed len quantity is reported through this return value."]
-    pub fn len(&self) -> usize { self.values.len() }
+    pub const fn len(&self) -> usize { self.values.len() }
 
     /// True when the window stores no values.
     #[inline]
     #[must_use = "The boolean result of `is_empty` must be observed to use the predicate."]
-    pub fn is_empty(&self) -> bool { self.values.is_empty() }
+    pub const fn is_empty(&self) -> bool { self.values.is_empty() }
 
     /// Stored basis-function values, ordered by ascending basis-function index.
     #[inline]
@@ -109,7 +109,7 @@ impl BasisWindow {
     /// Builds an empty window for the degenerate case where every basis
     /// function evaluates to zero (e.g. `degree < der_rank`).
     #[inline]
-    pub(crate) fn empty(total_length: usize) -> Self {
+    pub(crate) const fn empty(total_length: usize) -> Self {
         Self {
             start: 0,
             values: SmallVec::new(),

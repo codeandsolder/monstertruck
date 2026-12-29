@@ -3,8 +3,7 @@
 //! Split out of the module file so the source stays readable. The module
 //! name is unchanged, so every test keeps its path and its identity.
 
-use super::BasisWindow;
-use smallvec::smallvec;
+use super::{BasisValues, BasisWindow};
 
 #[test]
 fn empty_window_round_trips_to_zero_vector() {
@@ -19,7 +18,7 @@ fn empty_window_round_trips_to_zero_vector() {
 
 #[test]
 fn dense_window_reconstructs_full_vector_at_start_offset() {
-    let window = BasisWindow::new(2, smallvec![0.5, 0.3, 0.2], 6);
+    let window = BasisWindow::new(2, BasisValues::from([0.5, 0.3, 0.2]), 6);
     assert_eq!(window.start_index(), 2);
     assert_eq!(window.len(), 3);
     assert_eq!(window.values(), &[0.5, 0.3, 0.2]);
@@ -29,13 +28,13 @@ fn dense_window_reconstructs_full_vector_at_start_offset() {
 
 #[test]
 fn as_ref_yields_inner_values() {
-    let window = BasisWindow::new(1, smallvec![1.0, 0.0, 0.5], 4);
+    let window = BasisWindow::new(1, BasisValues::from([1.0, 0.0, 0.5]), 4);
     let as_ref: &[f64] = window.as_ref();
     assert_eq!(as_ref, &[1.0, 0.0, 0.5]);
 }
 
 #[test]
 fn window_at_end_pads_zeros_after_last_value() {
-    let window = BasisWindow::new(3, smallvec![0.25, 0.5], 5);
+    let window = BasisWindow::new(3, BasisValues::from([0.25, 0.5]), 5);
     assert_eq!(window.to_full_values(), vec![0.0, 0.0, 0.0, 0.25, 0.5]);
 }

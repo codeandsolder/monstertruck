@@ -96,7 +96,7 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
         let ring = self.topology.face(face);
         let weights = (0..ring.len())
             .map(|offset| self.face_weight(ring, offset))
-            .collect::<SmallVec<[Weight; 8]>>();
+            .collect::<SmallVec<Weight, 8>>();
         let total = weights
             .iter()
             .copied()
@@ -180,7 +180,7 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             .topology
             .vertex_edges(vertex)
             .map(|edge| self.vertex_weight(vertex, edge))
-            .collect::<SmallVec<[VertexWeight; 8]>>();
+            .collect::<SmallVec<VertexWeight, 8>>();
         let total = weights.iter().fold(Weight::ZERO, |sum, weight| {
             sum + weight.midpoint + weight.face_point
         });

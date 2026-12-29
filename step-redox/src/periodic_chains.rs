@@ -1190,7 +1190,7 @@ fn classify_gaps<'a>(
     let mids = centers
         .windows(2)
         .map(|pair| f64::midpoint(pair[0], pair[1]))
-        .collect::<smallvec::SmallVec<[f64; 16]>>();
+        .collect::<smallvec::SmallVec<f64, 16>>();
     for gap in gap_candidates.iter_mut() {
         gap.clear();
     }
@@ -1250,7 +1250,7 @@ fn classify_gaps<'a>(
         let gap_counts = gaps
             .iter()
             .map(Vec::len)
-            .collect::<smallvec::SmallVec<[usize; 16]>>();
+            .collect::<smallvec::SmallVec<usize, 16>>();
         *gap_memo = Some(GapMemo {
             candidates: gap_candidates.to_vec(),
             gaps,
@@ -1278,7 +1278,7 @@ fn phase_score(
         .sites
         .iter()
         .map(Vec::len)
-        .collect::<smallvec::SmallVec<[usize; 16]>>();
+        .collect::<smallvec::SmallVec<usize, 16>>();
     let midpoint = f64::midpoint(centers[0], centers[centers.len() - 1]);
     let lower = midpoint - candidate.tolerance_mm;
     let upper = midpoint + candidate.tolerance_mm;

@@ -695,7 +695,7 @@ dependencies = [
  "num-traits",
  "parking_lot",
  "serde",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror",
 ]
 
@@ -934,7 +934,7 @@ checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
 dependencies = [
  "libc",
  "redox_syscall",
- "smallvec",
+ "smallvec 1.16.5",
  "windows-link",
 ]
 
@@ -1312,6 +1312,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
+
+[[package]]
 name = "spade"
 version = "2.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1320,7 +1326,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "num-traits",
  "robust",
- "smallvec",
+ "smallvec 1.16.5",
 ]
 
 [[package]]
@@ -1388,7 +1394,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "smallvec",
+ "smallvec 2.0.0",
  "step-p21",
  "step-schema-cad",
  "tempfile",
