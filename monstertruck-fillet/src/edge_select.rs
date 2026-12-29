@@ -43,7 +43,7 @@ fn build_edge_face_map(shell: &Shell) -> HashMap<EdgeId, FaceList> {
                         v.push(face_idx);
                     }
                 })
-                .or_insert_with(|| smallvec::smallvec![face_idx]);
+                .or_insert_with(|| FaceList::from([face_idx]));
         });
     });
     map
