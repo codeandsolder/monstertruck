@@ -288,6 +288,7 @@ fn classify_relation<C, S>(
     region: &faces_classification::BooleanRegion<Point3, C, S>,
     tol: f64,
     shell_index: usize,
+    polygon: Option<&PolygonMesh>,
 ) -> ClassicResult<FaceRelation>
 where
     C: PolylineableCurve + ParameterDivision1D<Point = Point3> + Clone,
@@ -299,7 +300,7 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     if let Some(face) = region.try_face() {
-        return classify_face_relation(winding, &face, tol)
+        return classify_face_relation(winding, &face, tol, polygon)
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
     }
     let points =
@@ -482,29 +483,71 @@ fn process_non_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     weld_and_convert(&selected, output.operation(), BooleanTolerance::new(tol))
 }
 
+/// Successful classification of an unchanged original region. Keep its
+/// polygon so the full coplanar partition can consume it if the label-only
+/// shortcut fails. Split components retain their parent's key and must not
+/// be entered in this cache.
+struct PreparedLabel {
+    polygon: PolygonMesh,
+    relation: FaceRelation,
+}
+
+type PreparedLabels = rustc_hash::FxHashMap<usize, PreparedLabel>;
+
+fn triangulate_region<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    region: &AltRegion<C, S>,
+    mesh_tol: f64,
+) -> Option<PolygonMesh> {
+    Shell::from(vec![region.try_face()?])
+        .triangulation(mesh_tol)
+        .into_iter()
+        .next()?
+        .into_geometry()
+}
+
+fn prepare_label<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    winding: &WindingClassifier,
+    region: &AltRegion<C, S>,
+    tol: f64,
+    shell_index: usize,
+    reusable: bool,
+    labels: &mut PreparedLabels,
+) -> ClassicResult<FaceRelation> {
+    if !reusable {
+        return classify_relation(winding, region, tol, shell_index, None);
+    }
+    let polygon = triangulate_region(region, BooleanTolerance::new(tol).mesh_seed)
+        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
+    let relation = classify_relation(winding, region, tol, shell_index, Some(&polygon))?;
+    labels.insert(region.key(), PreparedLabel { polygon, relation });
+    Ok(relation)
+}
+
 struct PartitionEvidence<C, S> {
     regions: Vec<AltRegion<C, S>>,
     polygons: Vec<Option<PolygonMesh>>,
     by_key: HashMap<usize, usize>,
+    relations: rustc_hash::FxHashMap<usize, FaceRelation>,
 }
 
 fn partition_evidence<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     regions: &[AltRegion<C, S>],
     mesh_tol: f64,
+    mut labels: PreparedLabels,
 ) -> PartitionEvidence<C, S> {
     let mut valid_regions = Vec::new();
     let mut polygons = Vec::new();
     let mut by_key = HashMap::new();
+    let mut relations = rustc_hash::FxHashMap::default();
     for region in regions {
-        let Some(face) = region.try_face() else {
-            continue;
-        };
-        let triangulated = Shell::from(vec![face]).triangulation(mesh_tol);
-        let Some(poly_face) = triangulated.into_iter().next() else {
-            continue;
-        };
-        let Some(polygon) = poly_face.into_geometry() else {
-            continue;
+        let polygon = if let Some(label) = labels.remove(&region.key()) {
+            relations.insert(region.key(), label.relation);
+            label.polygon
+        } else {
+            let Some(polygon) = triangulate_region(region, mesh_tol) else {
+                continue;
+            };
+            polygon
         };
         by_key.insert(region.key(), polygons.len());
         valid_regions.push(region.clone());
@@ -514,6 +557,7 @@ fn partition_evidence<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         regions: valid_regions,
         polygons,
         by_key,
+        relations,
     }
 }
 
@@ -590,12 +634,23 @@ fn positive_region_components<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 /// the two input bounds; otherwise the full coplanar partition must run.
 fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     analysis: &PairAnalysis<C, S>,
+    labels: &mut [PreparedLabels; 2],
 ) -> Option<[Shell<Point3, C, S>; 2]> {
     let tol = analysis.tolerance;
     let [mut and0, mut or0, unknown0] = analysis.cls0.and_or_unknown();
     for region in unknown0 {
+        let reusable = region.is_materializable();
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding1, &region, tol, 0).ok()? {
+            match prepare_label(
+                &analysis.winding1,
+                &region,
+                tol,
+                0,
+                reusable,
+                &mut labels[0],
+            )
+            .ok()?
+            {
                 FaceRelation::Inside => and0.push(region),
                 FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
             }
@@ -603,8 +658,18 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     }
     let [mut and1, mut or1, unknown1] = analysis.cls1.and_or_unknown();
     for region in unknown1 {
+        let reusable = region.is_materializable();
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding0, &region, tol, 1).ok()? {
+            match prepare_label(
+                &analysis.winding0,
+                &region,
+                tol,
+                1,
+                reusable,
+                &mut labels[1],
+            )
+            .ok()?
+            {
                 FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
                 FaceRelation::Outside => or1.push(region),
             }
@@ -637,7 +702,8 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     analysis.cls0.integrate_by_component();
     analysis.cls1.integrate_by_component();
 
-    if let Some(shells) = classify_complete_label_shells(&analysis) {
+    let mut labels = [PreparedLabels::default(), PreparedLabels::default()];
+    if let Some(shells) = classify_complete_label_shells(&analysis, &mut labels) {
         // The complete-label shortcut requires both complementary shells as
         // evidence that no input material was lost. Retain that proof.
         return Ok(output.select(shells));
@@ -655,8 +721,9 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let partition_tolerance = BooleanTolerance::new(tol);
     let partition_geom_tol = partition_tolerance.length;
     let partition_mesh_tol = partition_tolerance.mesh_seed;
-    let evidence0 = partition_evidence(&all0, partition_mesh_tol);
-    let evidence1 = partition_evidence(&all1, partition_mesh_tol);
+    let [labels0, labels1] = labels;
+    let evidence0 = partition_evidence(&all0, partition_mesh_tol, labels0);
+    let evidence1 = partition_evidence(&all1, partition_mesh_tol, labels1);
     let planar0 = loops_store::PlanarMesh::from_polygons(&evidence0.polygons, partition_geom_tol);
     let planar1 = loops_store::PlanarMesh::from_polygons(&evidence1.polygons, partition_geom_tol);
 
@@ -680,8 +747,19 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 });
             let relation = if coincident {
                 FaceRelation::CoincidentSameFacing
+            } else if let Some(&relation) = evidence0.relations.get(&region.key()) {
+                relation
             } else {
-                classify_relation(&analysis.winding1, &region, tol, 0)?
+                classify_relation(
+                    &analysis.winding1,
+                    &region,
+                    tol,
+                    0,
+                    evidence0
+                        .by_key
+                        .get(&region.key())
+                        .and_then(|&i| evidence0.polygons[i].as_ref()),
+                )?
             };
             match relation {
                 FaceRelation::Inside => and0.push(region),
@@ -710,8 +788,19 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 });
             let relation = if coincident {
                 FaceRelation::CoincidentSameFacing
+            } else if let Some(&relation) = evidence1.relations.get(&region.key()) {
+                relation
             } else {
-                classify_relation(&analysis.winding0, &region, tol, 1)?
+                classify_relation(
+                    &analysis.winding0,
+                    &region,
+                    tol,
+                    1,
+                    evidence1
+                        .by_key
+                        .get(&region.key())
+                        .and_then(|&i| evidence1.polygons[i].as_ref()),
+                )?
             };
             match relation {
                 FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
@@ -1146,6 +1235,60 @@ mod structural_classification_tests {
             );
             top.invert();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_classification_retains_distinct_inside_outside_material_regions()
+    -> ClassicResult<()> {
+        let solid = unit_cube();
+        let tol = 1.0e-5;
+        let poly_shell = solid.boundaries()[0].triangulation(BooleanTolerance::new(tol).mesh_seed);
+        let winding = WindingClassifier::new(&poly_shell);
+        let inside = flat_region(0.25, 0.75, 0.5, 1);
+        let outside = flat_region(1.25, 1.75, 0.5, 2);
+        let mut labels = PreparedLabels::default();
+        assert_eq!(
+            prepare_label(&winding, &inside, tol, 0, true, &mut labels)?,
+            FaceRelation::Inside
+        );
+        assert_eq!(
+            prepare_label(&winding, &outside, tol, 0, true, &mut labels)?,
+            FaceRelation::Outside
+        );
+        let evidence = partition_evidence(
+            &[inside, outside],
+            BooleanTolerance::new(tol).mesh_seed,
+            labels,
+        );
+        assert_eq!(evidence.regions.len(), 2);
+        for (region, expected) in evidence
+            .regions
+            .iter()
+            .zip([FaceRelation::Inside, FaceRelation::Outside])
+        {
+            let polygon = evidence
+                .by_key
+                .get(&region.key())
+                .and_then(|&index| evidence.polygons[index].as_ref());
+            assert_eq!(
+                classify_relation(&winding, region, tol, 0, polygon)?,
+                expected
+            );
+        }
+        // Child regions inherit a source key but their geometric votes must
+        // remain independent when the original region had to be split.
+        let first = flat_region(0.25, 0.75, 0.5, 7);
+        let second = flat_region(1.25, 1.75, 0.5, 7);
+        let mut labels = PreparedLabels::default();
+        assert_eq!(
+            prepare_label(&winding, &first, tol, 0, false, &mut labels)?,
+            FaceRelation::Inside
+        );
+        assert_eq!(
+            prepare_label(&winding, &second, tol, 0, false, &mut labels)?,
+            FaceRelation::Outside
+        );
         Ok(())
     }
 

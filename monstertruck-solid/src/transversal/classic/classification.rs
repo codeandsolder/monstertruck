@@ -46,29 +46,39 @@ where
     C: PolylineableCurve + Clone,
     S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    const MAX_CLASSIFICATION_SAMPLES: usize = 9;
-
     let shell = Shell::from(vec![face.clone()]);
     let triangulated = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
+    triangulated
+        .first()?
+        .with_geometry(|mesh| samples_from_polygon(face, mesh.as_ref()?, tol))
+}
+
+/// The same classification witnesses can be extracted from the partition's
+/// existing tessellation at the same mesh tolerance.
+fn samples_from_polygon<C, S>(
+    face: &Face<Point3, C, S>,
+    polygon: &super::PolygonMesh,
+    tol: f64,
+) -> Option<Vec<Point3>>
+where
+    C: PolylineableCurve + Clone,
+    S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    const MAX_CLASSIFICATION_SAMPLES: usize = 9;
     let minimum_triangle_area = BooleanTolerance::new(tol).area_floor;
-    let mut candidates = triangulated.first()?.with_geometry(|mesh| {
-        let polygon = mesh.as_ref()?;
-        let positions = polygon.positions();
-        Some(
-            polygon
-                .faces()
-                .triangle_iter()
-                .filter_map(|triangle| {
-                    let a = positions[triangle[0].pos];
-                    let b = positions[triangle[1].pos];
-                    let c = positions[triangle[2].pos];
-                    let area2 = (b - a).cross(&(c - a)).norm();
-                    (area2.is_finite() && area2 > minimum_triangle_area)
-                        .then_some((area2, Point3::from((a.coords + b.coords + c.coords) / 3.0)))
-                })
-                .collect::<Vec<_>>(),
-        )
-    })?;
+    let positions = polygon.positions();
+    let mut candidates = polygon
+        .faces()
+        .triangle_iter()
+        .filter_map(|triangle| {
+            let a = positions[triangle[0].pos];
+            let b = positions[triangle[1].pos];
+            let c = positions[triangle[2].pos];
+            let area2 = (b - a).cross(&(c - a)).norm();
+            (area2.is_finite() && area2 > minimum_triangle_area)
+                .then_some((area2, Point3::from((a.coords + b.coords + c.coords) / 3.0)))
+        })
+        .collect::<Vec<_>>();
     if candidates.is_empty() {
         // A perfectly valid face may have just two curved edges and two
         // topological vertices. When its tessellator emits no triangles, use
@@ -270,6 +280,7 @@ pub(super) fn classify_face_relation<C, S>(
     winding: &WindingClassifier,
     face: &Face<Point3, C, S>,
     tol: f64,
+    polygon: Option<&super::PolygonMesh>,
 ) -> Option<FaceRelation>
 where
     C: PolylineableCurve + Clone,
@@ -280,7 +291,10 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    let points = sample_points_on_face(face, tol)?;
+    let points = match polygon {
+        Some(polygon) => samples_from_polygon(face, polygon, tol),
+        None => sample_points_on_face(face, tol),
+    }?;
     face.with_geometry(|surface| {
         if face.orientation() {
             classify_points_relation(winding, points, surface, tol)
