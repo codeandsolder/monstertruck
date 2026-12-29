@@ -1159,7 +1159,7 @@ fn all_quad_subdivision_preserves_real_quad_cells_at_different_scales() {
                 ..Default::default()
             },
         );
-        assert!(mesh.tri_faces().is_empty());
+        assert_eq!(mesh.tri_faces(), []);
         assert_eq!(mesh.quad_faces().len(), 3, "scale {scale}");
         for quad in mesh.quad_faces() {
             assert_eq!(quad.iter().map(|vertex| vertex.pos).unique().count(), 4);
