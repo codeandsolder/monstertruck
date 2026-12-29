@@ -46,7 +46,7 @@ fn successful_iges_decode_preserves_loss_details() {
         .decode(
             &mut file,
             &DecodeOptions {
-                depth: DecodeDepth::Geometry,
+                demand: DecodeDepth::Geometry.into(),
                 ..DecodeOptions::default()
             },
         )
