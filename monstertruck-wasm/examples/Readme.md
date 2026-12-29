@@ -1,27 +1,8 @@
-# Ad-hoc viewer by `truck-js`
+# Rust/WASM mesh viewer
 
-## How to run
+From this directory, run `trunk serve --locked` with Trunk and the workspace's
+Rust toolchain (including `wasm32-unknown-unknown`). Trunk generates the
+JavaScript loader; the viewer itself is Rust.
 
-### Prepare
-
-```bash
-cargo install wasm-pack basic-http-server
-```
-
-### Running script
-
-```bash
-wasm-pack build --target web
-cp examples/bootstrap.js examples/index.html examples/script.js pkg
-cd pkg
-basic-http-server -a 127.0.0.1:8080
-```
-
-## How to use
-
-- Dragging the mouse rotates the model.
-- To change the shape, select the shape file (json) modeled by truck-modeling from the button below the canvas.
-
-## Pre-build page
-
-[![adhoc-viewer](https://img.shields.io/badge/Adhoc-Viewer-lightgrey)](https://ricos.pages.ritc.jp/truck/truck/adhoc-viewer)
+Drag the model to orbit. Open a modeled solid JSON or STEP file to replace
+the initial cube. Download the triangulated model as OBJ.

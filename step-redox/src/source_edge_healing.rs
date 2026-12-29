@@ -539,46 +539,38 @@ mod tests {
     use monstertruck_io::step::save::StepDisplay;
 
     #[test]
-    fn original_manufacturer_slot_edges_generate_new_oriented_hyperbolas() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
+    fn authored_slot_edges_generate_new_oriented_hyperbolas() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
         let [section] = exchange.data.as_slice() else {
             bail!("fixture must have exactly one STEP DATA section");
         };
-        for (edge_id, plane_face, cone_face, plane_coedge, cone_coedge, minimum) in [
-            (93481, 125_603, 58899, 127_890, 139_074, 1.57e-4),
-            (120_654, 75450, 36791, 6237, 55873, 8.38e-5),
-        ] {
-            let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-                solid_id: 15385,
-                source: StepEdge {
-                    id: edge_id,
-                    entities: &section.entities,
-                },
-                source_plane_face_id: plane_face,
-                source_cone_face_id: cone_face,
-                source_coordinate_scale_mm: 1.0,
-                endpoint_tolerance_mm: 1.0e-8,
-                target_gap_mm: 1.0e-9,
-            })?;
+        for (case, increasing_azimuth) in authored.cases.into_iter().zip([false, true]) {
+            let candidate = propose_plane_cone_hyperbola_healing(
+                case.request(authored.solid_id, &section.entities),
+            )?;
             let evidence = &candidate.evidence;
-            assert_eq!(evidence.original_solid_id, 15385);
-            assert_eq!(evidence.original_edge_id, edge_id);
+            assert_eq!(evidence.original_solid_id, authored.solid_id);
+            assert_eq!(evidence.original_edge_id, case.edge_id);
             assert_eq!(evidence.source_representation_tolerance_mm, 1.0e-5);
-            assert!(evidence.minimum_source_to_healed_locus_separation_mm > minimum);
+            assert!(evidence.minimum_source_to_healed_locus_separation_mm > 2.0e-4);
             assert!(!candidate.trim.forward());
-            assert!(evidence.healed_source_start_residual_mm < 1.0e-11);
-            assert!(evidence.healed_source_end_residual_mm < 1.0e-11);
+            assert!(evidence.healed_source_start_residual_mm < 1.0e-10);
+            assert!(evidence.healed_source_end_residual_mm < 1.0e-10);
             assert!(evidence.healed_source_plane_max_residual_mm < 1.0e-8);
-            assert_eq!(evidence.source_plane_coedge.oriented_edge_id, plane_coedge);
-            assert_eq!(evidence.source_cone_coedge.oriented_edge_id, cone_coedge);
+            assert_eq!(
+                evidence.source_plane_coedge.oriented_edge_id,
+                case.plane_coedge
+            );
+            assert_eq!(
+                evidence.source_cone_coedge.oriented_edge_id,
+                case.cone_coedge
+            );
             assert_ne!(
                 evidence.source_plane_coedge.parameter_forward,
                 evidence.source_cone_coedge.parameter_forward
             );
-            assert!(!evidence.conical_uv_increasing_azimuth);
+            assert_eq!(evidence.conical_uv_increasing_azimuth, increasing_azimuth);
             assert!(evidence.conical_uv_azimuth_span_rad > 0.0);
             assert!(evidence.conical_uv_azimuth_span_rad < std::f64::consts::PI);
             assert!(evidence.conical_reference_x_axis_dot.abs() < 1.0e-12);
@@ -640,25 +632,13 @@ mod tests {
 
     #[test]
     fn unrelated_faces_wrong_solid_and_tampered_uncertainty_are_rejected() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
-        let request = HyperbolaHealingRequest {
-            solid_id: 15385,
-            source: StepEdge {
-                id: 93481,
-                entities: &exchange.data[0].entities,
-            },
-            source_plane_face_id: 125_603,
-            source_cone_face_id: 58899,
-            source_coordinate_scale_mm: 1.0,
-            endpoint_tolerance_mm: 1.0e-8,
-            target_gap_mm: 1.0e-9,
-        };
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
+        let [first, second] = authored.cases;
+        let request = first.request(authored.solid_id, &exchange.data[0].entities);
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-                source_plane_face_id: 75450,
+                source_plane_face_id: second.plane_face_id,
                 ..request
             })
             .is_err()
@@ -677,29 +657,34 @@ mod tests {
             })
             .is_err()
         );
-        let tampered = source.replace("LENGTH_MEASURE(0.00001)", "LENGTH_MEASURE(0.001)");
-        assert_ne!(source, tampered);
-        let untrusted = step_p21::parser::parse(&tampered)?;
+        let tampered = crate::test_fixtures::authored_radial_disagreement_at(0.001)?;
+        let untrusted = step_p21::parser::parse(&tampered.source)?;
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
                 source: StepEdge {
-                    id: 93481,
+                    id: first.edge_id,
                     entities: &untrusted.data[0].entities
                 },
                 ..request
             })
             .is_err()
         );
-        let flipped_coedge = source.replace(
-            "#139074=ORIENTED_EDGE('NONE',*,*,#93481,.T.);",
-            "#139074=ORIENTED_EDGE('NONE',*,*,#93481,.F.);",
-        );
-        assert_ne!(source, flipped_coedge);
-        let unoriented = step_p21::parser::parse(&flipped_coedge)?;
+        let mut unoriented = exchange.clone();
+        let entities = &mut unoriented.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let record = step_p21::graph::simple_record_mut(&mut entities[index[&first.cone_coedge]])
+            .context("authored coedge")?;
+        let step_p21::ast::Parameter::List(params) = &mut record.parameter else {
+            bail!("expected oriented edge parameters");
+        };
+        let step_p21::ast::Parameter::Enumeration(sense) = &mut params[4] else {
+            bail!("expected oriented edge sense");
+        };
+        *sense = if sense == "T" { "F" } else { "T" }.to_owned();
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
                 source: StepEdge {
-                    id: 93481,
+                    id: first.edge_id,
                     entities: &unoriented.data[0].entities
                 },
                 ..request

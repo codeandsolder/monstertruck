@@ -3,13 +3,14 @@
 //! cargo +1.100.0 run -p monstertruck-io --example profile-step-parse --release --offline
 //! cargo +1.100.0 run -p monstertruck-io --example profile-step-parse --release --offline -- --fingerprint-corpus
 //!
-//! Timing depends on host load; no time-based assertions are made.
+//! Add --hydrate to profile section indexing, units and typed table hydration
+//! separately on the same fixtures. No timing assertion depends on host load.
 
 use anyhow::{Context, Result, ensure};
-use monstertruck_io::step::load::ParsedStepSource;
+use monstertruck_io::step::load::{ParsedStepSource, Table, units::SourceLengthUnits};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
-use step_p21::encoding::decode_legacy_cad_input;
+use step_p21::{encoding::decode_legacy_cad_input, graph::build_index};
 
 fn median_duration(runs: usize, mut measure: impl FnMut() -> Result<()>) -> Result<Duration> {
     ensure!(runs > 0, "benchmark needs at least one run");
@@ -64,6 +65,43 @@ fn profile(name: &str, bytes: &[u8], runs: usize) -> Result<()> {
     Ok(())
 }
 
+// Keep the parsed AST alive throughout. These measurements include destruction
+// of the newly allocated index, unit map or holder table, but never parsing.
+fn profile_hydration(name: &str, bytes: &[u8], runs: usize) -> Result<()> {
+    let source = ParsedStepSource::parse(bytes)?;
+    for (ordinal, section) in source.exchange.data.iter().enumerate() {
+        let index = build_index(&section.entities);
+        let table = Table::from_data_section(section);
+        let index_time = median_duration(runs, || {
+            black_box(build_index(black_box(&section.entities)));
+            Ok(())
+        })?;
+        let units_time = median_duration(runs, || {
+            black_box(SourceLengthUnits::new(
+                black_box(&section.entities),
+                black_box(&index),
+            ));
+            Ok(())
+        })?;
+        let table_time = median_duration(runs, || {
+            black_box(Table::from_data_section(black_box(section)));
+            Ok(())
+        })?;
+        println!(
+            "{name}: section={ordinal}, entities={}, opaque={}, refused={}, unexpected_shape={}, solids={}, runs={runs}, index_median_us={}, units_median_us={}, table_median_us={}",
+            section.entities.len(),
+            table.opaque.len(),
+            table.entity_report.total_refused(),
+            table.entity_report.total_shape_unexpected(),
+            table.manifold_solid_brep.len(),
+            index_time.as_micros(),
+            units_time.as_micros(),
+            table_time.as_micros(),
+        );
+    }
+    Ok(())
+}
+
 /// Compare complete parsed ASTs across dependency versions. These Debug hashes
 /// are comparable only with the same Rust toolchain and fixture content; they
 /// are not a stable interchange format or a cryptographic integrity check.
@@ -111,23 +149,28 @@ fn main() -> Result<()> {
         return fingerprint_corpus();
     }
     let runs = if cfg!(debug_assertions) { 10 } else { 64 };
-    profile(
-        "production_radial_slot",
+    let measure = if std::env::args().any(|arg| arg == "--hydrate") {
+        profile_hydration
+    } else {
+        profile
+    };
+    measure(
+        "synthetic_radial_slot",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../step-redox/validation/fixtures/production_radial_slot.step"
+            "/../step-redox/validation/fixtures/synthetic_radial_slot.step"
         )),
         runs,
     )?;
-    profile(
-        "native_split_ring_hollow_cylinder",
+    measure(
+        "synthetic_large_stepped_reliefs",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../step-redox/validation/fixtures/native_split_ring_hollow_cylinder.step"
+            "/../step-redox/validation/fixtures/synthetic_large_stepped_reliefs.step"
         )),
         runs,
     )?;
-    profile(
+    measure(
         "nested_boundary_boss",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

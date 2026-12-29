@@ -71,15 +71,13 @@ wasm-build:
 webgl-build:
     RUSTFLAGS='{{ wasm_rustflags }}' cargo build --target=wasm32-unknown-unknown --features webgl
 
-# Build and run the JS/Deno tests for `monstertruck-wasm`.
-wasm-js-test:
-    RUSTFLAGS='--cfg=getrandom_backend="wasm_js"' bash -c '\
-        cd monstertruck-wasm && \
-        wasm-pack build --target web && \
-        deno test -A tests/'
+# Run binding-facing geometry regressions natively and in browser WASM.
+wasm-binding-test:
+    cargo test --locked -p monstertruck-wasm --test geometry
+    bash step-redox/web/test-browser.sh
 
-# Full wasm test suite: wasm32 build + webgl build + JS tests.
-wasm-test: wasm-build webgl-build wasm-js-test
+# Full wasm test suite: wasm32 build + webgl build + browser tests.
+wasm-test: wasm-build webgl-build wasm-binding-test
 
 # Build the ad-hoc viewer (wasm-pack + bootstrap files).
 adhoc-viewer:

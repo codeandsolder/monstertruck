@@ -4,18 +4,19 @@
 //! exact replacement curves, explicit endpoint topology, and face-boundary splices. This module
 //! resolves every retained target through StableIds, allocates identity only for genuinely new
 //! topology, regenerates exact face-local trims for every changed edge use, compacts dead storage,
-//! cleans dangling topology attributes, validates the resulting runtime topology, and commits only
+//! cleans dangling topology attributes, validates the resulting compressed topology, and commits only
 //! if the complete transaction succeeds.
 
 use crate::compress::{
     CompressedEdge, CompressedEdgeUse, CompressedTrimmedShell, CompressedTrimmedSolid,
     StableIdEntity, StableIdLocation,
 };
-use crate::trimmed::TrimmedSolid;
 use crate::{ExactParameterBoundary2D, StableId, StableIdExhausted};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::BTreeSet;
 use thiserror::Error;
+
+mod validation;
 
 /// Vertex reference used by a normalized topology patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +217,7 @@ struct ResolvedLocation {
     index: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResolvedVertexRef {
     Existing(usize),
     New(usize),
@@ -284,7 +285,9 @@ where
     /// # Errors
     /// Returns [`CompressedTopologyPatchError`] without modifying `self` if target resolution,
     /// normalized-plan structure, exact trim regeneration, compaction, `StableId` allocation, or final
-    /// topology validation fails.
+    /// topology validation fails. Existing periodic curves and seam incidences
+    /// retain their imported topology and are validated without splitting the
+    /// stored geometry.
     pub fn apply_topology_patch(
         &mut self,
         patch: &CompressedTrimmedTopologyPatch<P, C>,
@@ -297,7 +300,9 @@ where
         let after_ids = topology_ids(&candidate);
         cleanup_removed_attributes(&mut candidate, &before_ids, &after_ids);
         validate_patch_wire_continuity(&candidate)?;
-        let _: TrimmedSolid<P, C, S, T> = candidate.clone().try_into()?;
+        for shell in &candidate.boundaries {
+            validation::check_shell(shell)?;
+        }
         *self = candidate;
         Ok(result)
     }
@@ -417,6 +422,23 @@ fn resolve_vertex_ref<P, C, S, T>(
     }
 }
 
+/// A topology patch must not create a collapsed edge. Imported
+/// periodic edges may remain unchanged, but their endpoint identity
+/// cannot be reused as a substitute for a proper new interval.
+fn resolve_edge_vertices<P, C, S, T>(
+    solid: &CompressedTrimmedSolid<P, C, S, T>,
+    vertices: (PatchVertexRef, PatchVertexRef),
+    new_len: usize,
+    boundary: &mut Option<usize>,
+) -> Result<(ResolvedVertexRef, ResolvedVertexRef), CompressedTopologyPatchError> {
+    let front = resolve_vertex_ref(solid, vertices.0, new_len, boundary)?;
+    let back = resolve_vertex_ref(solid, vertices.1, new_len, boundary)?;
+    if front == back {
+        return Err(crate::errors::Error::SameVertex.into());
+    }
+    Ok((front, back))
+}
+
 fn resolve_edge_ref<P, C, S, T>(
     solid: &CompressedTrimmedSolid<P, C, S, T>,
     reference: PatchEdgeRef,
@@ -455,15 +477,9 @@ fn resolve_patch<P, C: Clone, S, T>(
 
     let mut new_edges = Vec::with_capacity(patch.new_edges.len());
     for edge in &patch.new_edges {
-        let front = resolve_vertex_ref(
+        let (front, back) = resolve_edge_vertices(
             solid,
-            edge.vertices.0,
-            patch.new_vertices.len(),
-            &mut boundary,
-        )?;
-        let back = resolve_vertex_ref(
-            solid,
-            edge.vertices.1,
+            edge.vertices,
             patch.new_vertices.len(),
             &mut boundary,
         )?;
@@ -478,15 +494,9 @@ fn resolve_patch<P, C: Clone, S, T>(
         }
         let location = resolve_target(solid, edge.edge, StableIdEntity::Edge)?;
         accept_boundary(&mut boundary, location)?;
-        let front = resolve_vertex_ref(
+        let (front, back) = resolve_edge_vertices(
             solid,
-            edge.vertices.0,
-            patch.new_vertices.len(),
-            &mut boundary,
-        )?;
-        let back = resolve_vertex_ref(
-            solid,
-            edge.vertices.1,
+            edge.vertices,
             patch.new_vertices.len(),
             &mut boundary,
         )?;

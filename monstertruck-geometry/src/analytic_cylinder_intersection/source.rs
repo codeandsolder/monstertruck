@@ -5,6 +5,8 @@
 //! local wedge prove single directed angular traversal. The original spline
 //! remains a separate geometric object, not an exact intersection certificate.
 
+mod orthogonal;
+
 use super::{CylinderCarrier, CylinderIntersectionArc, IntersectionBranch};
 use crate::{
     analytic_curve_incidence::valid,
@@ -119,6 +121,24 @@ impl BoundedSourceIntersection {
         let separation_lower = (primary_deviation.lower.max(secondary_deviation.lower)
             - arc.arithmetic_margin)
             .max(0.0);
+        // Separate carrier residual maxima can occur at different points
+        // or cancel under angular projection. Near an admission boundary,
+        // try a correlated full-span bound instead of enlarging the budget.
+        let separation_upper =
+            if separation_lower <= endpoint_tolerance && separation_upper > endpoint_tolerance {
+                orthogonal::separation_upper(
+                    primary,
+                    secondary,
+                    source,
+                    arc.branch,
+                    (endpoint_tolerance - rounding).next_down(),
+                )
+                .map_or(separation_upper, |bound| {
+                    separation_upper.min((bound + rounding).next_up())
+                })
+            } else {
+                separation_upper
+            };
         if !separation_upper.is_finite() || separation_lower > separation_upper {
             return None;
         }

@@ -8,8 +8,8 @@ use super::{
     source_sectors::{SourceSectorPair, paired_sectors},
 };
 use crate::Point3;
+use monstertruck_core::{disjoint_set::DenseDisjointSet, interval::Interval};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::collections::VecDeque;
 
 mod forced;
 mod multiplicity;
@@ -33,76 +33,6 @@ pub struct SeparatedSourceVertex {
 // must not be isolated as a material body. Inward-oriented cavity shells
 // are legitimate, so the sign itself is not constrained.
 #[derive(Clone, Copy)]
-struct Interval {
-    low: f64,
-    high: f64,
-}
-
-impl Interval {
-    const ZERO: Self = Self {
-        low: 0.0,
-        high: 0.0,
-    };
-    const UNKNOWN: Self = Self {
-        low: f64::NEG_INFINITY,
-        high: f64::INFINITY,
-    };
-
-    fn difference(a: f64, b: f64) -> Self {
-        let d = a - b;
-        Self {
-            low: d.next_down(),
-            high: d.next_up(),
-        }
-    }
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            low: (self.low + other.low).next_down(),
-            high: (self.high + other.high).next_up(),
-        }
-    }
-
-    fn subtract(self, other: Self) -> Self {
-        Self {
-            low: (self.low - other.high).next_down(),
-            high: (self.high - other.low).next_up(),
-        }
-    }
-
-    fn multiply(self, other: Self) -> Self {
-        let products = [
-            self.low * other.low,
-            self.low * other.high,
-            self.high * other.low,
-            self.high * other.high,
-        ];
-        if products.iter().any(|x| !x.is_finite()) {
-            return Self::UNKNOWN;
-        }
-        Self {
-            low: products
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min)
-                .next_down(),
-            high: products
-                .iter()
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max)
-                .next_up(),
-        }
-    }
-
-    fn resolves_sign(self, positive: Option<bool>) -> bool {
-        self.low.is_finite()
-            && self.high.is_finite()
-            && ((positive != Some(false) && self.low > 0.0)
-                || (positive != Some(true) && self.high < 0.0))
-    }
-}
-
-#[derive(Clone, Copy)]
 struct ComponentVolume {
     origin: Point3,
     six_volume: Interval,
@@ -112,26 +42,26 @@ impl ComponentVolume {
     fn add_polygon(&mut self, positions: &[Point3], vertices: &[usize]) {
         let local = |id: usize| {
             std::array::from_fn::<_, 3, _>(|i| {
-                Interval::difference(positions[id][i], self.origin[i])
+                Interval::point(positions[id][i]).sub_outward(Interval::point(self.origin[i]))
             })
         };
         let first = local(vertices[0]);
         for pair in vertices[1..].windows(2) {
             let second = local(pair[0]);
             let third = local(pair[1]);
-            let mut determinant = Interval::ZERO;
+            let mut determinant = Interval::point(0.0);
             for (i, coordinate) in first.into_iter().enumerate() {
                 let j = (i + 1) % 3;
                 let k = (i + 2) % 3;
-                determinant = determinant.add(
-                    coordinate.multiply(
+                determinant = determinant.add_outward(
+                    coordinate.mul_outward(
                         second[j]
-                            .multiply(third[k])
-                            .subtract(second[k].multiply(third[j])),
+                            .mul_outward(third[k])
+                            .sub_outward(second[k].mul_outward(third[j])),
                     ),
                 );
             }
-            self.six_volume = self.six_volume.add(determinant);
+            self.six_volume = self.six_volume.add_outward(determinant);
         }
     }
 }
@@ -146,39 +76,18 @@ fn connected_membership(
     incidence: &EdgeIncidence,
     pairs: impl IntoIterator<Item = [usize; 2]>,
 ) -> (Vec<usize>, usize) {
-    let mut neighbors = vec![Vec::new(); polygon_count];
+    let mut components = DenseDisjointSet::new(polygon_count);
     for uses in incidence.values() {
         if let [a, b] = uses.as_slice()
             && a.1 != b.1
         {
-            neighbors[a.0].push(b.0);
-            neighbors[b.0].push(a.0);
+            components.union(a.0, b.0);
         }
     }
     for [a, b] in pairs {
-        neighbors[a].push(b);
-        neighbors[b].push(a);
+        components.union(a, b);
     }
-    let mut membership = vec![usize::MAX; polygon_count];
-    let mut count = 0;
-    for seed in 0..polygon_count {
-        if membership[seed] != usize::MAX {
-            continue;
-        }
-        let id = count;
-        count += 1;
-        membership[seed] = id;
-        let mut queue = VecDeque::from([seed]);
-        while let Some(current) = queue.pop_front() {
-            for &neighbor in &neighbors[current] {
-                if membership[neighbor] == usize::MAX {
-                    membership[neighbor] = id;
-                    queue.push_back(neighbor);
-                }
-            }
-        }
-    }
-    (membership, count)
+    components.membership()
 }
 
 fn closed_components(
@@ -213,13 +122,18 @@ fn closed_components(
             volumes[id]
                 .get_or_insert(ComponentVolume {
                     origin: positions[polygon.vertices[0]],
-                    six_volume: Interval::ZERO,
+                    six_volume: Interval::point(0.0),
                 })
                 .add_polygon(positions, &polygon.vertices);
         }
     }
     for (closed, volume) in closed.iter_mut().zip(volumes) {
-        *closed &= volume.is_some_and(|v| v.six_volume.resolves_sign(positive));
+        *closed &= volume.is_some_and(|v| {
+            let bound = v.six_volume;
+            bound.finite()
+                && ((positive != Some(false) && bound.lo > 0.0)
+                    || (positive != Some(true) && bound.hi < 0.0))
+        });
     }
     membership
         .into_iter()

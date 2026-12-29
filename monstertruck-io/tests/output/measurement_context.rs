@@ -43,11 +43,7 @@ fn step_model_custom_measurement_context_appears() {
 
 #[test]
 fn step_models_default_measurement_context_is_millimetres() {
-    let json = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/shape/cube.json"
-    ));
-    let csolid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
+    let csolid = super::fixtures::unit_cube().compress();
     let models: StepModels<_, _, _> = std::iter::once(&csolid).collect();
     let text = models.to_string();
     assert!(
@@ -65,11 +61,7 @@ fn step_models_default_measurement_context_is_millimetres() {
 
 #[test]
 fn step_models_custom_measurement_context_appears() {
-    let json = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../fixtures/shape/cube.json"
-    ));
-    let csolid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
+    let csolid = super::fixtures::unit_cube().compress();
     let context = StepMeasurementContext {
         length_prefix: SiPrefix::Micro,
         distance_accuracy_value: 2.0e-7,
