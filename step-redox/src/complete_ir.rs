@@ -6668,10 +6668,21 @@ END-ISO-10303-21;
         let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let entities = &parsed.data[source.data_section].entities;
         if !rebuilt_kernel_boundary_matches_source(&kernel, &rebuilt, source.id, entities)? {
-            let exported = monstertruck_io::step::load::ParsedStepSource::parse(
-                kernel.to_step(&rebuilt)?.as_bytes(),
-            )?
-            .exchange;
+            let output = kernel.to_step(&rebuilt)?;
+            // This is the single independently authored calibration solid,
+            // not arbitrary user input. The exact failed export is a small,
+            // reproducible witness of the incomplete bounded edge proof.
+            const MAX_REPRODUCER_BYTES: usize = 128 * 1024;
+            if output.len() <= MAX_REPRODUCER_BYTES {
+                eprintln!(
+                    "BEGIN authored-round-tail-rebuilt.step bytes={}\n{output}\nEND authored-round-tail-rebuilt.step",
+                    output.len()
+                );
+            } else {
+                eprintln!("authored-round-tail-rebuilt.step is {} bytes", output.len());
+            }
+            let exported =
+                monstertruck_io::step::load::ParsedStepSource::parse(output.as_bytes())?.exchange;
             let [section] = exported.data.as_slice() else {
                 bail!("round-tail replay did not export one DATA section");
             };
