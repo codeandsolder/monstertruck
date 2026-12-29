@@ -136,10 +136,10 @@ fn cadmpeg_recovers_the_expected_topology_from_every_fixture() {
         };
 
         let got = (
-            ir.model.bodies.len(),
-            ir.model.faces.len(),
-            ir.model.edges.len(),
-            ir.model.vertices.len(),
+            ir.geometry.bodies.len(),
+            ir.geometry.faces.len(),
+            ir.geometry.edges.len(),
+            ir.geometry.vertices.len(),
         );
         if got != (bodies, faces, edges, vertices) {
             failures.push(format!(

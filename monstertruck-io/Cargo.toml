@@ -60,16 +60,16 @@ monstertruck-mesh = { workspace = true }
 
 # IGES. The cadmpeg codecs all decode into ONE intermediate representation, which
 # is why this crate holds a single converter rather than one per format.
-cadmpeg-ir = { version = "0.6", optional = true }
-cadmpeg-codec-iges = { version = "0.6", optional = true }
-cadmpeg-codec-step = { version = "0.6", optional = true }
+cadmpeg-ir = { version = "=0.7.1", optional = true }
+cadmpeg-codec-iges = { version = "=0.7.1", optional = true }
+cadmpeg-codec-step = { version = "=0.7.1", optional = true }
 # `ReadSeek` lives here, not in cadmpeg-ir. Renamed from `cadmpeg-codec-core`
 # at 0.4; depending on both would give two incompatible `ReadSeek` traits.
-cadmpeg-core = { version = "0.6", optional = true }
+cadmpeg-core = { version = "=0.7.1", optional = true }
 
 [dev-dependencies]
 # Use cadmpeg's independent cube fixture to validate its IR contract.
-cadmpeg-ir = { version = "0.6", features = ["examples"] }
+cadmpeg-ir = { version = "=0.7.1" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 image = { workspace = true, features = ["png"] }

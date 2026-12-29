@@ -16,5 +16,16 @@
       "datasourceTemplate": "crate",
       "depNameTemplate": "cargo-rdme"
     }
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "/^cadmpeg-/"
+      ],
+      "groupName": "cadmpeg crate family"
+    }
   ]
 }

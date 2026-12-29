@@ -63,6 +63,7 @@ fn imagebuffer2texture(
         dimension: TextureDimension::D2,
         format: TextureFormat::Rgba8Unorm,
         view_formats: &[],
+        texture_binding_view_dimension: None,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
     });
     let bytes_per_row = texture_bytes_per_row(size.width, 4)?;

@@ -157,6 +157,7 @@ pub fn init_device(backends: Backends) -> Result<DeviceHandler, GpuError> {
                 required_limits: Limits::default(),
                 memory_hints: MemoryHints::default(),
                 experimental_features: ExperimentalFeatures::disabled(),
+                default_queue: wgpu::QueueDescriptor::default(),
                 trace: Trace::default(),
                 label: None,
             })
