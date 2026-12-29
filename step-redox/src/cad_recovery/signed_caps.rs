@@ -324,6 +324,23 @@ fn proven_assembly_fragment(
     })
 }
 
+fn cutter_evidence<'a>(
+    reduced: &crate::reduced_brep::ReducedSolid,
+    proposals: &'a [SignedCapPairProposal],
+) -> Vec<CutterEvidence<'a>> {
+    proposals
+        .iter()
+        .filter(|p| p.interval == CapInterval::Void)
+        .filter_map(|p| {
+            Some(CutterEvidence {
+                proposal: p,
+                witnesses: cutter_cap_witnesses(reduced, p)?,
+                rounds: OnceCell::new(),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
@@ -341,17 +358,7 @@ pub(super) fn recover<K: CadKernel>(
     }
     let incidence = FaceIncidence::new(reduced);
     let lips = super::tapered_lip::Candidates::new(&incidence, &proposals);
-    let cutters = proposals
-        .iter()
-        .filter(|p| p.interval == CapInterval::Void)
-        .filter_map(|p| {
-            Some(CutterEvidence {
-                proposal: p,
-                witnesses: cutter_cap_witnesses(reduced, p)?,
-                rounds: OnceCell::new(),
-            })
-        })
-        .collect::<Vec<_>>();
+    let cutters = cutter_evidence(reduced, &proposals);
     let mut best = CheapestProvenFragment::default();
     let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
     for host in hosts {

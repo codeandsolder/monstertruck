@@ -1246,7 +1246,7 @@ fn classify_gaps<'a>(
         let mut gap_of = FxHashMap::<u64, usize>::default();
         let mut fixed = seed.remaining.clone();
         for (index, faces) in gaps.iter().enumerate() {
-            for &face in faces.iter() {
+            for &face in faces {
                 gap_of.insert(face, index);
                 fixed.remove(&face);
             }

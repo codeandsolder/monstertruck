@@ -368,16 +368,7 @@ impl GapCensus {
         Some(maximum)
     }
 
-    /// Refresh only rows whose exact candidate lists changed. This retains
-    /// the original class order, span ordering, vote ranking and tie policy.
-    pub(super) fn membership(
-        &mut self,
-        candidates: &[Vec<u64>],
-        previous: Option<&[Vec<u64>]>,
-        axis: usize,
-        pitch: f64,
-        tolerance: f64,
-    ) -> Vec<Vec<u64>> {
+    fn refresh_rows(&mut self, candidates: &[Vec<u64>], previous: Option<&[Vec<u64>]>) {
         let old_len = self.rows.len();
         self.rows.resize_with(candidates.len(), Vec::new);
         for (index, (row, ids)) in self.rows.iter_mut().zip(candidates).enumerate() {
@@ -388,6 +379,19 @@ impl GapCensus {
             row.extend(ids.iter().map(|id| self.by_id[id]));
             row.sort_unstable();
         }
+    }
+
+    /// Refresh only rows whose exact candidate lists changed. This retains
+    /// the original class order, span ordering, vote ranking and tie policy.
+    pub(super) fn membership(
+        &mut self,
+        candidates: &[Vec<u64>],
+        previous: Option<&[Vec<u64>]>,
+        axis: usize,
+        pitch: f64,
+        tolerance: f64,
+    ) -> Vec<Vec<u64>> {
+        self.refresh_rows(candidates, previous);
         let mut votes = vec![(0usize, 0usize); self.rows.len()];
         for (i, a) in self.rows.iter().enumerate() {
             for (j, b) in self.rows.iter().enumerate().skip(i) {
