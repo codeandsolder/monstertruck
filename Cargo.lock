@@ -1694,7 +1694,7 @@ dependencies = [
  "monstertruck-topology",
  "monstertruck-traits",
  "proptest",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror 2.0.24",
 ]
 
@@ -1711,7 +1711,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "proptest",
  "serde",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror 2.0.24",
 ]
 
@@ -2650,7 +2650,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
- "smallvec",
+ "smallvec 1.16.7",
  "windows-link",
 ]
 
@@ -2662,7 +2662,7 @@ checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
 dependencies = [
  "libc",
  "redox_syscall 0.9.5",
- "smallvec",
+ "smallvec 1.16.7",
  "windows-link",
 ]
 
@@ -3070,7 +3070,7 @@ dependencies = [
  "foldhash",
  "font-types",
  "once_cell",
- "smallvec",
+ "smallvec 1.16.7",
  "yoke",
 ]
 
@@ -3429,7 +3429,7 @@ dependencies = [
  "bytemuck",
  "once_cell",
  "read-fonts",
- "smallvec",
+ "smallvec 1.16.7",
  "yoke",
 ]
 
@@ -3453,6 +3453,12 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -3498,7 +3504,7 @@ dependencies = [
  "hashbrown",
  "num-traits",
  "robust",
- "smallvec",
+ "smallvec 1.16.7",
 ]
 
 [[package]]
@@ -3592,7 +3598,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "smallvec",
+ "smallvec 2.0.0",
  "step-p21",
  "step-schema-cad",
  "tempfile",
@@ -4074,7 +4080,7 @@ dependencies = [
  "downcast-rs",
  "rustix",
  "scoped-tls",
- "smallvec",
+ "smallvec 1.16.7",
  "wayland-sys",
 ]
 
@@ -4238,7 +4244,7 @@ dependencies = [
  "naga",
  "profiling",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.7",
  "static_assertions",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4272,7 +4278,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.7",
  "thiserror 2.0.24",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
@@ -4370,7 +4376,7 @@ dependencies = [
  "raw-window-metal",
  "renderdoc-sys",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.7",
  "static_assertions",
  "thiserror 2.0.24",
  "wasm-bindgen",
