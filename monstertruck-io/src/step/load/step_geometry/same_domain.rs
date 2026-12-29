@@ -8,6 +8,7 @@ use monstertruck_geometry::analytic_carrier::{
 };
 
 /// Certify the oriented analytic carrier of an elementary surface for topology.
+///
 /// Unlike geometric recognition alone, this rejects generic sweeps and requires
 /// the physical support to agree with the declared elementary type. It proves
 /// neither finite trim ownership nor source-edge incidence.
