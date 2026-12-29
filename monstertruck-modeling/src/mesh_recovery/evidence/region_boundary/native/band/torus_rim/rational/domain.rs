@@ -28,7 +28,7 @@ fn angular_ball(center: Interval, norm: Interval, budget: Interval) -> Option<In
     }
     let denominator = Interval::point(1.0).sub_outward(relative.square()).sqrt()?;
     let error = relative.checked_div(denominator)?.hi.max(0.0);
-    Some(center.add_outward(Interval::range(-error, error)))
+    center.expanded(error)
 }
 
 fn chart_budget(frame: Frame, budget: f64) -> Option<Interval> {
@@ -62,8 +62,7 @@ fn chart_budget(frame: Frame, budget: f64) -> Option<Interval> {
 fn source_ball(frame: Frame, point: Point3, budget: Interval) -> Option<ChartBox> {
     let [x, y, z, _] = frame.local([point.x, point.y, point.z, 1.0].map(Interval::point));
     if matches!(frame.chart, Chart::Orthographic { .. }) {
-        let extent = Interval::range(-budget.hi, budget.hi);
-        return Some(frame.orient([x.add_outward(extent), y.add_outward(extent)]));
+        return Some(frame.orient([x.expanded(budget.hi)?, y.expanded(budget.hi)?]));
     }
     let rho = x.square().add_outward(y.square()).sqrt()?;
     let azimuth = angular_ball(angle(x, y)?, rho, budget)?;
@@ -72,7 +71,7 @@ fn source_ball(frame: Frame, point: Point3, budget: Interval) -> Option<ChartBox
         let norm = radial.square().add_outward(z.square()).sqrt()?;
         angular_ball(angle(radial, z)?, norm, budget)?
     } else {
-        z.add_outward(Interval::range(-budget.hi, budget.hi))
+        z.expanded(budget.hi)?
     };
     Some(frame.orient([azimuth, meridian]))
 }
