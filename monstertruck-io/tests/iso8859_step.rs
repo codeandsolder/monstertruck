@@ -5,11 +5,18 @@
 //! files are otherwise ordinary and their geometry is pure ASCII, so refusing
 //! them is a decoding choice rather than a correctness one.
 //!
-//! Corpus-gated: the fixture is ~100 MB and lives outside the repository (see
+//! The large-assembly check is corpus-gated: its ~100 MB fixture lives outside the repository (see
 //! `fixtures/step-bigassy/README.md`). The row SKIPS when the corpus is absent
-//! so a fresh clone stays green.
+//! so a fresh clone stays green. The profiler regression uses a small tracked box.
 
-use monstertruck_io::step::load::Table;
+#[path = "../examples/profile-step-tessellation/input.rs"]
+mod profiler_input;
+
+use anyhow::{Context, Result};
+use monstertruck_io::step::load::{StepModelSpace, Table};
+use monstertruck_meshing::prelude::RobustMeshableShape;
+use profiler_input::load_step_table;
+use std::io::Write;
 
 fn corpus_file(name: &str) -> Option<std::path::PathBuf> {
     let root = std::env::var_os("MONSTERTRUCK_STEP_CORPUS")
@@ -84,4 +91,52 @@ fn utf8_step_file_is_unaffected_by_the_fallback() {
         viabytes.manifold_solid_brep.len(),
         "the UTF-8 branch must be the plain from_step path",
     );
+}
+
+#[test]
+fn legacy_metadata_bytes_profile_a_box() -> Result<()> {
+    // Keep geometry ASCII, but mimic exporters writing an unescaped
+    // eight-bit byte in a product name instead of Part 21 escapes.
+    let mut bytes = std::fs::read("../step-redox/validation/fixtures/native_body_corpus_box.step")
+        .context("tracked box fixture must be readable from the package root")?;
+    let product = b"'Open CASCADE STEP translator 8.0 1'";
+    let name = bytes
+        .windows(product.len())
+        .position(|window| window == product)
+        .context("box fixture product name missing")?;
+    bytes[name + 2] = 0xe9;
+    assert!(std::str::from_utf8(&bytes).is_err());
+
+    let path = std::env::temp_dir().join(format!(
+        "monstertruck-profile-legacy-metadata-{}.step",
+        std::process::id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    file.write_all(&bytes)?;
+    drop(file);
+    let table = load_step_table(&path);
+    std::fs::write(&path, b"not a STEP exchange")?;
+    let malformed = load_step_table(&path);
+    std::fs::remove_file(&path)?;
+    let table = table?;
+    assert!(malformed.is_err());
+    assert!(load_step_table(&path).is_err());
+
+    assert_eq!(table.manifold_solid_brep.len(), 1);
+    let solid = table
+        .manifold_solid_brep
+        .values()
+        .next()
+        .context("box fixture solid missing")?;
+    let solid = table.to_compressed_trimmed_solid(solid, StepModelSpace::AUTHORED)?;
+    assert_eq!(solid.boundaries.len(), 1);
+    let shell = &solid.boundaries[0];
+    assert_eq!(shell.faces.len(), 6);
+    let mesh = shell.robust_triangulation(shell.relative_tolerance(0.001));
+    assert_eq!(mesh.faces.len(), 6);
+    assert!(mesh.faces.iter().all(|face| face.surface.is_some()));
+    Ok(())
 }

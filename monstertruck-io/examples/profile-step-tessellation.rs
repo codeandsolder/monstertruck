@@ -1,10 +1,13 @@
 //! Profiles STEP tessellation at an explicit tolerance factor.
 
+#[path = "profile-step-tessellation/input.rs"]
+mod input;
+
 use anyhow::{Context, Result};
 use clap::Parser;
+use input::load_step_table;
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
-    Table,
     convert::StepCompressedTrimmedShell,
     step_geometry::{
         BoundedCurve, Curve3D, ElementarySurface, MetricSpace, ParameterBoundary2D,
@@ -274,9 +277,7 @@ fn main() -> Result<()> {
         mode,
         check_boundaries,
     } = Args::parse();
-    let step_file = std::fs::read_to_string(&input_step_file)
-        .with_context(|| format!("failed to read {}", input_step_file.display()))?;
-    let table = Table::from_step(&step_file).context("failed to parse STEP")?;
+    let table = load_step_table(&input_step_file)?;
     let assy = table.step_assy().context("failed to build STEP assembly")?;
     let mut shells = assy
         .top_nodes()
