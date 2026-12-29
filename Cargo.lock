@@ -1779,7 +1779,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744)",
  "step-schema-cad",
  "thiserror 2.0.24",
  "vtkio",
@@ -1913,7 +1913,7 @@ dependencies = [
  "monstertruck-modeling",
  "serde",
  "serde_json",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744)",
  "step-redox",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -3558,8 +3558,24 @@ dependencies = [
  "nom-language",
  "proc-macro2",
  "quote",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f)",
  "syn 3.0.10",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "step-p21"
+version = "0.1.1"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744#1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744"
+dependencies = [
+ "Inflector",
+ "derive_more",
+ "encoding_rs",
+ "itertools 0.16.0",
+ "nom",
+ "nom-language",
+ "serde",
+ "step-p21-derive 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744)",
  "thiserror 2.0.24",
 ]
 
@@ -3570,13 +3586,24 @@ source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e69
 dependencies = [
  "Inflector",
  "derive_more",
- "encoding_rs",
  "itertools 0.16.0",
  "nom",
  "nom-language",
  "serde",
- "step-p21-derive",
+ "step-p21-derive 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f)",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "step-p21-derive"
+version = "0.1.1"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744#1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744"
+dependencies = [
+ "Inflector",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3615,7 +3642,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744)",
  "step-schema-cad",
  "tempfile",
 ]
@@ -3632,7 +3659,7 @@ dependencies = [
  "monstertruck-topology",
  "serde",
  "serde_json",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=1d41c7dc721bc8ca77fa4b3ddf13fbcea7803744)",
 ]
 
 [[package]]
@@ -3641,7 +3668,7 @@ version = "0.1.1"
 source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f#51c9e737e6958eeedf6937ab9aee7073602bf93f"
 dependencies = [
  "step-p11",
- "step-p21",
+ "step-p21 0.1.1 (git+https://github.com/codeandsolder/step-p21-fast.git?rev=51c9e737e6958eeedf6937ab9aee7073602bf93f)",
 ]
 
 [[package]]
