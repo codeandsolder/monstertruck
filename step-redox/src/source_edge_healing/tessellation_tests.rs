@@ -109,8 +109,8 @@ fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
         repaired.step.as_bytes(),
         authored.solid_id,
         14,
-        137.5045365194964,
-        81.46363275056419,
+        137.504_536_519_496_4,
+        81.463_632_750_564_19,
     )
 }
 
@@ -135,7 +135,7 @@ fn healed_mixed_treatment_closes_at_the_original_refusal_tolerance() -> Result<(
         repaired.step.as_bytes(),
         authored.solid_id,
         8,
-        39.06278949747165,
-        11.211140023927317,
+        39.062_789_497_471_65,
+        11.211_140_023_927_317,
     )
 }

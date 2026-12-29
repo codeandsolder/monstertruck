@@ -301,8 +301,8 @@ fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Re
         .first()
         .context("missing radial-slot shell")?;
     // Circular barrel plus its two cones; independent of the import/mesh.
-    let expected_volume = std::f64::consts::PI
-        * (0.5_f64.powi(2) * 9.5 + (0.5_f64.powi(2) * 0.3 + 0.35_f64.powi(2) * 0.21) / 3.0);
+    let cone_factor = 0.35_f64.powi(2).mul_add(0.21, 0.5_f64.powi(2) * 0.3) / 3.0;
+    let expected_volume = std::f64::consts::PI * 0.5_f64.powi(2).mul_add(9.5, cone_factor);
     // Both authored half-cones have an apex outside the nominal generator
     // interval and a negative-X rim. Test actual facet geometry, not merely
     // whether the seam and apex positions happen to stitch.
