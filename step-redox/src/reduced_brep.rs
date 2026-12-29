@@ -53,6 +53,23 @@ impl ReducedFace {
         })
     }
 
+    /// Cylindrical material support, independent of the authored chart's
+    /// direction. Retain the original swept chart for other recognizers and
+    /// for the independent boundary proof.
+    pub(crate) fn oriented_cylinder(
+        &self,
+        tolerance_mm: f64,
+    ) -> Option<(brep::CylinderSupport, bool)> {
+        if let SurfaceSupport::Cylinder(cylinder) = self.surface {
+            return Some((cylinder, self.surface_forward == cylinder.chart_outward));
+        }
+        let certificate = self.surface.certified_swept_cylinder(tolerance_mm)?;
+        Some((
+            certificate.support,
+            self.surface_forward == certificate.support.chart_outward,
+        ))
+    }
+
     pub fn loop_edges(&self) -> impl Iterator<Item = &OrientedEdgeUse> {
         self.loops.iter().flat_map(|loop_| loop_.edges.iter())
     }
@@ -236,15 +253,27 @@ impl ReducedSolid {
     /// two adjacent planar patches with the same oriented support become one
     /// patch when their union has one unambiguous boundary loop.
     pub fn coalesce_coplanar_faces(&mut self) -> bool {
-        let mut candidate = self.clone();
-        if !candidate.coalesce_coplanar_faces_inner() {
+        let Some((candidate, _)) = self.coalesced_planar_view() else {
             return false;
-        }
-        if candidate.validate_closed_topology().is_none() {
-            return false;
-        }
+        };
         *self = candidate;
         true
+    }
+
+    /// Build a separate semantic view for recognition, retaining the complete
+    /// authored membership of each merged face. No source topology is edited.
+    pub(crate) fn coalesced_planar_view(&self) -> Option<(Self, BTreeMap<u64, Vec<u64>>)> {
+        let plans = self.plan_coplanar_face_merges();
+        if plans.is_empty() {
+            return None;
+        }
+        let mut candidate = self.clone();
+        let members = candidate.apply_coplanar_merge_plans(plans);
+        if members.is_empty() {
+            return None;
+        }
+        candidate.validate_closed_topology()?;
+        Some((candidate, members))
     }
 
     /// Prove every representation-only coplanar face merge available in this solid.
@@ -336,9 +365,11 @@ impl ReducedSolid {
         merge_plans
     }
 
-    fn coalesce_coplanar_faces_inner(&mut self) -> bool {
-        let plans = self.plan_coplanar_face_merges();
-        let mut changed = false;
+    fn apply_coplanar_merge_plans(
+        &mut self,
+        plans: Vec<CoplanarFaceMergePlan>,
+    ) -> BTreeMap<u64, Vec<u64>> {
+        let mut members = BTreeMap::new();
         for plan in plans {
             let Some((bound_id, loop_id)) = self.allocate_loop_ids() else {
                 continue;
@@ -353,15 +384,18 @@ impl ReducedSolid {
                 bound_id,
                 loop_id,
                 outer: true,
-                orientation: true,
+                orientation: canonical.surface_forward,
                 edges: plan.boundary,
             }];
+            let mut ids = vec![plan.canonical_face_id];
             for face_id in plan.remove_face_ids {
                 self.faces.remove(&face_id);
+                ids.push(face_id);
             }
-            changed = true;
+            ids.sort_unstable();
+            members.insert(plan.canonical_face_id, ids);
         }
-        changed
+        members
     }
 
     fn allocate_loop_ids(&mut self) -> Option<(u64, u64)> {
@@ -596,15 +630,49 @@ fn coplanar_component_boundary(
     edge_faces: &HashMap<u64, BTreeSet<u64>>,
 ) -> Option<(u64, Vec<OrientedEdgeUse>)> {
     let canonical_id = *component.iter().next()?;
+    let canonical = faces.get(&canonical_id)?;
     let mut boundary = Vec::new();
+    let mut internal_uses = HashMap::<u64, Vec<OrientedEdgeUse>>::new();
     for face_id in component {
         let face = faces.get(face_id)?;
-        for edge in face.loop_edges() {
-            let users = edge_faces.get(&edge.edge_id)?;
-            let internal = users.len() == 2 && users.iter().all(|user| component.contains(user));
-            if !internal {
-                boundary.push(edge.clone());
+        // Pairwise adjacency is not sufficient: the entire connected
+        // component must share the retained plane, not drift transitively.
+        if !coplanar_same_orientation(canonical, face)
+            || !coplanar_same_orientation(face, canonical)
+        {
+            return None;
+        }
+        for wire in &face.loops {
+            for edge in &wire.edges {
+                let mut edge = edge.clone();
+                // Convert raw STEP coedges to the retained plane's local
+                // traversal, accounting for the authored bound sense.
+                if wire.orientation != canonical.surface_forward {
+                    std::mem::swap(&mut edge.start_vertex, &mut edge.end_vertex);
+                    std::mem::swap(&mut edge.start_mm, &mut edge.end_mm);
+                    edge.parameter_forward = !edge.parameter_forward;
+                }
+                let users = edge_faces.get(&edge.edge_id)?;
+                if users.len() == 2 && users.iter().all(|user| component.contains(user)) {
+                    internal_uses.entry(edge.edge_id).or_default().push(edge);
+                } else {
+                    boundary.push(edge);
+                }
             }
+        }
+    }
+    // A canceled seam must have exactly two opposite coedges. A duplicate
+    // same-direction patch or repeated seam cannot prove a planar union.
+    for uses in internal_uses.values() {
+        let [a, b] = uses.as_slice() else {
+            return None;
+        };
+        if a.start_vertex != b.end_vertex
+            || a.end_vertex != b.start_vertex
+            || distance(a.start_mm, b.end_mm) > GEOM_TOL_MM
+            || distance(a.end_mm, b.start_mm) > GEOM_TOL_MM
+        {
+            return None;
         }
     }
     if boundary.is_empty() {
@@ -1031,7 +1099,11 @@ mod tests {
             next_virtual_id: 1000,
         };
 
-        assert!(solid.coalesce_coplanar_faces_inner());
+        let seam_removals = solid.plan_coplanar_face_merges();
+        assert_eq!(
+            solid.apply_coplanar_merge_plans(seam_removals),
+            BTreeMap::from([(1, vec![1, 2])])
+        );
         assert_eq!(solid.faces.len(), 1);
         let merged = &solid.faces[&1];
         assert_eq!(merged.loops.len(), 1);

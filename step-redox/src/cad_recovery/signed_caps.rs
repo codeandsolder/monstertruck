@@ -192,14 +192,16 @@ fn additive_features(
             continue;
         }
         let CadFragmentSource::RuledEndExtension {
-            tip_face_id,
+            tip_face_ids,
             wall_face_ids,
             ..
         } = &extension.fragment.source
         else {
             continue;
         };
-        let face_ids = std::iter::once(*tip_face_id)
+        let face_ids = tip_face_ids
+            .iter()
+            .copied()
             .chain(wall_face_ids.iter().copied())
             .collect();
         features.push(AdditiveFeature {

@@ -127,6 +127,7 @@ mod tests {
                 axis: [tilt.sin(), 0.0, tilt.cos()],
                 x_direction: x,
                 radius_mm: 1.0,
+                chart_outward: true,
             });
             // A rational quarter circle at z=3. Moving only the middle
             // pole does not change either apparently correct endpoint.

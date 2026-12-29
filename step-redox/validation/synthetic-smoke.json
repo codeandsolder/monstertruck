@@ -217,6 +217,12 @@
       "sha256": "7085d32f2946cbeb4193054996b1e0957f2c0c89865e94bea748985ac07f1338",
       "source_note": "Independent four-station tapered host with thirteen exact cubic recesses in nine depth families."
     },
+    "lanced_tab": {
+      "filename": "synthetic_lanced_tab.step",
+      "local_step": "fixtures/synthetic_lanced_tab.step",
+      "sha256": "7d3d1b6dc22a28cdd7712ff7d486619754fd764affe0fc218d28a38a87dca84f",
+      "source_note": "Explicit analytic closed shell with opposite-oriented coplanar slot walls and bent tab caps; independently dimensioned, authored topology retained."
+    },
     "thin_bend": {
       "filename": "synthetic_thin_bend.step",
       "local_step": "fixtures/synthetic_thin_bend.step",

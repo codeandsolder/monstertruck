@@ -901,6 +901,48 @@ fn ellipse_correspondence(
     bound.is_finite().then_some(bound)
 }
 
+/// A tube cylinder tangent to the circular spine of a torus can share a
+/// meridian circle. Its center is the projection of the torus center onto
+/// the cylinder axis. This only proposes a locus: both carrier incidences,
+/// the rational arc, its endpoints and directed coverage still need proof.
+fn tube_meridian_proposal(loci: &[SupportLocusKey; 2]) -> Option<([f64; 3], [f64; 3], f64)> {
+    let ([
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm: closest,
+            radius_mm: radius,
+        },
+        SupportLocusKey::Torus {
+            center_mm: center,
+            axis: torus_axis,
+            ..
+        },
+    ]
+    | [
+        SupportLocusKey::Torus {
+            center_mm: center,
+            axis: torus_axis,
+            ..
+        },
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm: closest,
+            radius_mm: radius,
+        },
+    ]) = loci
+    else {
+        return None;
+    };
+    let axis = normalize(dequantize_vector(*axis, DIRECTION_Q)?, 0.)?;
+    let torus_axis = normalize(dequantize_vector(*torus_axis, DIRECTION_Q)?, 0.)?;
+    if dot(axis, torus_axis).abs() > 4.0 * DIRECTION_Q {
+        return None;
+    }
+    let origin = decode(*closest)?;
+    let center = add(origin, mul(axis, dot(sub(decode(*center)?, origin), axis)));
+    Some((center, axis, dequantize_scalar(*radius)?))
+}
+
 /// A declared nonsimple curve may still be proved to traverse this
 /// ellipse exactly once. No general curve recognition relies on this path.
 pub(super) fn certify_flagged_angular_section(
@@ -977,6 +1019,7 @@ pub(super) fn classify(
             }
             let proposed = circle_section_of_plane_and_support(&loci[0], &loci[1])
                 .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]))
+                .or_else(|| tube_meridian_proposal(loci))
                 .and_then(|(center, normal, radius)| {
                     Some(brep::CircleSupport {
                         center_mm: center,
@@ -1464,6 +1507,45 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    #[test]
+    fn rational_tube_meridian_needs_full_arc_proof_in_both_carrier_orders() -> anyhow::Result<()> {
+        let cylinder = SupportLocusKey::Cylinder {
+            axis: [0, Z[2], 0],
+            closest_mm: [5 * R, 0, 0],
+            radius_mm: R / 2,
+        };
+        let torus = SupportLocusKey::Torus {
+            center_mm: [0; 3],
+            axis: Z,
+            major_radius_mm: 5 * R,
+            minor_radius_mm: R / 2,
+        };
+        for loci in [[cylinder.clone(), torus.clone()], [torus, cylinder]] {
+            let classify_spline = |rise| -> anyhow::Result<bool> {
+                let curve = CurveSupport::BSpline(BSplineSupport {
+                    degree: 2,
+                    control_points_mm: vec![[5.5, 0., 0.], [5.5, rise, 0.5], [5., 0., 0.5]],
+                    knots: vec![0., 0., 0., 1., 1., 1.],
+                    weights: Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                });
+                let start = point_key([5.5, 0., 0.]).ok_or_else(|| anyhow::anyhow!("start"))?;
+                let end = point_key([5., 0., 0.5]).ok_or_else(|| anyhow::anyhow!("end"))?;
+                let edge = edge(start, end, true, curve.clone());
+                let mut cells = BoundaryProofContext::new(1.0e-4, StepModelSpace::AUTHORED);
+                Ok(matches!(
+                    classify(&edge, &curve, &loci, &mut cells),
+                    Some(BoundedEdge::Circle(_, _))
+                ))
+            };
+            // Same endpoints and exact circular projection. Only the first
+            // two arcs stay on the physical meridian within the full budget.
+            assert!(classify_spline(0.)?);
+            assert!(classify_spline(4.0e-5)?);
+            assert!(!classify_spline(1.0e-2)?);
+        }
+        Ok(())
+    }
+
     fn oblique_supports() -> [OrientedSupportKey; 2] {
         [
             OrientedSupportKey::Plane {
@@ -1641,6 +1723,70 @@ mod tests {
                 ..
             }]
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn authored_flagged_cubic_semicircle_certifies_in_both_edge_directions() -> anyhow::Result<()> {
+        // Degree elevation of the homogeneous quadratic semicircle gives
+        // four finite control points with positive weights (1, 1/3, 1/3, 1).
+        // Embed the unit semicircle in z=x, so its physical locus is an
+        // oblique cylinder/plane intersection. The nonsimple STEP flag
+        // must not bypass ordinary recognition or defeat a complete proof.
+        let input = "ISO-10303-21;HEADER;FILE_DESCRIPTION(('x'),'1');FILE_NAME('a','b',(''),(''),'x','y','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
+        #1=CARTESIAN_POINT('',(1.,0.,1.));
+        #2=CARTESIAN_POINT('',(1.,2.,1.));
+        #3=CARTESIAN_POINT('',(-1.,2.,-1.));
+        #4=CARTESIAN_POINT('',(-1.,0.,-1.));
+        #5=(BOUNDED_CURVE()B_SPLINE_CURVE(3,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.T.)B_SPLINE_CURVE_WITH_KNOTS((4,4),(-2.,5.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,0.3333333333333333,0.3333333333333333,1.))REPRESENTATION_ITEM(''));
+        #10=INTERSECTION_CURVE('',#5,(),.CURVE_3D.);
+        ENDSEC;END-ISO-10303-21;";
+        let exchange = step_p21::parser::parse(input)?;
+        let entities = &exchange.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let loci = oblique_supports().each_ref().map(support_locus_key);
+        for forward in [true, false] {
+            let [start, end] = if forward {
+                [[R, 0, R], [-R, 0, -R]]
+            } else {
+                [[-R, 0, -R], [R, 0, R]]
+            };
+            let geometry = edge(start, end, forward, CurveSupport::Other { entity_id: 10 });
+            let mut cells = BoundaryProofContext::default();
+            let (ordinary, certified) = super::super::classify_physical_edge(
+                &geometry, &loci, entities, &index, &mut cells,
+            );
+            assert!(
+                ordinary.is_none(),
+                "ordinary recognition accepted a flagged curve"
+            );
+            let Some(BoundedEdge::CylinderSection(arc)) = certified else {
+                anyhow::bail!("exact authored semicircle did not certify");
+            };
+            assert!((arc.sweep - PI).abs() <= cells.tolerance_mm());
+            assert!(arc.fit_mm <= cells.tolerance_mm());
+        }
+        // Keep endpoints and declared flags unchanged but move an interior
+        // control point off the cylinder and plane. The whole-curve proof
+        // must reject this deceptively similar section.
+        let malformed = input.replace("(1.,2.,1.)", "(1.,2.,1.01)");
+        let exchange = step_p21::parser::parse(&malformed)?;
+        let entities = &exchange.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let geometry = edge(
+            [R, 0, R],
+            [-R, 0, -R],
+            true,
+            CurveSupport::Other { entity_id: 10 },
+        );
+        let (ordinary, certified) = super::super::classify_physical_edge(
+            &geometry,
+            &loci,
+            entities,
+            &index,
+            &mut BoundaryProofContext::default(),
+        );
+        assert!(ordinary.is_none() && certified.is_none());
         Ok(())
     }
 

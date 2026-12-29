@@ -1288,7 +1288,9 @@ where
 {
     let mut compressed = CompressedTrimmedSolid::from(solid);
     let mut total = SameDomainUnification::default();
+    let mut face_offset = 0;
     for shell in &mut compressed.boundaries {
+        let input_faces = shell.faces.len();
         let report = unify_same_domain_compressed_trimmed_faces(
             shell,
             |left, right| same_domain(left, right),
@@ -1299,6 +1301,14 @@ where
         total.rejected_ambiguous_boundary += report.rejected_ambiguous_boundary;
         total.rejected_missing_trim += report.rejected_missing_trim;
         total.rejected_topology += report.rejected_topology;
+        // Report original indices in flattened input boundary order.
+        total.face_merges.extend(
+            report
+                .face_merges
+                .into_iter()
+                .map(|(keep, remove)| (keep + face_offset, remove + face_offset)),
+        );
+        face_offset += input_faces;
     }
     let normalized = TrimmedSolid::try_from(compressed)?;
     Ok((normalized, total))

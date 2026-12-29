@@ -3,6 +3,7 @@
 # DRAWEXE -b -f /path/to/validation/generate-synthetic-fixtures.tcl
 pload MODELING
 pload XDE
+source [file join [file dirname [info script]] generate-lanced-tab.tcl]
 
 proc export_fixture {name shape {expected_solids 1}} {
     set validity [uplevel 1 [list checkshape $shape]]
@@ -1930,6 +1931,7 @@ if {[catch {
     split_and_open_rings
     torus_slot
     rational_screw_tool
+    lanced_tab::author synthetic_lanced_tab.step
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1
