@@ -1394,7 +1394,7 @@ fn add_mesh_component(
             group_info.input_polygons = Some(input_polygons);
         }
         if let Ok(faces) = &region.faces {
-            let mut refused_faces = 0;
+            let mut refused_faces = Vec::new();
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
@@ -1405,16 +1405,19 @@ fn add_mesh_component(
                     face.surface.as_ref(),
                     face.boundaries.iter().all(Vec::is_empty),
                 ) {
-                    refused_faces += 1;
-                    stage.partial(format!("Recovered face tessellation refused: {reason}"));
+                    refused_faces.push(reason.to_string());
                 }
             }
-            if refused_faces != 0
-                && let Some(group_info) = stage.info.groups.last_mut()
-            {
-                group_info.diagnostic = Some(format!(
-                    "{refused_faces} recovered faces refused tessellation"
-                ));
+            if !refused_faces.is_empty() {
+                let reason = format!(
+                    "{} recovered faces refused tessellation: {}",
+                    refused_faces.len(),
+                    refused_faces.join(", ")
+                );
+                stage.partial(reason.clone());
+                if let Some(group_info) = stage.info.groups.last_mut() {
+                    group_info.diagnostic = Some(reason);
+                }
             }
             stage.info.topology_faces += faces.len();
             if let Some(covered) = &mut stage.info.covered_polygons {
@@ -1598,11 +1601,10 @@ mod tests {
     }
 
     #[test]
-    fn split_ring_antenna_displays_complete_certified_native_replay() -> Result<()> {
-        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+    fn authored_screw_groove_displays_complete_certified_native_replay() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/synthetic_screw_groove.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
-        assert_eq!(body.id, "4570");
         let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
         assert_eq!(
             source.info.status,
@@ -1646,12 +1648,27 @@ mod tests {
         );
         assert_eq!(native.vertices.len(), native.info.triangles * 18);
         assert_eq!(native.triangle_groups.len(), native.info.triangles);
+        // Keep the large source regression on the optimized native kernel;
+        // the browser separately exercises the same transfer/provenance
+        // contract on an authored frustum.
+        let mesh = session.recover_mesh(0.01)?;
+        assert_eq!(mesh.info.input_polygons, Some(source.info.triangles));
+        assert!(mesh.info.triangles > 0, "{:?}", mesh.info.notes);
+        let covered = mesh.info.covered_polygons.context("mesh coverage")?;
+        assert!(covered > 0 && covered <= source.info.triangles);
+        assert!(
+            mesh.info
+                .groups
+                .iter()
+                .any(|group| group.polygons > 0 && !group.sources.is_empty())
+        );
+        assert_eq!(mesh.triangle_groups.len(), mesh.info.triangles);
         Ok(())
     }
 
     #[test]
-    fn production_radial_slot_selects_native_carriers_without_source_proof() -> Result<()> {
-        let bytes = include_bytes!("../../../validation/fixtures/production_radial_slot.step");
+    fn authored_radial_slot_selects_native_carriers() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/synthetic_radial_slot.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
         session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
@@ -1901,3 +1918,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub mod browser;

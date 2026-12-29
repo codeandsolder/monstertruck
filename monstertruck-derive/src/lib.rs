@@ -619,6 +619,7 @@ pub fn derive_parametric_curve(input: TokenStream) -> TokenStream {
             let methods = methods!(
                 variants,
                 trait_name,
+                fn affine_endpoints(&self,) -> Option<[Self::Point; 2]>,
                 fn evaluate(&self, t: f64) -> Self::Point,
                 fn derivative(&self, t: f64) -> Self::Vector,
                 fn derivative_2(&self, t: f64) -> Self::Vector,
@@ -653,6 +654,7 @@ pub fn derive_parametric_curve(input: TokenStream) -> TokenStream {
                       Self: Clone, {
                     type Point = <#field_type as #trait_name>::Point;
                     type Vector = <#field_type as #trait_name>::Vector;
+                    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { self.0.affine_endpoints() }
                     fn evaluate(&self, t: f64) -> Self::Point { self.0.evaluate(t) }
                     fn derivative(&self, t: f64) -> Self::Vector { self.0.derivative(t) }
                     fn derivative_2(&self, t: f64) -> Self::Vector { self.0.derivative_2(t) }
@@ -805,6 +807,8 @@ fn surface3d_enum_methods(
         variants,
         trait_name1,
         fn normal(&self, u: f64, v: f64) -> monstertruck_traits::__private::Vector3,
+        fn analytic_facet_model(&self,) -> Option<monstertruck_traits::__private::AnalyticFacetModel>,
+        fn has_affine_parameterization(&self,) -> bool,
         fn closed_chart_periods(&self,) -> (Option<f64>, Option<f64>),
         fn collapsed_boundary_parameter(&self, point: monstertruck_traits::__private::Point3, hint: monstertruck_traits::__private::Point2, tolerance: f64) -> Option<monstertruck_traits::__private::Point2>,
     );
@@ -906,6 +910,8 @@ pub fn derive_parametric_surface3d(input: TokenStream) -> TokenStream {
                     #(#where_predicates,)*
                     #field_type: #trait_name0, {
                     fn normal(&self, u: f64, v: f64) -> monstertruck_traits::__private::Vector3 { self.0.normal(u, v) }
+                    fn analytic_facet_model(&self) -> Option<monstertruck_traits::__private::AnalyticFacetModel> { self.0.analytic_facet_model() }
+                    fn has_affine_parameterization(&self) -> bool { self.0.has_affine_parameterization() }
                     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { self.0.closed_chart_periods() }
                     fn collapsed_boundary_parameter(&self, point: monstertruck_traits::__private::Point3, hint: monstertruck_traits::__private::Point2, tolerance: f64) -> Option<monstertruck_traits::__private::Point2> { self.0.collapsed_boundary_parameter(point, hint, tolerance) }
                 }

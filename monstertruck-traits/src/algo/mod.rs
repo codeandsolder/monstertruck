@@ -14,7 +14,7 @@ use monstertruck_core::{
         Vector2, Vector3, Zero,
     },
     newton::{self, CalcOutput},
-    tolerance::{KERNEL_EPSILON, Tolerance},
+    tolerance::Tolerance,
 };
 
 /// curve algorithms

@@ -5,9 +5,11 @@
 //! local wedge prove single directed angular traversal. The original spline
 //! remains a separate geometric object, not an exact intersection certificate.
 
+mod orthogonal;
+
 use super::{CylinderCarrier, CylinderIntersectionArc, IntersectionBranch};
 use crate::{
-    analytic_curve_incidence::valid,
+    analytic_curve_incidence::clamped_continuous,
     analytic_radial_deviation::{RadialDeviationBounds, bound_nurbs_radial_deviation},
     prelude::*,
 };
@@ -119,6 +121,24 @@ impl BoundedSourceIntersection {
         let separation_lower = (primary_deviation.lower.max(secondary_deviation.lower)
             - arc.arithmetic_margin)
             .max(0.0);
+        // Separate carrier residual maxima can occur at different points
+        // or cancel under angular projection. Near an admission boundary,
+        // try a correlated full-span bound instead of enlarging the budget.
+        let separation_upper =
+            if separation_lower <= endpoint_tolerance && separation_upper > endpoint_tolerance {
+                orthogonal::separation_upper(
+                    primary,
+                    secondary,
+                    source,
+                    arc.branch,
+                    (endpoint_tolerance - rounding).next_down(),
+                )
+                .map_or(separation_upper, |bound| {
+                    separation_upper.min((bound + rounding).next_up())
+                })
+            } else {
+                separation_upper
+            };
         if !separation_upper.is_finite() || separation_lower > separation_upper {
             return None;
         }
@@ -130,25 +150,6 @@ impl BoundedSourceIntersection {
             separation_upper,
         })
     }
-}
-
-pub(super) fn clamped_continuous(curve: &BsplineCurve<Vector4>) -> bool {
-    if !valid(curve) {
-        return false;
-    }
-    let degree = curve.degree();
-    let knots = curve.knot_vector();
-    let count = curve.control_points().len();
-    let lo = knots[degree];
-    let hi = knots[count];
-    let same = |a: f64, b: f64| {
-        a.total_cmp(&b).is_eq() || a.abs().to_bits() == 0 && b.abs().to_bits() == 0
-    };
-    knots.iter().take(degree + 1).all(|&k| same(k, lo))
-        && knots.iter().skip(count).all(|&k| same(k, hi))
-        && knots[degree + 1] > lo
-        && knots[count - 1] < hi
-        && !(degree + 1..count).any(|i| same(knots[i - degree], knots[i]))
 }
 
 pub(super) fn euclidean_controls(curve: &BsplineCurve<Vector4>) -> Option<Vec<Point3>> {

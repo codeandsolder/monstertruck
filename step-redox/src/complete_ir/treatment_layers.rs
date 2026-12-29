@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub(super) struct ReplayLayer {
@@ -25,7 +25,7 @@ impl ReplayLayer {
     fn new(
         evidence: &[EdgeTreatmentEvidence],
         plan: PlannedTreatmentTransaction,
-        source_ids: impl Fn(u64) -> Result<u64>,
+        source_ids: impl Fn(u64) -> Result<Vec<u64>>,
     ) -> Result<(crate::kernel_topology::KernelTopologyPatch, Self)> {
         let replay = evidence
             .iter()
@@ -50,30 +50,15 @@ impl ReplayLayer {
                 .iter()
                 .copied()
                 .map(&source_ids)
-                .collect::<Result<_>>()?;
-            group.face_ids.sort_unstable();
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
         }
         Ok((plan.patch, Self { groups }))
     }
-}
-
-pub(super) fn original_face_ids(
-    provenance: &KernelTopologyProvenance,
-) -> Result<BTreeMap<u64, u64>> {
-    let mut ids = BTreeMap::new();
-    for face in &provenance.faces {
-        let Some(source) = face.shell_member.or(face.source) else {
-            continue;
-        };
-        let id = face.topology_id.raw();
-        if let Some(previous) = ids.insert(id, source.id) {
-            ensure!(
-                previous == source.id,
-                "native face #{id} has ambiguous original provenance"
-            );
-        }
-    }
-    Ok(ids)
 }
 
 /// A layer commits all independent valid neighborhoods. Failed neighborhoods
@@ -82,7 +67,7 @@ fn apply_layer<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
     planned: Vec<PlannedTreatmentLayer>,
-    source_ids: impl Fn(u64) -> Result<u64>,
+    source_ids: impl Fn(u64) -> Result<Vec<u64>>,
 ) -> Result<Option<ReplayLayer>> {
     if planned.is_empty() {
         return Ok(None);
@@ -136,34 +121,78 @@ pub(super) struct PeelOutcome<T> {
     pub stop: Option<String>,
 }
 
-/// Apply first-layer STEP-backed evidence, then redetect from the exact
-/// edited native geometry after each committed removal. No intermediate
-/// serialization, reimport, or stale face/carrier geometry.
+/// Distinct inverse histories for a rounded solid and a formed sheet.
+#[derive(Clone, Copy, Default)]
+pub(super) enum TreatmentPolicy {
+    #[default]
+    All,
+    PreserveSheetBends,
+}
+
+fn inverse_treatment_evidence(
+    solid: &crate::reduced_brep::ReducedSolid,
+    policy: TreatmentPolicy,
+) -> Vec<EdgeTreatmentEvidence> {
+    let mut evidence = detect_reduced_edge_treatments(solid);
+    if matches!(policy, TreatmentPolicy::PreserveSheetBends) {
+        let bends = crate::formed_sheet::retained_bend_faces(solid);
+        evidence.retain(|item| !bends.contains(&item.treatment_face_id));
+    }
+    select_replayable_treatments(evidence)
+}
+
+/// Use authored first-layer evidence when available, but independently
+/// discover treatments on the kernel-owned solid even if that pass
+/// produced no viable transaction.
 pub(super) fn peel<K: SourceTopologyEditor>(
     kernel: &K,
     document: &K::Document,
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
+    policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
-    let mut edited = kernel.edit_source_topology(document, source, &[])?;
+    let reduced = source_reduced_solid(document.as_ref(), source).ok();
+    let edited = kernel.edit_source_topology(document, source, &[])?;
+    peel_loaded(kernel, edited, source, provenance, reduced.as_ref(), policy)
+}
+
+fn peel_loaded<K: SourceTopologyEditor>(
+    kernel: &K,
+    mut edited: K::EditedSource,
+    source: SourceEntity,
+    provenance: &KernelTopologyProvenance,
+    authored: Option<&crate::reduced_brep::ReducedSolid>,
+    policy: TreatmentPolicy,
+) -> Result<PeelOutcome<K::EditedSource>> {
     let mut layers = Vec::new();
-    let mut stop = None;
-    if let Ok(reduced) = source_reduced_solid(document.as_ref(), source) {
-        let initial = select_replayable_treatments(detect_reduced_edge_treatments(&reduced));
-        let first = plan_treatment_layer(&reduced, source.data_section, &initial, provenance)
-            .and_then(|planned| apply_layer(kernel, &mut edited, planned, Ok));
+    let mut authored_stop = None;
+    if let Some(reduced) = authored {
+        let initial = inverse_treatment_evidence(reduced, policy);
+        let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
+            .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
         match first {
             Ok(Some(layer)) => layers.push(layer),
             Ok(None) => {}
-            Err(error) => stop = Some(format!("{error:#}")),
+            Err(error) => authored_stop = Some(format!("{error:#}")),
         }
     }
-    if !layers.is_empty() {
-        let (additional, reason) =
-            peel_native(kernel, &mut edited, source.data_section, provenance)?;
-        layers.extend(additional);
-        stop = reason;
-    }
+
+    // Always use fresh native geometry, including the unmodified imported
+    // solid. A parser refusal is not evidence that native recognition cannot
+    // discover a treatment. Keep successful partial journals when the
+    // remaining native fixed point is reached.
+    let (additional, reason) = peel_native(kernel, &mut edited, policy)?;
+    let stop = if additional.is_empty() {
+        match (authored_stop, reason) {
+            (Some(authored), Some(native)) => Some(format!(
+                "authored discovery: {authored}; native discovery: {native}"
+            )),
+            (authored, native) => native.or(authored),
+        }
+    } else {
+        reason
+    };
+    layers.extend(additional);
     Ok(PeelOutcome {
         edited,
         layers,
@@ -177,28 +206,26 @@ pub(super) fn peel<K: SourceTopologyEditor>(
 pub(super) fn peel_native<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
-    section: usize,
-    provenance: &KernelTopologyProvenance,
+    policy: TreatmentPolicy,
 ) -> Result<(Vec<ReplayLayer>, Option<String>)> {
-    let original = original_face_ids(provenance)?;
     let mut layers = Vec::new();
     loop {
-        let faces = kernel.inspect_edited_source(edited)?.faces;
+        let state = kernel.inspect_edited_source(edited)?;
         let current = kernel.edited_source_reduced_brep(edited)?;
-        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&current));
+        let evidence = inverse_treatment_evidence(&current, policy);
         let lookup = NativeTreatmentTopology::new(&current);
-        let next =
-            plan_treatment_layer(&current, section, &evidence, &lookup).and_then(|planned| {
+        let next = plan_treatment_layer(&current, state.source.data_section, &evidence, &lookup)
+            .and_then(|planned| {
                 apply_layer(kernel, edited, planned, |id| {
-                    original.get(&id).copied().with_context(|| {
-                        format!("native treatment face #{id} has no original STEP provenance")
-                    })
+                    state.authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(
+                        id,
+                    ))
                 })
             });
         match next {
             Ok(Some(layer)) => {
                 ensure!(
-                    kernel.inspect_edited_source(edited)?.faces < faces,
+                    kernel.inspect_edited_source(edited)?.faces < state.faces,
                     "native inverse treatment layer did not decrease face count"
                 );
                 layers.push(layer);
@@ -226,6 +253,7 @@ mod tests {
     use super::*;
     use crate::{
         cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+        cad_recovery::test_source::SourceFixture,
         kernel_source_load::SourceStepLoadInspector,
     };
 
@@ -278,9 +306,44 @@ mod tests {
 
     #[test]
     fn native_miter_rounds_peel_as_one_connected_chain() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");
+        use crate::cad_ir::{
+            CadModel, CadNode, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile, Profile2d,
+        };
         let kernel = MonstertruckKernel::project_standard();
+        let outline = [[0., 0.], [6., 0.], [6., 2.], [3., 2.], [3., 5.], [0., 5.]];
+        let mut model = CadModel::new();
+        let host = model.add_node(CadNode::Extrude {
+            profile: Profile2d::polygon(outline.to_vec())?,
+            vector_mm: [0., 0., 3.],
+        });
+        let edges = outline
+            .windows(2)
+            .map(|ends| {
+                let at_top = |p: [f64; 2]| [p[0], p[1], 3.];
+                EdgeTreatmentEdge {
+                    selector: EdgeSelector::Segment {
+                        start_mm: at_top(ends[0]),
+                        end_mm: at_top(ends[1]),
+                    },
+                    radius_mm: 0.2,
+                }
+            })
+            .collect();
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child: host,
+            profile: EdgeTreatmentProfile::Round,
+            edges,
+        });
+        model.add_root(root)?;
+        let rounded = kernel.evaluate_replay(
+            &model,
+            root,
+            None,
+            crate::cad_kernel::ReplayMode::AnalyticOnly,
+        )?;
+        assert_eq!(kernel.summarize(&rounded).faces, 13);
+        let step = kernel.to_step(&rounded)?;
+        let bytes = step.as_bytes();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
@@ -292,7 +355,7 @@ mod tests {
             .topology_provenance
             .as_ref()
             .context("missing provenance")?;
-        let result = peel(&kernel, &document, source, provenance)?;
+        let result = peel(&kernel, &document, source, provenance, TreatmentPolicy::All)?;
         let rounds = result
             .layers
             .iter()
@@ -308,6 +371,22 @@ mod tests {
                 )
             })?;
         assert_eq!(rounds.face_ids.len(), 5);
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+        for ends in outline.windows(2) {
+            let at_top = |p: [f64; 2]| [p[0], p[1], 3.];
+            let [a, b] = [at_top(ends[0]), at_top(ends[1])];
+            assert!(
+                rounds.edges.iter().any(|edge| {
+                    (edge.radius_mm - 0.2).abs() <= 1e-8
+                        && matches!(edge.selector, EdgeSelector::Segment { start_mm, end_mm }
+                        if (close(a, start_mm) && close(b, end_mm))
+                            || (close(a, end_mm) && close(b, start_mm)))
+                }),
+                "missing sharp original rim interval {ends:?}"
+            );
+        }
+        assert_eq!(kernel.inspect_edited_source(&result.edited)?.faces, 8);
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
         assert!(reduced.validate_closed_topology().is_some());
         assert!(
@@ -318,10 +397,41 @@ mod tests {
         Ok(())
     }
 
+    /// Identify the terminal and sharp corner from the independently
+    /// authored geometry, not from exporter-assigned entity numbers.
+    fn contracting_chamfer_source(
+        reduced: &crate::reduced_brep::ReducedSolid,
+    ) -> Result<(u64, u64, Vec<EdgeTreatmentEvidence>)> {
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+        let corner_mm = [2., 0., 3.];
+        let terminal_face = reduced.faces().find(|face| {
+            matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
+                if (plane.normal[0].abs() - 1.).abs() <= 1e-10 && (plane.origin_mm[0] - 2.).abs() <= 1e-10)
+            && face.loop_edges().count() == 3
+        }).context("authored triangular terminal at x=2")?;
+        let corner_id = terminal_face
+            .loop_edges()
+            .find_map(|edge| close(edge.start_mm, corner_mm).then_some(edge.start_vertex))
+            .context("surviving authored corner")?;
+        let terminal_id = terminal_face.id;
+        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(reduced))
+            .into_iter()
+            .filter(|item| {
+                matches!(
+                    item.virtual_edge,
+                    crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm }
+                        if (close(start_mm, [0., 0., 3.]) && close(end_mm, corner_mm))
+                            || (close(end_mm, [0., 0., 3.]) && close(start_mm, corner_mm))
+                ) && item.kind == crate::edge_treatments::EdgeTreatmentKind::PlanarChamfer
+            })
+            .collect::<Vec<_>>();
+        Ok((terminal_id, corner_id, evidence))
+    }
+
     #[test]
     fn native_inverse_chamfer_consumes_terminal_at_existing_corner() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");
+        let bytes = include_bytes!("../../validation/fixtures/synthetic_contracting_chamfer.step");
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
@@ -329,7 +439,7 @@ mod tests {
         let load = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one real connector body");
+            anyhow::bail!("expected one authored chamfered box");
         };
         let source = loaded.source;
         let provenance = loaded
@@ -337,39 +447,41 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let reduced = source_reduced_solid(document.as_ref(), source)?;
-        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&reduced))
-            .into_iter()
-            .filter(|item| item.treatment_face_id == 1340)
-            .collect::<Vec<_>>();
+        let (terminal_id, corner_id, evidence) = contracting_chamfer_source(&reduced)?;
+        let close =
+            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
         let [item] = evidence.as_slice() else {
-            anyhow::bail!("expected the source chamfer at the end of the comb");
+            anyhow::bail!("expected the authored partial chamfer");
         };
         let crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm } =
             item.virtual_edge
         else {
             anyhow::bail!("expected the sharp chamfer segment");
         };
+        let chamfer_id = item.treatment_face_id;
         let corner = provenance
-            .vertex_for_source_id(source.data_section, 1460)
+            .vertex_for_source_id(source.data_section, corner_id)
             .context("missing original sharp corner")?
             .raw();
         let terminal = provenance
-            .face_for_source_id(source.data_section, 602)
+            .face_for_source_id(source.data_section, terminal_id)
             .context("missing triangular terminal")?
             .raw();
         let chamfer = provenance
-            .face_for_source_id(source.data_section, 1340)
+            .face_for_source_id(source.data_section, chamfer_id)
             .context("missing chamfer face")?
             .raw();
         let mut edited = kernel.edit_source_topology(&document, source, &[])?;
         let before = kernel.inspect_edited_source(&edited)?;
         let planned = plan_treatment_layer(&reduced, source.data_section, &evidence, provenance)?;
-        let layer = apply_layer(&kernel, &mut edited, planned, Ok)?
+        let layer = apply_layer(&kernel, &mut edited, planned, |id| Ok(vec![id]))?
             .context("terminal-consuming chamfer must commit as one inverse transaction")?;
         let [group] = layer.groups.as_slice() else {
             anyhow::bail!("expected one forward chamfer operation");
         };
-        assert_eq!(group.face_ids, [602, 1340]);
+        let mut expected = [terminal_id, chamfer_id];
+        expected.sort_unstable();
+        assert_eq!(group.face_ids, expected);
         assert_eq!(group.edges.len(), 1);
         let after = kernel.inspect_edited_source(&edited)?;
         assert_eq!(after.faces, before.faces - 2);
@@ -378,8 +490,6 @@ mod tests {
         assert!(native.validate_closed_topology().is_some());
         assert!(native.face(terminal).is_none());
         assert!(native.face(chamfer).is_none());
-        let close =
-            |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
         let uses = native
             .faces()
             .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
@@ -531,6 +641,89 @@ mod tests {
     }
 
     #[test]
+    fn inverse_treatments_preserve_authored_paired_sheet_bend_skins() -> Result<()> {
+        // Two independently authored constant-thickness bends, with orthogonal axes.
+        let bytes = include_bytes!("../../validation/fixtures/synthetic_formed_sheet_tab.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored formed sheet");
+        };
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing source identity")?;
+        let source = source_reduced_solid(document.as_ref(), solid.source)?;
+        let authored = crate::formed_sheet::retained_bend_faces(&source);
+        assert!(authored.len() == 4, "authored bend faces {authored:?}");
+
+        let native = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let reduced = kernel.edited_source_reduced_brep(&native)?;
+        let state = kernel.inspect_edited_source(&native)?;
+        let native_bends = crate::formed_sheet::retained_bend_faces(&reduced);
+        let identities = native_bends
+            .iter()
+            .flat_map(|&id| {
+                state
+                    .authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(id))
+                    .unwrap_or_default()
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            authored.is_subset(&identities),
+            "native bend identities {identities:?}"
+        );
+
+        let mut outcome = peel(
+            &kernel,
+            &document,
+            solid.source,
+            provenance,
+            TreatmentPolicy::PreserveSheetBends,
+        )?;
+        loop {
+            let _ = kernel.normalize_edited_source(&mut outcome.edited)?;
+            let (layers, _) = peel_native(
+                &kernel,
+                &mut outcome.edited,
+                TreatmentPolicy::PreserveSheetBends,
+            )?;
+            if layers.is_empty() {
+                break;
+            }
+            outcome.layers.extend(layers);
+        }
+        let remaining = kernel.edited_source_reduced_brep(&outcome.edited)?;
+        assert!(remaining.validate_closed_topology().is_some());
+        let state = kernel.inspect_edited_source(&outcome.edited)?;
+        let identities = crate::formed_sheet::retained_bend_faces(&remaining)
+            .iter()
+            .flat_map(|&id| {
+                state
+                    .authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(id))
+                    .unwrap_or_default()
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            authored.is_subset(&identities),
+            "inverse editing destroyed paired skins: {identities:?}"
+        );
+        let removed = outcome
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.groups)
+            .flat_map(|group| &group.face_ids)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        assert!(removed.is_disjoint(&authored));
+        Ok(())
+    }
+
+    #[test]
     fn synthetic_treatment_layers_preserve_carriers_and_replay() -> Result<()> {
         let bytes = crate::inverse_edge_treatment::COUPLED_ROUNDS_FIXTURE;
         let kernel = MonstertruckKernel::project_standard();
@@ -547,11 +740,14 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let source = solid.source;
-        let result = peel(&kernel, &document, source, provenance)?;
+        let result = peel(&kernel, &document, source, provenance, TreatmentPolicy::All)?;
         let summary = kernel.inspect_edited_source(&result.edited)?;
-        let original = original_face_ids(provenance)?;
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
-        assert!(reduced.faces().all(|face| original.contains_key(&face.id)));
+        assert!(reduced.faces().all(|face| {
+            summary.source_face_lineage.contains_key(
+                &crate::kernel_source_load::KernelTopologyId::from_raw(face.id),
+            )
+        }));
         assert!(reduced.validate_closed_topology().is_some());
         assert_eq!(summary.boundary_shells, 1);
         assert_eq!(summary.faces, 11);
@@ -578,7 +774,6 @@ mod tests {
                     proof: Some(&proof),
                     mode: crate::cad_kernel::ReplayMode::General,
                 },
-                provenance,
                 super::super::native_peels::NextPeel::Boundary,
                 result.stop,
             )?
@@ -597,6 +792,185 @@ mod tests {
             "replay differs from original analytic boundary"
         );
         Ok(())
+    }
+
+    fn native_replay_matches_fixture(
+        kernel: &MonstertruckKernel,
+        fixture: &SourceFixture<MonstertruckKernel>,
+        result: &PeelOutcome<<MonstertruckKernel as SourceTopologyEditor>::EditedSource>,
+    ) -> Result<bool> {
+        let proof = fixture.proof(kernel)?;
+        for host in super::super::recognize_native_edited_hosts(kernel, &result.edited)? {
+            let recovered = replay(host, fixture.loaded.source.id, result.layers.clone())?;
+            if proof.proves(&recovered.model, recovered.root, None)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[test]
+    fn native_treatment_discovery_without_authored_reduced_brep() -> Result<()> {
+        use crate::cad_ir::{
+            CadModel, CadNode, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile, Primitive,
+        };
+        let kernel = MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let host = model.add_node(CadNode::Primitive(Primitive::Box { size_mm: [5.0; 3] }));
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child: host,
+            profile: EdgeTreatmentProfile::Round,
+            edges: vec![EdgeTreatmentEdge {
+                selector: EdgeSelector::Segment {
+                    start_mm: [0.0; 3],
+                    end_mm: [0.0, 0.0, 5.0],
+                },
+                radius_mm: 0.5,
+            }],
+        });
+        model.add_root(root)?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &kernel.evaluate(&model, root)?)?;
+        let solid = &fixture.loaded;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing authored topology identities")?;
+        let edited = fixture.edited(&kernel)?;
+        let original_faces = kernel.inspect_edited_source(&edited)?.faces;
+        let result = peel_loaded(
+            &kernel,
+            edited,
+            solid.source,
+            provenance,
+            None,
+            TreatmentPolicy::All,
+        )?;
+        assert!(
+            !result.layers.is_empty(),
+            "native discovery failed: {:?}",
+            result.stop
+        );
+        assert!(kernel.inspect_edited_source(&result.edited)?.faces < original_faces);
+
+        anyhow::ensure!(
+            native_replay_matches_fixture(&kernel, &fixture, &result)?,
+            "native-only inverse treatment did not certify the full authored boundary"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn coplanar_terminal_normalization_exposes_native_round_inverse() -> Result<()> {
+        let bytes = include_bytes!("../../validation/fixtures/partitioned_round_terminal.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let fixture = SourceFixture::from_bytes(&kernel, bytes)?;
+        let solid = &fixture.loaded;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing original identities")?;
+        let mut result = peel(
+            &kernel,
+            &fixture.document,
+            solid.source,
+            provenance,
+            TreatmentPolicy::All,
+        )?;
+        // A more capable native inverse may now handle this partition
+        // before normalization. Either ordering must retain the complete
+        // original boundary, not just a particular intermediate topology.
+        kernel.normalize_edited_source(&mut result.edited)?;
+        let (additional, stop) = peel_native(&kernel, &mut result.edited, TreatmentPolicy::All)?;
+        result.layers.extend(additional);
+        assert!(
+            !result.layers.is_empty(),
+            "partitioned terminal did not expose inverse round: {stop:?}"
+        );
+        assert!(
+            kernel
+                .edited_source_reduced_brep(&result.edited)?
+                .validate_closed_topology()
+                .is_some()
+        );
+        anyhow::ensure!(
+            native_replay_matches_fixture(&kernel, &fixture, &result)?,
+            "replayed round did not certify the partitioned original"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn merged_round_replay_retains_all_authored_treatment_faces() -> Result<()> {
+        let bytes = include_bytes!("../../validation/fixtures/partitioned_round_carrier.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one partitioned cylindrical treatment body");
+        };
+        let authored = source_reduced_solid(document.as_ref(), solid.source)?;
+        let rounds = authored
+            .faces()
+            .filter(|face| matches!(face.surface, crate::brep::SurfaceSupport::Cylinder(_)))
+            .map(|face| face.id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(rounds.len(), 2);
+
+        let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        assert_eq!(kernel.normalize_edited_source(&mut edited)?, 2);
+        let normalized = kernel.edited_source_reduced_brep(&edited)?;
+        let normalized_rounds = normalized
+            .faces()
+            .filter(|face| matches!(face.surface, crate::brep::SurfaceSupport::Cylinder(_)))
+            .collect::<Vec<_>>();
+        let [round] = normalized_rounds.as_slice() else {
+            anyhow::bail!("expected a single normalized cylindrical treatment");
+        };
+        let native_id = crate::kernel_source_load::KernelTopologyId::from_raw(round.id);
+        let state = kernel.inspect_edited_source(&edited)?;
+        assert_eq!(
+            state
+                .authored_face_ids(native_id)?
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            rounds
+        );
+        let (layers, stop) = peel_native(&kernel, &mut edited, TreatmentPolicy::All)?;
+        assert!(
+            !layers.is_empty(),
+            "merged treatment did not invert: {stop:?}"
+        );
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = step_p21::graph::build_index(entities);
+        let proof = crate::cad_recovery::SourceRecovery::from_physical(
+            solid.source.id,
+            entities,
+            &index,
+            &kernel,
+        )
+        .context("missing original split-round boundary proof")?;
+        for host in super::super::recognize_native_edited_hosts(&kernel, &edited)? {
+            let recovered = replay(host, solid.source.id, layers.clone())?;
+            if !proof.proves(&recovered.model, recovered.root, None)? {
+                continue;
+            }
+            let crate::cad_recovery::CadFragmentSource::EdgeTreatmentComposite {
+                treatment_face_ids,
+                ..
+            } = recovered.source
+            else {
+                anyhow::bail!("expected editable treatment composite");
+            };
+            assert_eq!(
+                treatment_face_ids.into_iter().collect::<BTreeSet<_>>(),
+                rounds
+            );
+            return Ok(());
+        }
+        anyhow::bail!("merged treatment failed original split-round boundary qualification")
     }
 
     #[test]

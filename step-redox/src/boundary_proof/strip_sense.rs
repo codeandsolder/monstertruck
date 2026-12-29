@@ -149,7 +149,8 @@ mod tests {
 
     #[test]
     fn strip_sense_reconciliation_only_changes_the_proven_flags() -> Result<()> {
-        let (source, corrupted_faces) = contradictory_strip_senses(10)?;
+        let (source, corrupted_faces) =
+            contradictory_strip_senses(crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 13, 10)?;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
         let id = single_solid(entities)?;
@@ -195,7 +196,8 @@ mod tests {
 
     #[test]
     fn strip_sense_reconciliation_respects_physical_space_and_original_budget() -> Result<()> {
-        let (source, corrupted_faces) = contradictory_strip_senses(10)?;
+        let (source, corrupted_faces) =
+            contradictory_strip_senses(crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 13, 10)?;
         let source = crate::write_exchange(&source)?
             .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
         let exchange = ParsedStepSource::parse(source.as_bytes())?.exchange;
@@ -245,7 +247,8 @@ mod tests {
 
     #[test]
     fn strip_sense_reconciliation_rejects_changed_geometry_or_broken_loop() -> Result<()> {
-        let (original, corrupted_faces) = contradictory_strip_senses(4)?;
+        let (original, corrupted_faces) =
+            contradictory_strip_senses(crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 13, 4)?;
         let entities = &original.data[0].entities;
         let index = build_index(entities);
         let id = single_solid(entities)?;

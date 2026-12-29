@@ -93,6 +93,7 @@ pub use traits::*;
 
 #[doc(hidden)]
 pub mod __private {
+    pub use monstertruck_core::analytic_support::AnalyticFacetModel;
     pub use monstertruck_core::math::{
         CurveDerivatives, Matrix3, Matrix4, Point2, Point3, SurfaceDerivatives, Vector3,
     };

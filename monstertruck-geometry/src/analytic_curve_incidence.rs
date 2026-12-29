@@ -248,6 +248,26 @@ pub(crate) fn valid(curve: &BsplineCurve<Vector4>) -> bool {
             .all(|p| [p.x, p.y, p.z, p.w].iter().all(|x| x.is_finite()) && p.w > 0.0)
 }
 
+/// Clamped positive-weight spline with no internal full-multiplicity break.
+pub(crate) fn clamped_continuous(curve: &BsplineCurve<Vector4>) -> bool {
+    if !valid(curve) {
+        return false;
+    }
+    let degree = curve.degree();
+    let knots = curve.knot_vector();
+    let count = curve.control_points().len();
+    let lo = knots[degree];
+    let hi = knots[count];
+    let same = |a: f64, b: f64| {
+        a.total_cmp(&b).is_eq() || a.abs().to_bits() == 0 && b.abs().to_bits() == 0
+    };
+    knots.iter().take(degree + 1).all(|&k| same(k, lo))
+        && knots.iter().skip(count).all(|&k| same(k, hi))
+        && knots[degree + 1] > lo
+        && knots[count - 1] < hi
+        && !(degree + 1..count).any(|i| same(knots[i - degree], knots[i]))
+}
+
 fn valid_axis(axis: Vector3) -> bool {
     axis.norm_squared().is_finite()
         && (axis.norm_squared() - 1.0).abs()
@@ -626,6 +646,64 @@ mod tests {
                 .expect("noncollinear circle witnesses");
             assert!((proposal.radius - radius).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn translated_replay_meridian_keeps_every_positive_knot_span() {
+        // Exact degree-two control net and knots from the authored round
+        // tail's reconstructed cylinder/torus edge. Its first knot interval
+        // has a real positive angular displacement smaller than an ULP in
+        // world X. Applying the chart after the blossom drops that sweep.
+        let left = 0.499_999_999_999_999_8;
+        let right = 0.529_524_355_844_024_2;
+        let last_weight = 0.501_743_375_176_009_2;
+        let mut curve = NurbsCurve::new(BsplineCurve::new_unchecked(
+            KnotVector::from(vec![left, left, left, 0.5, right, right, right]),
+            vec![
+                Vector4::new(2.5, 0.0, -0.25, 0.5),
+                Vector4::new(2.5, 0.0, -0.25, 0.5),
+                Vector4::new(
+                    4.970_475_644_155_975 * 0.5,
+                    0.0,
+                    -0.500_000_000_000_000_1 * 0.5,
+                    0.5,
+                ),
+                Vector4::new(
+                    4.941_156_461_042_126 * last_weight,
+                    0.0,
+                    -0.496_525_364_833_372_1 * last_weight,
+                    last_weight,
+                ),
+            ],
+        ));
+        let center = p(5.0, 0.0, 0.0);
+        let normal = Vector3::y();
+        let tolerance = 1.0e-4;
+        let frame = CircularArcFrame::new(center, normal, 0.5, p(5.0, 0.0, -0.5), tolerance)
+            .expect("valid physical meridian frame");
+        let coverage = certify_circular_arc_coverage(&curve, frame)
+            .expect("all original knot intervals advance in one direction");
+        assert!(coverage.forward);
+        assert!((coverage.sweep_rad - 0.117_960_451_070_879).abs() < 1e-12);
+
+        // A single ULP in the formerly repeated first control reverses the
+        // tiny initial span, while leaving the entire curve on the physical
+        // carriers within the same tolerance. It must not be discarded.
+        curve.control_points_mut().nth(1).expect("second control").x = 2.5_f64.next_up();
+        for support in [
+            AnalyticSupport::Plane {
+                origin: center,
+                normal,
+            },
+            AnalyticSupport::Cylinder {
+                origin: center,
+                axis: normal,
+                radius: 0.5,
+            },
+        ] {
+            assert!(certify_nurbs_curve_on_support(&curve, support, tolerance).is_proven());
+        }
+        assert!(certify_circular_arc_coverage(&curve, frame).is_none());
     }
 
     #[test]

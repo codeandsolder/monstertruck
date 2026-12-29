@@ -328,6 +328,26 @@ where
     S: ParametricSurface3D,
     T: GeometryTransform<Point3> + SquareLinearMap<Scalar = f64>,
 {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        let model = self.entity.analytic_facet_model()?;
+        let matrix = match T::DIMENSION {
+            3 => Matrix4::from_fn(|r, c| {
+                if r < 3 && c < 3 {
+                    self.transform[(r, c)]
+                } else if r == c {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+            4 => Matrix4::from_fn(|r, c| self.transform[(r, c)]),
+            _ => return None,
+        };
+        model.transformed(matrix)
+    }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) {
         let (u, v) = self.entity.closed_chart_periods();
         if self.orientation { (u, v) } else { (v, u) }

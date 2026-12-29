@@ -77,6 +77,19 @@ constructive graph, diagnostics and any isolated intermediate replay as JSON.
 A cancelled comparison with no results cannot be exported. No file content
 is uploaded.
 
+### Report a visual issue
+
+Use **Report visual issue** in either inspector to capture the currently rendered
+Yarugc inspection canvas before a comment dialog opens. Review the captured
+viewport and add reproduction steps; **Download report** creates a single local
+TAR containing `screenshot.png`, `comments.txt`, `report.txt` and
+`metadata.json`. The latter includes the exact built source revisions (when
+available), capture time, viewport dimensions, camera, accepted render settings,
+source/selection identities and the submitted comparison context. It does not
+include the original STEP or LOD file or any other browser tab. Cancelling writes
+nothing. It captures the actual GPU viewport, not the surrounding DOM chrome.
+The site never sends the screenshot, comment or metadata to a server.
+
 ## Inspection host
 
 The site delegates viewport scheduling, canvas resizing, pointer capture,
@@ -89,7 +102,7 @@ pins a merged Yarugc revision.
 
 Requires the repositories' pinned Rust toolchains and wasm32-unknown-unknown
 target, wasm-bindgen-cli matching the locked binding version (both workspaces),
-Node.js for copying the curated fixture manifest, and an up-to-date browser with WebGPU.
+Trunk 0.22.2 for generated application and worker entrypoints, Node.js for copying the curated fixture manifest, and an up-to-date browser with WebGPU.
 
 ```sh
 ./build-site.sh /path/to/yarugc
@@ -98,7 +111,7 @@ uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory targ
 ```
 
 Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
-local STEP files are never sent to a server. Generated JS and WASM are build
+local STEP files are never sent to a server. Both application controllers, worker protocols, and reusable browser widgets are written in Rust. Generated JS and WASM are build
 artifacts, not committed. Five examples reuse existing repository validation
 fixtures: box, conical and hollow frusta, nested boss, Rational prism, and a nested repeated-box assembly with mixed length units and a reversed relationship.
 
@@ -110,7 +123,7 @@ bash test-site.sh ../../../../target/recovery-preview-site
 
 ## Publication
 
-The `Recovery Lab website` workflow builds and publishes only on release tags
+The `Recovery Lab website` workflow qualifies PR builds and publishes only on release tags
 matching `v*`. The renderer is pinned to a full commit SHA from Yarugc main
 containing the inspection renderer and its orientation ABI. The workflow
 verifies its ancestry, installs both pinned compilers, uses mandatory shared
@@ -119,8 +132,7 @@ digest, validates the built site in Chromium, and records the two source
 revisions in `build.json`.
 
 GitHub Actions is the repository Pages source. The workflow uploads the static
-site and deploys exactly the generated Pages artifact. PR and ordinary master
-pushes do not build or deploy the website.
+site and deploys exactly the generated Pages artifact. PR builds validate the website without deploying it.
 
 ## Boundaries
 

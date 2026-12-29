@@ -12,25 +12,88 @@ use crate::step_entities::{enumeration_bool, named_entity_parameters, vertex_poi
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_cone_hyperbola_uv::{ConeHyperbolaUv, ConeUvTrim};
 use monstertruck_geometry::analytic_plane_cone_hyperbola::{
-    AxisParallelPlaneConeHyperbola, OrientedHyperbolaTrim,
+    AxisParallelPlaneConeHyperbola, HyperbolaSourceLocusBounds, OrientedHyperbolaTrim,
 };
 use monstertruck_geometry::analytic_plane_deviation::{
     PlaneDeviationBounds, bound_nurbs_plane_deviation,
 };
-use monstertruck_geometry::analytic_radial_deviation::{
-    RadialDeviationBounds, bound_nurbs_radial_deviation,
-};
 use monstertruck_geometry::prelude::{
-    Matrix4, Point2, Point3, Processor, TrimmedCurve, UnitHyperbola, Vector3,
+    Matrix4, Point2, Point3, Processor, Transformed, TrimmedCurve, UnitHyperbola, Vector3,
 };
 use serde::Serialize;
 use step_p21::graph::{build_index, entity_ref_value};
 
 mod cylinder_intersection;
+/// Bounded repair of source spline-extrusion/cylinder intersection edges.
+pub mod extrusion_cylinder;
+pub(crate) mod finite_document;
+/// Bounded repair of screw-strip/coaxial rotational intersection edges.
+pub mod screw_carrier;
+#[cfg(test)]
+mod tessellation_tests;
 pub use cylinder_intersection::{
     CylinderHealingCandidate, CylinderHealingEvidence, CylinderHealingRequest,
     propose_cylinder_intersection_healing,
 };
+
+/// Require a caller-owned physical displacement budget independently of the
+/// tessellation tolerance, source uncertainty, or serialization budget.
+pub(crate) fn require_source_displacement_budget(
+    edge_id: u64,
+    upper_mm: f64,
+    budget_mm: f64,
+) -> Result<()> {
+    if !budget_mm.is_finite()
+        || budget_mm <= 0.0
+        || !upper_mm.is_finite()
+        || upper_mm < 0.0
+        || upper_mm > budget_mm
+    {
+        bail!(
+            "source edge #{edge_id} displacement upper bound {upper_mm:.9e} mm exceeds or lacks a valid explicit repair budget {budget_mm:.9e} mm"
+        );
+    }
+    Ok(())
+}
+
+/// A topological edit must not reach an unrelated face or solid through
+/// reverse entity references. Shared carrier geometry is deliberately allowed:
+/// the original geometric records remain untouched in the repaired document.
+pub(crate) fn require_source_repair_scope(
+    entities: &[step_p21::ast::EntityInstance],
+    index: &std::collections::HashMap<u64, usize>,
+    solid_id: u64,
+    edge_id: u64,
+    faces: [u64; 2],
+) -> Result<()> {
+    if index.len() != entities.len() {
+        bail!("original source section contains duplicate entity IDs");
+    }
+    let graph = step_p21::graph::ReferenceGraph::new(entities);
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![edge_id];
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(record) = step_p21::graph::indexed_entity(id, entities, index)
+            .and_then(step_p21::graph::simple_record)
+        {
+            let outside = match record.name.as_str() {
+                "ADVANCED_FACE" | "FACE_SURFACE" => !faces.contains(&id),
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => id != solid_id,
+                _ => false,
+            };
+            if outside {
+                bail!("source edge is also referenced by unrelated topology #{id}");
+            }
+        }
+        if let Some(parents) = graph.inbound().get(&id) {
+            pending.extend(parents);
+        }
+    }
+    Ok(())
+}
 
 /// Source face-bound loop use of a single original topological edge.
 ///
@@ -92,8 +155,11 @@ pub struct HyperbolaHealingEvidence {
     /// separation: the hyperbola is on its exact analytic cone, while the
     /// source-plane witness subtracts the healed finite trim's global
     /// residual to the original (slightly nonparallel) source plane.
-    /// It does not certify an upper Hausdorff distance or matching PCURVEs.
+    /// This lower witness does not establish matching PCURVEs.
     pub minimum_source_to_healed_locus_separation_mm: f64,
+    /// Whole-locus symmetric upper bound between the source spline and the
+    /// finite healed trim, including source/target endpoint coverage.
+    pub maximum_source_to_healed_locus_separation_mm: f64,
     pub healed_source_start_residual_mm: f64,
     pub healed_source_end_residual_mm: f64,
     pub cone_axis_plane_normal_dot: f64,
@@ -263,35 +329,6 @@ fn verified_solid_uncertainty_mm(
     .ok_or_else(|| anyhow!("source solid has no independently declared usable STEP uncertainty"))
 }
 
-fn source_carrier_deviations(
-    source: StepEdge<'_>,
-    plane: crate::source_edge_locus::ReferencePlane,
-    cone: brep::ConeSupport,
-    scale_mm: f64,
-    endpoint_tolerance_mm: f64,
-    target_gap_mm: f64,
-) -> Result<(PlaneDeviationBounds, RadialDeviationBounds)> {
-    let source_curve = complete_bspline_edge(source, endpoint_tolerance_mm / scale_mm)?;
-    let raw_target_gap = target_gap_mm / scale_mm;
-    let raw_plane_origin = point3(plane.origin_mm, 1.0);
-    let raw_normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
-    let raw_cone_origin = point3(cone.reference_origin_mm, 1.0);
-    let raw_axis = Vector3::new(cone.axis[0], cone.axis[1], cone.axis[2]);
-    let plane =
-        bound_nurbs_plane_deviation(&source_curve, raw_plane_origin, raw_normal, raw_target_gap)
-            .ok_or_else(|| anyhow!("source curve's complete plane bound unsupported"))?;
-    let cone = bound_nurbs_radial_deviation(
-        &source_curve,
-        raw_cone_origin,
-        raw_axis,
-        cone.reference_radius_mm,
-        cone.semi_angle_rad.tan(),
-        raw_target_gap,
-    )
-    .ok_or_else(|| anyhow!("source curve's complete cone bound unsupported"))?;
-    Ok((plane, cone))
-}
-
 #[derive(Clone, Copy)]
 struct ConicalChartEvidence {
     chart: ConeHyperbolaUv,
@@ -350,15 +387,11 @@ fn verified_source_conical_chart(
 fn certified_healing_separation_mm(
     plane_lower: f64,
     cone_lower: f64,
-    source_scale_mm: f64,
     healed_plane_residual_upper_mm: f64,
     source_uncertainty_mm: f64,
 ) -> Result<f64> {
-    let plane = plane_lower
-        .mul_add(source_scale_mm, -healed_plane_residual_upper_mm)
-        .max(0.0);
-    let cone = cone_lower * source_scale_mm;
-    let minimum = plane.max(cone);
+    let plane = (plane_lower - healed_plane_residual_upper_mm).max(0.0);
+    let minimum = plane.max(cone_lower);
     if !minimum.is_finite() || minimum <= source_uncertainty_mm {
         bail!("source is not proven geometrically distinct from the intended healing");
     }
@@ -406,6 +439,30 @@ fn oriented_plane_cone_hyperbola(
         )
         .ok_or_else(|| anyhow!("original directed vertices do not trim the analytic hyperbola"))?;
     Ok((analytic, trim))
+}
+
+fn source_hyperbola_locus_bounds(
+    request: HyperbolaHealingRequest<'_>,
+    plane: crate::source_edge_locus::ReferencePlane,
+    analytic: AxisParallelPlaneConeHyperbola,
+    trim: OrientedHyperbolaTrim,
+) -> Result<(PlaneDeviationBounds, HyperbolaSourceLocusBounds)> {
+    let scale = request.source_coordinate_scale_mm;
+    let mut source_curve =
+        complete_bspline_edge(request.source, request.endpoint_tolerance_mm / scale)?;
+    source_curve.transform_by(Matrix4::new_scaling(scale));
+    let normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
+    let plane_bound = bound_nurbs_plane_deviation(
+        &source_curve,
+        point3(plane.origin_mm, scale),
+        normal,
+        request.target_gap_mm,
+    )
+    .context("source curve's complete original-plane bound unsupported")?;
+    let locus = analytic
+        .bound_source_locus(&source_curve, trim, request.target_gap_mm)
+        .context("complete finite source-to-hyperbola locus bound unsupported")?;
+    Ok((plane_bound, locus))
 }
 
 /// Derive the exact hyperbolic carrier and oriented endpoints for a *new* edge.
@@ -461,17 +518,10 @@ pub fn propose_plane_cone_hyperbola_healing(
     let (plane_coedge, cone_coedge) =
         opposing_source_coedges(source, source_plane_face_id, source_cone_face_id, &index)?;
     let raw_normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
-    let (plane_bound, cone_bound) = source_carrier_deviations(
-        source,
-        plane,
-        cone,
-        source_coordinate_scale_mm,
-        endpoint_tolerance_mm,
-        target_gap_mm,
-    )?;
     let scale = source_coordinate_scale_mm;
     let (analytic, trim) =
         oriented_plane_cone_hyperbola(plane, cone, topology, scale, endpoint_tolerance_mm)?;
+    let (plane_bound, locus) = source_hyperbola_locus_bounds(request, plane, analytic, trim)?;
     let conical = verified_source_conical_chart(
         analytic,
         trim,
@@ -488,11 +538,13 @@ pub fn propose_plane_cone_hyperbola_healing(
     }
     let minimum_source_to_healed_locus_separation_mm = certified_healing_separation_mm(
         plane_bound.lower,
-        cone_bound.lower,
-        scale,
+        locus.cone.lower,
         healed_source_plane_max_residual_mm,
         source_representation_tolerance_mm,
     )?;
+    if minimum_source_to_healed_locus_separation_mm > locus.separation_upper {
+        bail!("inconsistent source-to-healed locus bounds");
+    }
     Ok(HyperbolaHealingCandidate {
         evidence: HyperbolaHealingEvidence {
             original_solid_id: solid_id,
@@ -507,11 +559,12 @@ pub fn propose_plane_cone_hyperbola_healing(
             source_cone_coedge: cone_coedge,
             source_coordinate_scale_mm: scale,
             source_representation_tolerance_mm,
-            source_plane_max_deviation_lower_mm: plane_bound.lower * scale,
-            source_plane_max_deviation_upper_mm: plane_bound.upper * scale,
-            source_cone_max_deviation_lower_mm: cone_bound.lower * scale,
-            source_cone_max_deviation_upper_mm: cone_bound.upper * scale,
+            source_plane_max_deviation_lower_mm: plane_bound.lower,
+            source_plane_max_deviation_upper_mm: plane_bound.upper,
+            source_cone_max_deviation_lower_mm: locus.cone.lower,
+            source_cone_max_deviation_upper_mm: locus.cone.upper,
             minimum_source_to_healed_locus_separation_mm,
+            maximum_source_to_healed_locus_separation_mm: locus.separation_upper,
             healed_source_start_residual_mm: trim.start_residual,
             healed_source_end_residual_mm: trim.end_residual,
             cone_axis_plane_normal_dot: analytic.normal_axis_misalignment,
@@ -539,46 +592,38 @@ mod tests {
     use monstertruck_io::step::save::StepDisplay;
 
     #[test]
-    fn original_manufacturer_slot_edges_generate_new_oriented_hyperbolas() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
+    fn authored_slot_edges_generate_new_oriented_hyperbolas() -> Result<()> {
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
         let [section] = exchange.data.as_slice() else {
             bail!("fixture must have exactly one STEP DATA section");
         };
-        for (edge_id, plane_face, cone_face, plane_coedge, cone_coedge, minimum) in [
-            (93481, 125_603, 58899, 127_890, 139_074, 1.57e-4),
-            (120_654, 75450, 36791, 6237, 55873, 8.38e-5),
-        ] {
-            let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-                solid_id: 15385,
-                source: StepEdge {
-                    id: edge_id,
-                    entities: &section.entities,
-                },
-                source_plane_face_id: plane_face,
-                source_cone_face_id: cone_face,
-                source_coordinate_scale_mm: 1.0,
-                endpoint_tolerance_mm: 1.0e-8,
-                target_gap_mm: 1.0e-9,
-            })?;
+        for (case, increasing_azimuth) in authored.cases.into_iter().zip([false, true]) {
+            let candidate = propose_plane_cone_hyperbola_healing(
+                case.request(authored.solid_id, &section.entities),
+            )?;
             let evidence = &candidate.evidence;
-            assert_eq!(evidence.original_solid_id, 15385);
-            assert_eq!(evidence.original_edge_id, edge_id);
+            assert_eq!(evidence.original_solid_id, authored.solid_id);
+            assert_eq!(evidence.original_edge_id, case.edge_id);
             assert_eq!(evidence.source_representation_tolerance_mm, 1.0e-5);
-            assert!(evidence.minimum_source_to_healed_locus_separation_mm > minimum);
+            assert!(evidence.minimum_source_to_healed_locus_separation_mm > 2.0e-4);
             assert!(!candidate.trim.forward());
-            assert!(evidence.healed_source_start_residual_mm < 1.0e-11);
-            assert!(evidence.healed_source_end_residual_mm < 1.0e-11);
+            assert!(evidence.healed_source_start_residual_mm < 1.0e-10);
+            assert!(evidence.healed_source_end_residual_mm < 1.0e-10);
             assert!(evidence.healed_source_plane_max_residual_mm < 1.0e-8);
-            assert_eq!(evidence.source_plane_coedge.oriented_edge_id, plane_coedge);
-            assert_eq!(evidence.source_cone_coedge.oriented_edge_id, cone_coedge);
+            assert_eq!(
+                evidence.source_plane_coedge.oriented_edge_id,
+                case.plane_coedge
+            );
+            assert_eq!(
+                evidence.source_cone_coedge.oriented_edge_id,
+                case.cone_coedge
+            );
             assert_ne!(
                 evidence.source_plane_coedge.parameter_forward,
                 evidence.source_cone_coedge.parameter_forward
             );
-            assert!(!evidence.conical_uv_increasing_azimuth);
+            assert_eq!(evidence.conical_uv_increasing_azimuth, increasing_azimuth);
             assert!(evidence.conical_uv_azimuth_span_rad > 0.0);
             assert!(evidence.conical_uv_azimuth_span_rad < std::f64::consts::PI);
             assert!(evidence.conical_reference_x_axis_dot.abs() < 1.0e-12);
@@ -640,25 +685,13 @@ mod tests {
 
     #[test]
     fn unrelated_faces_wrong_solid_and_tampered_uncertainty_are_rejected() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../validation/fixtures/production_radial_slot.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
-        let request = HyperbolaHealingRequest {
-            solid_id: 15385,
-            source: StepEdge {
-                id: 93481,
-                entities: &exchange.data[0].entities,
-            },
-            source_plane_face_id: 125_603,
-            source_cone_face_id: 58899,
-            source_coordinate_scale_mm: 1.0,
-            endpoint_tolerance_mm: 1.0e-8,
-            target_gap_mm: 1.0e-9,
-        };
+        let authored = crate::test_fixtures::authored_radial_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
+        let [first, second] = authored.cases;
+        let request = first.request(authored.solid_id, &exchange.data[0].entities);
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
-                source_plane_face_id: 75450,
+                source_plane_face_id: second.plane_face_id,
                 ..request
             })
             .is_err()
@@ -677,29 +710,34 @@ mod tests {
             })
             .is_err()
         );
-        let tampered = source.replace("LENGTH_MEASURE(0.00001)", "LENGTH_MEASURE(0.001)");
-        assert_ne!(source, tampered);
-        let untrusted = step_p21::parser::parse(&tampered)?;
+        let tampered = crate::test_fixtures::authored_radial_disagreement_at(0.001)?;
+        let untrusted = step_p21::parser::parse(&tampered.source)?;
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
                 source: StepEdge {
-                    id: 93481,
+                    id: first.edge_id,
                     entities: &untrusted.data[0].entities
                 },
                 ..request
             })
             .is_err()
         );
-        let flipped_coedge = source.replace(
-            "#139074=ORIENTED_EDGE('NONE',*,*,#93481,.T.);",
-            "#139074=ORIENTED_EDGE('NONE',*,*,#93481,.F.);",
-        );
-        assert_ne!(source, flipped_coedge);
-        let unoriented = step_p21::parser::parse(&flipped_coedge)?;
+        let mut unoriented = exchange.clone();
+        let entities = &mut unoriented.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let record = step_p21::graph::simple_record_mut(&mut entities[index[&first.cone_coedge]])
+            .context("authored coedge")?;
+        let step_p21::ast::Parameter::List(params) = &mut record.parameter else {
+            bail!("expected oriented edge parameters");
+        };
+        let step_p21::ast::Parameter::Enumeration(sense) = &mut params[4] else {
+            bail!("expected oriented edge sense");
+        };
+        *sense = if sense == "T" { "F" } else { "T" }.to_owned();
         assert!(
             propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
                 source: StepEdge {
-                    id: 93481,
+                    id: first.edge_id,
                     entities: &unoriented.data[0].entities
                 },
                 ..request

@@ -116,15 +116,35 @@ impl DenseDisjointSet {
     /// Panics if either index is outside the dense domain.
     pub fn union(&mut self, first: usize, second: usize) { union(&mut self.nodes, first, second); }
 
+    /// Consume the forest and assign contiguous component IDs in ascending
+    /// order of their minimum members. The returned count includes singleton
+    /// components; an empty domain has zero components.
+    #[must_use = "Use the component membership and count."]
+    pub fn membership(mut self) -> (Vec<usize>, usize) {
+        let mut membership = Vec::with_capacity(self.nodes.len());
+        let mut count = 0;
+        for index in 0..self.nodes.len() {
+            let minimum = self.find(index);
+            let component = if minimum == index {
+                let component = count;
+                count += 1;
+                component
+            } else {
+                membership[minimum]
+            };
+            membership.push(component);
+        }
+        (membership, count)
+    }
+
     /// Consume the forest and return all component members in ascending order.
     #[must_use = "Use the component partition."]
-    pub fn components(mut self) -> Vec<Vec<usize>> {
-        let mut groups = FxHashMap::<usize, Vec<usize>>::default();
-        for index in 0..self.nodes.len() {
-            groups.entry(self.find(index)).or_default().push(index);
+    pub fn components(self) -> Vec<Vec<usize>> {
+        let (membership, count) = self.membership();
+        let mut groups = vec![Vec::new(); count];
+        for (index, group) in membership.into_iter().enumerate() {
+            groups[group].push(index);
         }
-        let mut groups = groups.into_values().collect::<Vec<_>>();
-        groups.sort_unstable_by_key(|group| group[0]);
         groups
     }
 }
@@ -187,6 +207,16 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn membership_labels_components_by_minimum_even_for_interleaved_sets() {
+        let mut forest = DenseDisjointSet::new(8);
+        for (a, b) in [(7, 5), (5, 1), (6, 2), (4, 0), (2, 3)] {
+            forest.union(a, b);
+        }
+        assert_eq!(forest.membership(), (vec![0, 1, 2, 2, 0, 1, 2, 1], 3));
+        assert_eq!(DenseDisjointSet::new(0).membership(), (Vec::new(), 0));
     }
 
     #[test]

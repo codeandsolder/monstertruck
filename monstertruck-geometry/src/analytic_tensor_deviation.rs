@@ -7,10 +7,15 @@
 //! Outward-rounded subdivision refines that bound without sampling assumptions.
 use crate::{
     IntervalControl,
+    analytic_bezier_partition::product_weights,
     analytic_tensor_partition::{Net, boundary_spans, common_partition, extract, split},
     prelude::{BsplineSurface, Vector4},
 };
 use monstertruck_core::interval::Interval;
+
+mod facet;
+pub use facet::TensorFacetModel;
+use facet::TriangleMask;
 
 const MAX_PRODUCT_TERMS: usize = 1 << 24;
 const MAX_PROOF_CELLS: usize = 1 << 20;
@@ -36,39 +41,6 @@ pub struct TensorDeviationCertificate {
     pub knot_rectangles: usize,
     /// Total visited proof cells.
     pub visited_cells: usize,
-}
-
-fn binomials(degree: usize) -> Option<Vec<Interval>> {
-    let degree = u32::try_from(degree).ok()?;
-    let mut result = vec![Interval::point(1.0)];
-    for i in 0..degree {
-        let next = result
-            .last()?
-            .scale(f64::from(degree - i))
-            .checked_div(Interval::point(f64::from(i + 1)))?;
-        result.push(next);
-    }
-    Some(result)
-}
-
-fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
-    let left = binomials(a)?;
-    let right = binomials(b)?;
-    let combined = binomials(a.checked_add(b)?)?;
-    left.iter()
-        .enumerate()
-        .map(|(i, x)| {
-            right
-                .iter()
-                .enumerate()
-                .map(|(j, y)| {
-                    x.mul_outward(*y)
-                        .checked_div(combined[i + j])?
-                        .intersection(Interval::range(0.0, 1.0))
-                })
-                .collect()
-        })
-        .collect()
 }
 
 fn difference_net(a: &Net, b: &Net, remaining: &mut usize) -> Option<Net> {
@@ -124,6 +96,13 @@ struct Proof {
 
 impl Proof {
     fn visit(&mut self, net: &Net, depth: usize) -> Option<()> {
+        self.visit_domain(net, depth, None)
+    }
+
+    fn visit_domain(&mut self, net: &Net, depth: usize, mask: Option<TriangleMask>) -> Option<()> {
+        if mask.is_some_and(facet::TriangleMask::outside) {
+            return Some(());
+        }
         let width = net.first()?.len();
         let count = net.len().checked_mul(width)?;
         self.work = self.work.checked_sub(count)?;
@@ -142,9 +121,11 @@ impl Proof {
         }
         // Corner coefficients are actual values at the one-sided limits of
         // this rectangle. A witnessed violation cannot be removed by splitting.
-        for row in [net.first()?, net.last()?] {
-            for corner in [row.first()?, row.last()?] {
-                if norm(corner)?.lo > self.options.max_deviation {
+        for (u, row) in [net.first()?, net.last()?].into_iter().enumerate() {
+            for (v, corner) in [row.first()?, row.last()?].into_iter().enumerate() {
+                if mask.is_none_or(|mask| mask.contains_corner(u, v))
+                    && norm(corner)?.lo > self.options.max_deviation
+                {
                     return None;
                 }
             }
@@ -156,8 +137,9 @@ impl Proof {
         self.work =
             self.work
                 .checked_sub(count.checked_mul(if along_u { net.len() } else { width })?)?;
-        for child in split(net, along_u)? {
-            self.visit(&child, depth + 1)?;
+        let children = mask.map(|mask| mask.split(along_u));
+        for (index, child) in split(net, along_u)?.into_iter().enumerate() {
+            self.visit_domain(&child, depth + 1, children.map(|masks| masks[index]))?;
         }
         Some(())
     }

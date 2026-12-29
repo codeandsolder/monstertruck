@@ -2,26 +2,8 @@
 //!
 //! Generated json file can be visualized by `simple-shape-viewer`, an example of `monstertruck-render`.
 
-use monstertruck_modeling::{Point3, Result, Solid, Vector3, builder};
-
-fn modeling(radius0: f64, radius1: f64) -> Result<Solid> {
-    let v = builder::vertex(Point3::new(radius0, 0.0, radius1));
-    let w = builder::revolve(
-        &v,
-        Point3::new(radius0, 0.0, 0.0),
-        Vector3::y(),
-        builder::SweepAngle::Closed,
-        2,
-    )?;
-    let shell = builder::revolve(
-        &w,
-        Point3::origin(),
-        Vector3::z(),
-        builder::SweepAngle::Closed,
-        2,
-    )?;
-    Ok(Solid::new_unchecked(vec![shell]))
-}
+#[path = "common/torus.rs"]
+mod geometry;
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -37,7 +19,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .into());
         }
     };
-    let torus = modeling(radius0, radius1)?;
+    let torus = geometry::build(radius0, radius1)?;
     let json = serde_json::to_vec_pretty(&torus)?;
     std::fs::write(filename, json)?;
     Ok(())

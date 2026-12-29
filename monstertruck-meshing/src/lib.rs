@@ -51,7 +51,7 @@ use monstertruck_mesh::{
 #[cfg(any(feature = "analyzers", feature = "filters"))]
 use monstertruck_mesh::{BoundingBox, MetricSpace};
 #[cfg(feature = "filters")]
-use monstertruck_mesh::{ComponentWise, Matrix3, Tolerance, Vector2};
+use monstertruck_mesh::{ComponentWise, Tolerance, Vector2};
 #[cfg(feature = "analyzers")]
 use monstertruck_mesh::{KERNEL_EPSILON, KERNEL_EPSILON_SQUARED, Vector4, hash};
 #[cfg(any(feature = "analyzers", feature = "filters", feature = "tessellation"))]

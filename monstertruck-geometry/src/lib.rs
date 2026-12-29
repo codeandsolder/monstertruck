@@ -137,8 +137,8 @@ pub mod t_spline;
 mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{
     IntervalBezierSpan, IntervalControl, ProofBezierSpan, RationalControlBounds,
-    certify_rational_curve_subdivision, interval_bezier_spans, proof_bezier_spans,
-    proof_interval_bezier_spans,
+    RationalCurveRestriction, certify_rational_curve_subdivision, interval_bezier_spans,
+    proof_bezier_spans, proof_interval_bezier_spans, restrict_rational_curve,
 };
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::{
@@ -153,8 +153,12 @@ pub mod analytic_cone_hyperbola_uv;
 pub mod analytic_conic;
 /// Non-sampling, polynomial-bounded curve incidence on analytic carriers.
 pub mod analytic_curve_incidence;
+/// Parameter-independent continuous finite curve-locus separation bounds.
+pub mod analytic_curve_locus;
 /// Explicit regular branches of nonparallel cylindrical surface intersections.
 pub mod analytic_cylinder_intersection;
+/// Bounded regular intersections with authored spline extrusion carriers.
+pub mod analytic_extrusion_cylinder;
 /// Non-sampling complete-curve locus bounds against finite line segments.
 pub mod analytic_line_segment;
 /// Exact single-nappe hyperbola from an axis-parallel, axis-offset plane and cone.

@@ -5,7 +5,7 @@
 //! the independent whole-solid reconstruction proof.
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
-    cap_assembly::{AssemblyFrame, proven_cap_assembly},
+    cap_assembly::{AssemblyFrame, compose_caps},
 };
 use crate::brep::{CurveSupport, SurfaceSupport};
 
@@ -205,29 +205,26 @@ fn bend_cap_choices(
 /// (simplest) group before changing the next group. Each combination must
 /// independently account for the remaining planar material and pass the
 /// complete source proof; no area comparison can replace that proof.
-fn cap_selections(
+fn cap_selection_indices(
     choices: &[Vec<RecoveredSourceCapExtrusion>],
-) -> impl Iterator<Item = Vec<&RecoveredSourceCapExtrusion>> {
-    let mut next = (!choices.is_empty() && choices.iter().all(|group| !group.is_empty()))
-        .then(|| vec![0; choices.len()]);
+) -> impl Iterator<Item = Vec<usize>> + use<> {
+    let lengths = choices.iter().map(Vec::len).collect::<Vec<_>>();
+    let mut next = (!lengths.is_empty() && lengths.iter().all(|&len| len != 0))
+        .then(|| vec![0; lengths.len()]);
     std::iter::from_fn(move || {
-        let mut indices = next.take()?;
-        let caps = choices
-            .iter()
-            .zip(&indices)
-            .map(|(group, &index)| &group[index])
-            .collect();
-        let has_next = indices.iter_mut().zip(choices).any(|(index, group)| {
+        let indices = next.take()?;
+        let mut following = indices.clone();
+        let has_next = following.iter_mut().zip(&lengths).any(|(index, &len)| {
             *index += 1;
-            if *index < group.len() {
+            if *index < len {
                 true
             } else {
                 *index = 0;
                 false
             }
         });
-        next = has_next.then_some(indices);
-        Some(caps)
+        next = has_next.then_some(following);
+        Some(indices)
     })
 }
 
@@ -264,53 +261,74 @@ fn assembly_frame(
     )
 }
 
+/// Generate editable bend-group assemblies on either authored or native
+/// topology. No material claim is made until the caller proves the whole
+/// boundary (including any pending forward journal).
+pub fn proposals(solid: &ReducedSolid) -> impl Iterator<Item = Result<CadFragment>> + '_ {
+    let choices = formed_sheet::detect_from_reduced(solid, 2, 1)
+        .filter(|_| solid.validate_closed_topology().is_some())
+        .and_then(|evidence| {
+            let choices = bend_cap_choices(&evidence, solid)?;
+            Some((evidence, choices))
+        });
+    choices
+        .into_iter()
+        .flat_map(move |(evidence, choices)| {
+            // Own only the ranked choice sets and the current index vector.
+            // Keep each candidate's source caps borrowed until its model is
+            // assembled; do not materialize the Cartesian product.
+            let choices = std::sync::Arc::new(choices);
+            cap_selection_indices(&choices).filter_map(move |indices| {
+                let bend_caps = choices
+                    .iter()
+                    .zip(&indices)
+                    .map(|(group, &index)| &group[index])
+                    .collect::<Vec<_>>();
+                let planar = remaining_plane_caps(solid, &evidence, &bend_caps)?;
+                let (&first, remaining) = bend_caps.split_first()?;
+                let caps = std::iter::once(first)
+                    .chain(&planar)
+                    .chain(remaining.iter().copied())
+                    .collect::<Vec<_>>();
+                let frame = assembly_frame(&caps, solid);
+                Some((std::sync::Arc::clone(&choices), indices, planar, frame))
+            })
+        })
+        .flat_map(move |(choices, indices, planar, frame)| {
+            std::iter::once(None)
+                .chain(frame.map(Some))
+                .map(move |frame| {
+                    let mut bend_caps = choices
+                        .iter()
+                        .zip(&indices)
+                        .map(|(group, &index)| &group[index]);
+                    let first = bend_caps
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("empty bend selection"))?;
+                    let caps = std::iter::once(first).chain(&planar).chain(bend_caps);
+                    let cap_face_ids = caps.clone().map(|cap| cap.cap_face_id).collect();
+                    let (model, root) = compose_caps(caps, frame, None)?;
+                    Ok(CadFragment {
+                        source: CadFragmentSource::FormedSheetExtrusionUnion {
+                            solid_id: solid.solid_id(),
+                            face_ids: solid.faces().map(|face| face.id).collect(),
+                            cap_face_ids,
+                        },
+                        model,
+                        root,
+                    })
+                })
+        })
+}
+
 pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let solid_id = source.solid_id;
     let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    let Some(evidence) = formed_sheet::detect_from_reduced(solid, 2, 1) else {
-        return Ok(None);
-    };
-    if solid.validate_closed_topology().is_none() {
-        return Ok(None);
-    }
-    let Some(choices) = bend_cap_choices(&evidence, solid) else {
-        return Ok(None);
-    };
-    for bend_caps in cap_selections(&choices) {
-        let Some(planar) = remaining_plane_caps(solid, &evidence, &bend_caps) else {
-            continue;
-        };
-        let Some((&first, remaining)) = bend_caps.split_first() else {
-            continue;
-        };
-        let mut caps = Vec::with_capacity(bend_caps.len() + planar.len());
-        caps.push(first);
-        caps.extend(&planar);
-        caps.extend_from_slice(remaining);
-        let frame = assembly_frame(&caps, solid);
-        for frame in std::iter::once(None).chain(frame.map(Some)) {
-            if let Some((mut model, root)) =
-                proven_cap_assembly(caps.iter().copied(), frame, source, ceiling)?
-            {
-                let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
-                return Ok(Some(CadFragment {
-                    source: CadFragmentSource::FormedSheetExtrusionUnion {
-                        solid_id,
-                        face_ids,
-                        cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
-                    },
-                    model,
-                    root,
-                }));
-            }
-        }
-    }
-    Ok(None)
+    source.first_proven_fragment(solid, proposals(solid), ceiling)
 }
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {

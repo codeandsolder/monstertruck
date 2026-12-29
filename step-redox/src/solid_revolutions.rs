@@ -20,6 +20,8 @@ use profile_graph::{
     shell_faces_connected, unique_neighbor_face,
 };
 
+mod spline_rim;
+
 mod cylinder_profile;
 use cylinder_profile::cylinder_profile_segment_with_angular_trims;
 
@@ -515,7 +517,7 @@ pub(crate) fn detect_solid_revolution_from_reduced(
     let (faces, carrier_fit) = revolution_faces(solid.faces(), tolerance_mm);
     let recovered = detect_one_solid_from_faces(
         solid.solid_id(),
-        face_ids,
+        &face_ids,
         &faces,
         tolerance_mm - carrier_fit,
     )?;
@@ -524,7 +526,7 @@ pub(crate) fn detect_solid_revolution_from_reduced(
 
 fn detect_one_solid_from_faces(
     solid_id: u64,
-    face_ids: Vec<u64>,
+    face_ids: &[u64],
     faces: &[FaceInfo],
     source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
@@ -536,76 +538,22 @@ fn detect_one_solid_from_faces(
         edge_faces: &edge_faces,
     };
 
-    if let Some(mut torus) = detect_full_ring_torus(solid_id, &face_ids, faces) {
+    if let Some(mut torus) = detect_full_ring_torus(solid_id, face_ids, faces) {
         torus.source_tolerance_mm = source_tolerance_mm;
         return Some(torus);
     }
-    if let Some(mut cap) = detect_spherical_cap(solid_id, &face_ids, faces) {
+    if let Some(mut cap) = detect_spherical_cap(solid_id, face_ids, faces) {
         cap.source_tolerance_mm = source_tolerance_mm;
         return Some(cap);
     }
-    if let Some(mut mixed) = detect_mixed_curved_revolution(solid_id, &face_ids, faces, &context) {
-        mixed.source_tolerance_mm = source_tolerance_mm;
-        return Some(mixed);
-    }
-    if face_ids.len() < 3 {
-        return None;
-    }
-
-    let (axis_reference_origin_mm, axis_reference_direction) =
-        faces.iter().find_map(|face| match face.surface {
-            SurfaceSupport::Cylinder(cylinder) => Some((cylinder.axis_origin_mm, cylinder.axis)),
-            SurfaceSupport::Cone(cone) => Some((cone.reference_origin_mm, cone.axis)),
-            SurfaceSupport::Revolution(revolution) => {
-                Some((revolution.axis_origin_mm, revolution.axis))
-            }
-            _ => None,
-        })?;
-    let axis_direction = canonical_direction(axis_reference_direction);
-    let axis_origin_mm =
-        closest_point_on_unit_line_to_origin(axis_reference_origin_mm, axis_direction);
-    let radial_direction = radial_basis(axis_direction)?;
-
-    let mut max_residual_mm = 0.0_f64;
-    let mut segments = Vec::new();
-    let segment_context = ProfileSegmentContext::without_angular_trims(
-        &context,
-        axis_origin_mm,
-        axis_direction,
-        source_tolerance_mm,
-    );
-    for (face_index, face) in faces.iter().enumerate() {
-        let (segment, residual) = linear_profile_segment(face_index, face, segment_context)?;
-        max_residual_mm = max_residual_mm.max(residual);
-        if max_residual_mm > source_tolerance_mm {
-            return None;
-        }
-        push_unique_segment(&mut segments, segment);
-    }
-    let profile = MeridianProfile::from_lines(
-        segments.into_iter().map(|segment| MeridianLine {
-            start: segment.a,
-            end: segment.b,
-        }),
-        GEOM_TOL_MM,
-    )?;
-    let profile_curves = profile.into_recovered();
-    Some(RecoveredSolidRevolution {
+    recover_meridian_from_faces(
         solid_id,
         face_ids,
-        profile_curves,
-        axis_origin_mm,
-        axis_direction,
-        radial_direction,
-        max_residual_mm,
+        faces,
+        &context,
+        &[],
         source_tolerance_mm,
-    })
-}
-
-fn same_circle_support(a: brep::CircleSupport, b: brep::CircleSupport) -> bool {
-    (a.radius_mm - b.radius_mm).abs() <= GEOM_TOL_MM
-        && norm(sub(a.center_mm, b.center_mm)) <= GEOM_TOL_MM
-        && parallel(a.normal, b.normal)
+    )
 }
 
 /// Recover a connected axisymmetric subset of one source solid when removing the
@@ -615,49 +563,51 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     solid: &ReducedSolid,
     selected_face_ids: &[u64],
 ) -> Option<(RecoveredSolidRevolution, brep::CircleSupport)> {
-    if selected_face_ids.len() < 3 {
-        return None;
-    }
     let solid_id = solid.solid_id();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
     let selected = selected_face_ids
         .iter()
         .map(|&id| solid.face(id))
         .collect::<Option<Vec<_>>>()?;
-    let (faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
+    let (mut faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
     }
 
-    let mut interface_circle = None;
-    let mut boundary_edge_count = 0usize;
+    let mut rim = Vec::new();
+    let tolerance_mm = source_tolerance_mm - carrier_fit;
     for (edge_id, attached) in &edge_faces {
-        if attached.len() != 1 {
+        let [face_index] = attached.as_slice() else {
             continue;
-        }
-        boundary_edge_count += 1;
-        let face = faces.get(attached[0])?;
-        let edge = face
+        };
+        let edge = faces
+            .get(*face_index)?
             .loops
             .iter()
             .flat_map(|loop_| &loop_.edges)
             .find(|edge| edge.edge_id == *edge_id)?;
-        let CurveSupport::Circle(circle) = edge.support else {
+        rim.push(edge);
+    }
+    let rim = crate::circular_edges::certify_circular_ring(rim, tolerance_mm)?;
+    let interface_circle = rim.circle;
+    let carrier_fit = carrier_fit + rim.max_curve_deviation_mm;
+    let tolerance_mm = source_tolerance_mm - carrier_fit;
+    // Replace only the proved open rim's circular evidence in this copied
+    // view, not the original B-rep. A rational rim has no actual neighboring
+    // plane before closure; the ring certificate supplies its missing locus.
+    for edge in rim.edges {
+        let &[face_index] = edge_faces.get(&edge.edge_id)?.as_slice() else {
             return None;
         };
-        if let Some(existing) = interface_circle {
-            if !same_circle_support(existing, circle) {
-                return None;
-            }
-        } else {
-            interface_circle = Some(circle);
-        }
+        let authored = faces
+            .get_mut(face_index)?
+            .loops
+            .iter_mut()
+            .flat_map(|loop_| &mut loop_.edges)
+            .find(|authored| authored.edge_id == edge.edge_id)?;
+        *authored = edge;
     }
-    if boundary_edge_count == 0 {
-        return None;
-    }
-    let interface_circle = interface_circle?;
 
     let (axis_reference_origin_mm, axis_reference_direction) =
         faces.iter().find_map(|face| match face.surface {
@@ -690,12 +640,13 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let mut recovered = detect_mixed_curved_revolution_with_synthetic(
+    let mut recovered = recover_meridian_from_faces(
         solid_id,
         selected_face_ids,
         &faces,
         &context,
         &[cap],
+        tolerance_mm,
     )?;
     recovered.max_residual_mm = recovered.max_residual_mm.max(point_to_unit_line_distance(
         interface_circle.center_mm,
@@ -972,11 +923,39 @@ pub(crate) fn detect_radial_slot_from_reduced(
         let segment_result = linear_profile_segment(face_index, face, segment_context);
         let Some((segment, residual)) = segment_result else {
             #[cfg(test)]
-            eprintln!(
-                "radial-slot base profile rejected face #{} ({}) at index {face_index}",
-                face_ids[face_index],
-                face.surface.kind()
-            );
+            {
+                eprintln!(
+                    "radial-slot base profile rejected face #{} ({}) at index {face_index}; axis={axis_origin_mm:?}+t*{axis_direction:?}, tolerance={source_tolerance_mm:e}",
+                    face_ids[face_index],
+                    face.surface.kind()
+                );
+                if let SurfaceSupport::Cone(cone) = &face.surface {
+                    eprintln!("cone={cone:?}, loops={}", face.loops.len());
+                    for edge in face
+                        .loops
+                        .iter()
+                        .flat_map(|boundary| &boundary.edges)
+                        .take(16)
+                    {
+                        let neighbor = segment_context
+                            .neighbor(face_index, edge.edge_id)
+                            .map(|(index, face)| (face_ids[index], face.surface.kind()));
+                        let angular = segment_context.is_angular_trim(face_index, edge.edge_id);
+                        let start = segment_context.meridian_coordinates(edge.start_mm);
+                        let end = segment_context.meridian_coordinates(edge.end_mm);
+                        let kind = match &edge.support {
+                            CurveSupport::Line(_) => "line",
+                            CurveSupport::Circle(_) => "circle",
+                            CurveSupport::BSpline(_) => "spline",
+                            CurveSupport::Other { .. } => "other",
+                        };
+                        eprintln!(
+                            "edge #{} {kind} {start:?} -> {end:?}, neighbor={neighbor:?}, angular_trim={angular}",
+                            edge.edge_id
+                        );
+                    }
+                }
+            }
             return None;
         };
         max_residual_mm = max_residual_mm.max(residual);
@@ -1202,32 +1181,28 @@ fn detect_full_ring_torus(
     })
 }
 
-fn detect_mixed_curved_revolution(
-    solid_id: u64,
-    face_ids: &[u64],
-    faces: &[FaceInfo],
-    context: &TopologyContext<'_>,
-) -> Option<RecoveredSolidRevolution> {
-    detect_mixed_curved_revolution_with_synthetic(solid_id, face_ids, faces, context, &[])
-}
-
-fn detect_mixed_curved_revolution_with_synthetic(
+/// Recover linear and circular meridians using the same ordered material
+/// profile proof. A cut-open subbody supplies its independently proven
+/// synthetic rim cap here rather than requiring a special curved-head form.
+fn recover_meridian_from_faces(
     solid_id: u64,
     face_ids: &[u64],
     faces: &[FaceInfo],
     context: &TopologyContext<'_>,
     synthetic_curves: &[MeridianCurve],
+    source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
-    let curved_count = faces
-        .iter()
-        .filter(|face| {
-            matches!(
-                face.surface,
-                SurfaceSupport::Torus(_) | SurfaceSupport::Sphere(_)
-            )
-        })
-        .count();
-    if curved_count == 0 || curved_count == faces.len() {
+    let source_tolerance_mm = if faces.iter().any(|face| {
+        matches!(
+            face.surface,
+            SurfaceSupport::Torus(_) | SurfaceSupport::Sphere(_)
+        )
+    }) {
+        source_tolerance_mm.min(REVOLUTION_SOURCE_SUPPORT_TOL_MM)
+    } else {
+        source_tolerance_mm
+    };
+    if !source_tolerance_mm.is_finite() || source_tolerance_mm <= 0.0 {
         return None;
     }
 
@@ -1253,7 +1228,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
         context,
         axis_origin_mm,
         axis_direction,
-        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+        source_tolerance_mm,
     );
     for (face_index, face) in faces.iter().enumerate() {
         match face.surface {
@@ -1277,7 +1252,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
             _ => return None,
         }
     }
-    if max_residual_mm > REVOLUTION_SOURCE_SUPPORT_TOL_MM {
+    if max_residual_mm > source_tolerance_mm {
         return None;
     }
 
@@ -1287,7 +1262,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
         max_residual_mm = max_residual_mm.max(residual);
         arcs.push(arc);
     }
-    if arcs.is_empty() || max_residual_mm > REVOLUTION_SOURCE_SUPPORT_TOL_MM {
+    if max_residual_mm > source_tolerance_mm {
         return None;
     }
 
@@ -1311,7 +1286,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
         axis_direction,
         radial_direction,
         max_residual_mm,
-        source_tolerance_mm: REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+        source_tolerance_mm,
     })
 }
 
@@ -1645,8 +1620,15 @@ fn cone_profile_segment_with_angular_trims_inner(
                 push_unique_point(&mut boundary_samples, boundary_sample);
             }
             CurveSupport::BSpline(_) => {
-                let (t, plane) =
-                    segment_context.neighbor_plane_station(face_index, edge.edge_id)?;
+                let (t, neighbor_residual) = if let Some((t, plane)) =
+                    segment_context.neighbor_plane_station(face_index, edge.edge_id)
+                {
+                    (t, plane.max_residual_mm)
+                } else {
+                    let ([_, t], residual) =
+                        segment_context.cone_cylinder_spline_rim(face_index, edge)?;
+                    (t, residual)
+                };
                 let source_radius = source_support.signed_radius_at(t)?;
                 if source_radius < -source_tolerance_mm {
                     return None;
@@ -1659,7 +1641,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                                 .abs(),
                         );
                 }
-                source_support_residual = source_support_residual.max(plane.max_residual_mm);
+                source_support_residual = source_support_residual.max(neighbor_residual);
                 push_unique_point(&mut boundary_samples, [source_radius.max(0.0), t]);
             }
             CurveSupport::Other { .. } => return None,

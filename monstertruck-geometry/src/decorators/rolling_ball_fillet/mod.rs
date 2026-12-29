@@ -5,13 +5,13 @@
 
 use super::{
     AffinePoint, BoundedCurve, BoundedSurface, BsplineCurve, CurveDerivatives, CurveParameter,
-    Debug, HashGen, KERNEL_EPSILON, KnotVector, MAX_DER_ORDER, Matrix2, Matrix3, Matrix4,
-    MetricSpace, Mul, NurbsCurve, ParameterDivision1D, ParameterDivision2D, ParameterRange,
-    ParametricCurve, ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point1, Point2,
-    Point3, RollingBallFilletContactCurve, RollingBallFilletSurface, SearchNearestParameter,
+    Debug, HashGen, KnotVector, MAX_DER_ORDER, Matrix2, Matrix3, Matrix4, MetricSpace, Mul,
+    NurbsCurve, ParameterDivision1D, ParameterDivision2D, ParameterRange, ParametricCurve,
+    ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point1, Point2, Point3,
+    RollingBallFilletContactCurve, RollingBallFilletSurface, SearchNearestParameter,
     SearchParameter, SearchParameterHint1D, SearchParameterHint2D, SurfaceDerivatives,
     SurfaceParameter, SurfaceParameterRange, ToSameGeometry, Tolerance, Vector2, Vector3, Vector4,
-    Zero, nonpositive_tolerance,
+    Zero,
 };
 use monstertruck_traits::ParametricCurve as ParametricCurveTrait;
 use std::f64::consts::PI;
@@ -303,7 +303,10 @@ where
         range: ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        nonpositive_tolerance!(tol);
+        assert!(
+            tol.is_finite() && tol > 0.0,
+            "sampling tolerance must be finite and positive"
+        );
         let udiv = self
             .parameter_division_u(range, tol)
             .unwrap_or_else(|| vec![range.0.0, range.0.1]);

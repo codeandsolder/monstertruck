@@ -596,7 +596,7 @@ mod tests {
             })?;
             let mesh = monstertruck_mesh::obj::read(obj.as_bytes())?;
             assert_eq!(mesh.positions(), []);
-            assert!(mesh.faces().is_empty());
+            assert_eq!(mesh.faces().len(), 0);
         }
         Ok(())
     }
