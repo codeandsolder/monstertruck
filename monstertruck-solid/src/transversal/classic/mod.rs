@@ -818,11 +818,15 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                             .and_then(|&i| evidence.polygons[i].as_ref()),
                     )?
                 };
-                match relation {
-                    FaceRelation::Inside => and.push(region),
-                    FaceRelation::Outside => or.push(region),
-                    FaceRelation::CoincidentSameFacing if shell_index == 0 => or.push(region),
-                    FaceRelation::CoincidentSameFacing => and.push(region),
+                let belongs_to_and = match relation {
+                    FaceRelation::Inside => true,
+                    FaceRelation::Outside => false,
+                    FaceRelation::CoincidentSameFacing => shell_index == 1,
+                };
+                if belongs_to_and {
+                    and.push(region);
+                } else {
+                    or.push(region);
                 }
             }
         }
