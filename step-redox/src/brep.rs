@@ -904,7 +904,7 @@ pub fn curve_support(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> CurveSupport {
-    curve_support_inner(curve_id, entities, index, 0, true, space)
+    curve_support_inner(curve_id, entities, index, 0, SplineRead::Recognition, space)
 }
 
 /// Read the geometry independently of a STEP author's simplicity flags.
@@ -916,7 +916,43 @@ pub fn curve_geometry_for_incidence_proof(
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> CurveSupport {
-    curve_support_inner(curve_id, entities, index, 0, false, space)
+    curve_support_inner(curve_id, entities, index, 0, SplineRead::Incidence, space)
+}
+
+#[derive(Clone, Copy)]
+enum SplineRead {
+    Recognition,
+    Incidence,
+    #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+    Authored,
+}
+
+impl SplineRead {
+    const fn require_simple(self) -> bool { !matches!(self, Self::Incidence) }
+
+    const fn normalized(self) -> bool { matches!(self, Self::Recognition | Self::Incidence) }
+}
+
+/// Decode the literal spline beneath supported wrappers, in source units.
+/// Unlike recognition, retain the actual knot stations and rational weights:
+/// normalization in floating point is not an exact same-basis witness.
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+pub(crate) fn authored_spline(
+    id: u64,
+    entities: &(impl EntityRecords + ?Sized),
+    index: &HashMap<u64, usize>,
+) -> Option<BSplineSupport> {
+    match curve_support_inner(
+        id,
+        entities,
+        index,
+        0,
+        SplineRead::Authored,
+        StepModelSpace::AUTHORED,
+    ) {
+        CurveSupport::BSpline(spline) => Some(spline),
+        _ => None,
+    }
 }
 
 fn curve_support_inner(
@@ -924,7 +960,7 @@ fn curve_support_inner(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     wrapper_depth: usize,
-    require_simple: bool,
+    read: SplineRead,
     space: StepModelSpace,
 ) -> CurveSupport {
     if wrapper_depth >= 8 {
@@ -948,14 +984,7 @@ fn curve_support_inner(
             .and_then(entity_ref_value)
         && inner_curve != curve_id
     {
-        return curve_support_inner(
-            inner_curve,
-            entities,
-            index,
-            wrapper_depth + 1,
-            require_simple,
-            space,
-        );
+        return curve_support_inner(inner_curve, entities, index, wrapper_depth + 1, read, space);
     }
 
     if let Some(record) = simple_record(entity) {
@@ -1006,7 +1035,7 @@ fn curve_support_inner(
             _ => {}
         }
     }
-    if let Some(spline) = parse_bspline(entity, entities, index, require_simple, space) {
+    if let Some(spline) = parse_bspline(entity, entities, index, read, space) {
         return CurveSupport::BSpline(spline);
     }
 
@@ -1055,7 +1084,7 @@ fn parse_bspline(
     entity: &EntityInstance,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
-    require_simple: bool,
+    read: SplineRead,
     space: StepModelSpace,
 ) -> Option<BSplineSupport> {
     let mapping = spline_mapping(entity)?;
@@ -1067,9 +1096,13 @@ fn parse_bspline(
         index,
         space,
     )?;
-    if !valid_spline_flag(attribute(b_spline_curve::CLOSED_CURVE)?, require_simple)
-        || !valid_spline_flag(attribute(b_spline_curve::SELF_INTERSECT)?, require_simple)
-    {
+    if !valid_spline_flag(
+        attribute(b_spline_curve::CLOSED_CURVE)?,
+        read.require_simple(),
+    ) || !valid_spline_flag(
+        attribute(b_spline_curve::SELF_INTERSECT)?,
+        read.require_simple(),
+    ) {
         return None;
     }
     let knots = match mapping {
@@ -1086,7 +1119,22 @@ fn parse_bspline(
             let multiplicities =
                 positive_integer_list(attribute(b_spline_curve_with_knots::KNOT_MULTIPLICITIES)?)?;
             let values = finite_numeric_list(attribute(b_spline_curve_with_knots::KNOTS)?)?;
-            normalized_expanded_knots(degree, control_points_mm.len(), &multiplicities, &values)?
+            if read.normalized() {
+                normalized_expanded_knots(
+                    degree,
+                    control_points_mm.len(),
+                    &multiplicities,
+                    &values,
+                )?
+            } else {
+                crate::step_entities::ClampedKnotLayout::new(
+                    degree,
+                    control_points_mm.len(),
+                    &multiplicities,
+                    &values,
+                )?
+                .authored()?
+            }
         }
     };
     let weights = if matches!(mapping, SplineMapping::RationalKnots) {
@@ -1094,7 +1142,11 @@ fn parse_bspline(
         if raw.len() != control_points_mm.len() || raw.iter().any(|weight| *weight <= 0.0) {
             return None;
         }
-        Some(normalize_weights(raw)?)
+        Some(if read.normalized() {
+            normalize_weights(raw)?
+        } else {
+            raw
+        })
     } else {
         None
     };
@@ -1620,6 +1672,53 @@ END-ISO-10303-21;
             anyhow::bail!("linear profile should generate a plane");
         };
         assert_eq!(plane.normal, [0., -1., 0.]);
+        Ok(())
+    }
+
+    #[test]
+    fn roundtrip_requires_the_literal_multispan_basis() -> anyhow::Result<()> {
+        use monstertruck_geometry::analytic_curve_locus::bound_cartesian_spline_roundtrip;
+        let source = wrapped(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+             #2=CARTESIAN_POINT('',(1.,1.,0.));
+             #3=CARTESIAN_POINT('',(2.,0.,0.));
+             #4=(BOUNDED_CURVE() B_SPLINE_CURVE(1,(#1,#2,#3),.UNSPECIFIED.,.U.,.U.)
+             B_SPLINE_CURVE_WITH_KNOTS((2,1,2),(0.,1.,2.),.UNSPECIFIED.) CURVE()
+             GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((3.,2.,4.))
+             REPRESENTATION_ITEM(''));
+             #5=SURFACE_CURVE('',#4,(),.CURVE_3D.);
+             #6=SEAM_CURVE('',#5,(),.CURVE_3D.);
+             #7=INTERSECTION_CURVE('',#6,(),.CURVE_3D.);
+             #8=SEAM_CURVE('',#8,(),.CURVE_3D.);",
+        );
+        let exchange = step_p21::parser::parse(&source)?;
+        let entities = &exchange.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        let literal = authored_spline(7, entities, &index)
+            .ok_or_else(|| anyhow::anyhow!("literal rational curve"))?;
+        assert!(authored_spline(8, entities, &index).is_none());
+        let CurveSupport::BSpline(normalized) =
+            curve_support(4, entities, &index, StepModelSpace::AUTHORED)
+        else {
+            anyhow::bail!("normalized rational curve");
+        };
+        assert_eq!(literal.knots, vec![0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert_eq!(literal.weights, Some(vec![3.0, 2.0, 4.0]));
+        assert_eq!(normalized.knots, vec![0.0, 0.0, 0.5, 1.0, 1.0]);
+        let leader = literal
+            .rational_curve()
+            .ok_or_else(|| anyhow::anyhow!("homogeneous leader"))?;
+        let bound = |s: &BSplineSupport| {
+            bound_cartesian_spline_roundtrip(
+                &leader,
+                &s.knots,
+                &s.control_points_mm,
+                s.weights.as_deref(),
+                1.0,
+            )
+        };
+        assert!(bound(&literal).is_some_and(|error| error < 1e-10));
+        assert!(bound(&normalized).is_none());
         Ok(())
     }
 

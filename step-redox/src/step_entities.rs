@@ -227,6 +227,14 @@ impl<'a> ClampedKnotLayout<'a> {
     /// Expand into the unit domain, rejecting a normalization that collapses
     /// distinct authored knots into the same representable parameter.
     pub(crate) fn normalized(self) -> Option<Vec<f64>> {
+        let (start, span) = (self.start, self.span);
+        self.expand(|value| (value - start) / span)
+    }
+
+    /// Keep each literal parameter as stored; no floating affine transform.
+    pub(crate) fn authored(self) -> Option<Vec<f64>> { self.expand(|value| value) }
+
+    fn expand(self, map: impl Fn(f64) -> f64) -> Option<Vec<f64>> {
         if !self.has_finite_span() {
             return None;
         }
@@ -234,12 +242,12 @@ impl<'a> ClampedKnotLayout<'a> {
         knots.try_reserve_exact(self.count).ok()?;
         let mut previous = f64::NEG_INFINITY;
         for (&value, &multiplicity) in self.values.iter().zip(self.multiplicities) {
-            let normalized = (value - self.start) / self.span;
-            if !normalized.is_finite() || normalized <= previous {
+            let knot = map(value);
+            if !knot.is_finite() || knot <= previous {
                 return None;
             }
-            knots.extend(std::iter::repeat_n(normalized, multiplicity));
-            previous = normalized;
+            knots.extend(std::iter::repeat_n(knot, multiplicity));
+            previous = knot;
         }
         Some(knots)
     }

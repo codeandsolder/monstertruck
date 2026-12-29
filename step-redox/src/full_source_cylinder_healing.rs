@@ -13,7 +13,7 @@ use crate::{
     source_edge_healing::{
         CylinderHealingEvidence, CylinderHealingRequest,
         finite_document::{
-            SerializedIntersection, repair_finite_document, replace_finite_edge,
+            SerializedIntersection, physical_spline, repair_finite_document, replace_finite_edge,
             serialize_intersection,
         },
         propose_cylinder_intersection_healing, require_source_displacement_budget,
@@ -22,7 +22,10 @@ use crate::{
     source_edge_locus::StepEdge,
 };
 use anyhow::{Context, Result, bail};
-use monstertruck_geometry::prelude::{Matrix4, Point3, Transformed};
+use monstertruck_geometry::{
+    analytic_curve_locus::bound_curve_loci,
+    prelude::{Matrix4, Point3, Transformed},
+};
 #[cfg(test)]
 use monstertruck_io::step::load::ParsedStepSource;
 use serde::Serialize;
@@ -193,7 +196,29 @@ fn native_entities(
     Ok((native, control_error))
 }
 
+/// Independent symmetric bound against the serialized finite curve, including
+/// the two physical-unit conversions. A work limit may return a loose bound
+/// or no proof; neither outcome admits an otherwise over-budget repair.
+fn direct_serialized_locus_upper(
+    source: &DataSection,
+    evidence: &CylinderHealingEvidence,
+    extra: &[EntityInstance],
+    leader: u64,
+    gap_mm: f64,
+) -> Option<f64> {
+    let curve = |id, entities: &[EntityInstance]| {
+        let index = build_index(entities);
+        let spline = brep::authored_spline(id, entities, &index)?;
+        physical_spline(&spline, evidence.source_coordinate_scale_mm).ok()
+    };
+    let (a, a_error) = curve(evidence.original_basis_curve_id, &source.entities)?;
+    let (b, b_error) = curve(leader, extra)?;
+    let locus = bound_curve_loci(&a, &b, gap_mm)?;
+    Some((locus.upper + (a_error + b_error).next_up()).next_up())
+}
+
 fn apply(
+    source: &DataSection,
     section: &mut DataSection,
     request: FullSourceCylinderRepair,
     prepared: PreparedRepair,
@@ -206,19 +231,33 @@ fn apply(
         },
         control_error_mm,
     ) = native_entities(section, &prepared)?;
-    let maximum_error = prepared.leader.maximum_error + control_error_mm;
+    let maximum_error = (prepared.leader.maximum_error + control_error_mm).next_up();
+    let original = &prepared.evidence;
+    let lower = (original.locus_separation_mm[0] - maximum_error)
+        .next_down()
+        .max(0.0);
     if !maximum_error.is_finite()
         || maximum_error > request.leader_tolerance_mm
-        || prepared.evidence.locus_separation_mm[0] - maximum_error
-            <= prepared.evidence.source_representation_tolerance_mm
+        || lower <= original.source_representation_tolerance_mm
     {
         bail!("serialized leader exceeds its physical error or separation budget");
     }
-    let original = &prepared.evidence;
-    let source_to_leader_separation_mm = [
-        (original.locus_separation_mm[0] - maximum_error).max(0.0),
-        original.locus_separation_mm[1] + maximum_error,
-    ];
+    let upper = (original.locus_separation_mm[1] + maximum_error).next_up();
+    let mut source_to_leader_separation_mm = [lower, upper];
+    // Independent carrier extrema can overestimate displacement. Only refine
+    // an unresolved admission: the signed branch, endpoint, and minimum
+    // separation proofs above remain mandatory. Gap controls proof effort,
+    // never the physical acceptance threshold.
+    let budget = request.max_source_displacement_mm;
+    if budget.is_finite()
+        && lower < budget
+        && budget < upper
+        && let Some(direct) =
+            direct_serialized_locus_upper(source, original, &extra, leader, (budget - lower) / 16.0)
+        && lower <= direct
+    {
+        source_to_leader_separation_mm[1] = upper.min(direct);
+    }
     require_source_displacement_budget(
         request.edge_id,
         source_to_leader_separation_mm[1],
@@ -272,7 +311,9 @@ pub fn heal_cylinder_step_document(
         bytes,
         requests,
         |r| (r.data_section, r.edge_id),
-        |source, destination, request| apply(destination, request, prepare(source, request)?),
+        |source, destination, request| {
+            apply(source, destination, request, prepare(source, request)?)
+        },
     )?;
     Ok(FullSourceCylinderHealing { step, repairs })
 }

@@ -29,7 +29,7 @@ use monstertruck_geometry::{
     },
     restrict_rational_curve,
 };
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use step_p21::ast::DataSection;
 use step_p21::graph::{build_index, entity_id};
@@ -310,14 +310,8 @@ fn apply(
         request.carrier_tolerance_mm,
         space,
     ))?;
-    let CurveSupport::BSpline(original) = brep::curve_geometry_for_incidence_proof(
-        topology.basis_curve_id,
-        entities,
-        &index,
-        StepModelSpace::AUTHORED,
-    ) else {
-        bail!("source edge has no supported rational spline basis");
-    };
+    let original = brep::authored_spline(topology.basis_curve_id, entities, &index)
+        .context("source edge has no supported literal spline basis")?;
     let (source_curve, source_conversion) = physical_spline(&original, scale)?;
     let mut authored_endpoints = [topology.start, topology.end];
     if !topology.curve_same_sense {
@@ -343,14 +337,8 @@ fn apply(
     source_units.transform_by(Matrix4::new_scaling(scale.recip()));
     let native = serialize_intersection(destination, surfaces, &source_units)?;
     let native_index = build_index(&native.entities);
-    let CurveSupport::BSpline(serialized) = brep::curve_support(
-        native.leader,
-        &native.entities,
-        &native_index,
-        StepModelSpace::AUTHORED,
-    ) else {
-        bail!("serialized screw intersection lost its rational spline leader");
-    };
+    let serialized = brep::authored_spline(native.leader, &native.entities, &native_index)
+        .context("serialized screw intersection lost its literal spline leader")?;
     let serialization = cartesian_conversion_error(leader, &serialized, scale)?;
     let healed_endpoint_residual =
         (endpoint_residual_upper(leader, authored_endpoints, scale)? + serialization).next_up();
