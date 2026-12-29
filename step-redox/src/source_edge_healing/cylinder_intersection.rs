@@ -295,17 +295,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn original_crossing_cylinder_defects_generate_bounded_separate_edges() -> Result<()> {
-        let source = std::str::from_utf8(include_bytes!(
-            "../../validation/fixtures/native_mixed_treatment_4a6356.step"
-        ))?;
-        let exchange = step_p21::parser::parse(source)?;
+    fn authored_crossing_cylinder_defects_generate_bounded_separate_edges() -> Result<()> {
+        let authored = crate::test_fixtures::authored_cylinder_disagreement()?;
+        let exchange = step_p21::parser::parse(&authored.source)?;
         let [section] = exchange.data.as_slice() else {
             bail!("fixture must have one DATA section");
         };
-        for (edge, other_face) in [(1049, 308), (1063, 898)] {
+        let index = build_index(&section.entities);
+        let mut annular_radii = Vec::new();
+        for edge in authored.edges {
             let request = CylinderHealingRequest {
-                solid_id: 171,
+                solid_id: authored.solid_id,
                 source: StepEdge {
                     id: edge,
                     entities: &section.entities,
@@ -316,10 +316,30 @@ mod tests {
             let candidate = propose_cylinder_intersection_healing(request)?;
             let evidence = &candidate.evidence;
             eprintln!("{evidence:?}");
-            assert_eq!(evidence.primary_face_id, 680);
-            assert_eq!(evidence.secondary_face_id, other_face);
+            let radius = |face| -> Result<f64> {
+                let surface = brep::face_surface(face, &section.entities, &index)
+                    .context("authored cylinder face")?;
+                let SurfaceSupport::Cylinder(cylinder) = brep::surface_support(
+                    surface,
+                    &section.entities,
+                    &index,
+                    monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                    StepModelSpace::AUTHORED,
+                ) else {
+                    bail!("expected authored cylinder");
+                };
+                Ok(cylinder.radius_mm)
+            };
+            let mut radii = [
+                radius(evidence.primary_face_id)?,
+                radius(evidence.secondary_face_id)?,
+            ];
+            radii.sort_by(f64::total_cmp);
+            assert!((radii[0] - 0.6).abs() < 1e-12);
+            annular_radii.push(radii[1]);
             assert!(evidence.locus_separation_mm[0] > 1e-4);
             assert!(evidence.locus_separation_mm[1] < 1e-3);
+            assert!((evidence.angular_sweep_rad.abs() - std::f64::consts::PI).abs() < 1e-8);
             assert!(
                 evidence
                     .healed_endpoint_residual_mm
@@ -328,11 +348,15 @@ mod tests {
             );
             assert!(
                 propose_cylinder_intersection_healing(CylinderHealingRequest {
-                    solid_id: 1,
+                    solid_id: 0,
                     ..request
                 })
                 .is_err()
             );
+        }
+        annular_radii.sort_by(f64::total_cmp);
+        for (actual, expected) in annular_radii.into_iter().zip([2., 3.]) {
+            assert!((actual - expected).abs() < 1e-12);
         }
         Ok(())
     }

@@ -300,6 +300,186 @@
       "local_step": "fixtures/synthetic_hooked_tube.step",
       "sha256": "968e4c76ae5c2d562a6b6c4e9c9a9fbf3af87b85e0416f186c6b4fb9a19aaff9",
       "source_note": "Independent square annular tube and transverse nonconvex hook partially occluding its lower cap; optional private chart records omitted."
+    },
+    "split_spherical_reliefs": {
+      "filename": "synthetic_split_spherical_reliefs.step",
+      "local_step": "fixtures/synthetic_split_spherical_reliefs.step",
+      "sha256": "31b1ae7cea1cbda65da04265416130be9160e3c2c0234de8051c1df55c024f21",
+      "source_note": "Independent box with six blind square recesses and three split spherical caps. Each cap has two independently modeled half-faces sharing a deliberately misaligned private spherical chart."
+    },
+    "large_stepped_reliefs": {
+      "filename": "synthetic_large_stepped_reliefs.step",
+      "local_step": "fixtures/synthetic_large_stepped_reliefs.step",
+      "sha256": "5b29542a23cc324c66d5346d61197d667c3f01be70c2008f939bed542637d24b",
+      "source_note": "Independent two-height stepped host with 48 signed cubic relief tools, seven depths and 248 boundary faces."
+    },
+    "contracting_chamfer": {
+      "filename": "synthetic_contracting_chamfer.step",
+      "local_step": "fixtures/synthetic_contracting_chamfer.step",
+      "sha256": "d808383de5536abe483a54a6f17bc6e035fe494ce7c5825e2d970724485f8907",
+      "source_note": "Independent box with a partial edge chamfer terminating at an exposed triangular face and surviving sharp corner."
+    },
+    "mixed_carrier_chamfers": {
+      "filename": "synthetic_mixed_carrier_chamfers.step",
+      "local_step": "fixtures/synthetic_mixed_carrier_chamfers.step",
+      "sha256": "95803148b2627cd1e639972b8c046a1db8d1f31721e90e32a20b00f0454f644a",
+      "source_note": "Independent box with four unequal corner chamfers, mixed original carrier senses, and a circular through bore."
+    },
+    "nested_cubic_box": {
+      "filename": "synthetic_nested_cubic_box.step",
+      "local_step": "fixtures/synthetic_nested_cubic_box.step",
+      "sha256": "bedb36ede767430969a7e4766cbd04d429f4be70978c3c104a648443e11d9963",
+      "source_note": "Independent blind cubic pocket with a square internal material island on a box."
+    },
+    "nested_cubic_union": {
+      "filename": "synthetic_nested_cubic_union.step",
+      "local_step": "fixtures/synthetic_nested_cubic_union.step",
+      "sha256": "5ee41e02cbddde82f0e74aa2833521fc5876ac6d5301e2388f47922696e683d4",
+      "source_note": "Independent closed two-loop cubic cutter and separate blind cubic recess on a stepped union host."
+    },
+    "partitioned_cubic": {
+      "filename": "synthetic_partitioned_cubic.step",
+      "local_step": "fixtures/synthetic_partitioned_cubic.step",
+      "sha256": "06920b056bc460f38a8d2cb6d0e1a3c143d4828a19e88e1f412a9308d0b04e52",
+      "source_note": "Independent blind pocket with two exact de Casteljau cubic children and their shared generator seam."
+    },
+    "partitioned_raw_seam": {
+      "filename": "synthetic_partitioned_raw_seam.step",
+      "local_step": "fixtures/synthetic_partitioned_raw_seam.step",
+      "sha256": "def59592291a4ff314d536c2e2f819ccea4ca5f117ea22ca376f07654de16fc3",
+      "source_note": "Same authored pocket with a deliberate midpoint vertex and two shared subedges on the generator seam."
+    },
+    "multispan_cubic": {
+      "filename": "synthetic_multispan_cubic.step",
+      "local_step": "fixtures/synthetic_multispan_cubic.step",
+      "sha256": "1be43746b53002385afbb673d8099be9897180ba277750265c70747ef0fa4126",
+      "source_note": "Independent blind pocket with a six-control degree-three two-span curve, internal knot multiplicity two, tensor-product carrier."
+    },
+    "tapered_relief_array": {
+      "filename": "synthetic_tapered_relief_array.step",
+      "local_step": "fixtures/synthetic_tapered_relief_array.step",
+      "sha256": "291586f1322237c55aae88f2c6a513d591343246c7641c1ce4bb8b6aa0c78463",
+      "source_note": "Independent four-station tapered host, 24 shallow cubic blind reliefs, one independently reparameterized cap curve, declared 10 nm precision."
+    },
+    "polynomial_relief_crossings": {
+      "filename": "synthetic_polynomial_relief_crossings.step",
+      "local_step": "fixtures/synthetic_polynomial_relief_crossings.step",
+      "sha256": "a4db26c892c9a6aae43bbe3d6ddf47fa564b1fb12f5507c8c816b4e0b22d7be2",
+      "source_note": "Independent stepped host with through-slot crossing both stations and three 10 um deep or high reliefs with opposing six-pole two-span cubic profiles."
+    },
+    "offset_strap_tip": {
+      "filename": "synthetic_offset_strap_tip.step",
+      "local_step": "fixtures/synthetic_offset_strap_tip.step",
+      "sha256": "a61e28208643cdc7e91752895a2d2a1d92a70dd209c137bb56663c53c3f64d90",
+      "source_note": "Independently authored constant thickness S-bend with unequal radii, 3:4 oblique web and transverse beveled end. Four material-core cap pairs and simpler two-extrusion union."
+    },
+    "drafted_round_reliefs": {
+      "filename": "synthetic_drafted_round_reliefs.step",
+      "local_step": "fixtures/synthetic_drafted_round_reliefs.step",
+      "sha256": "7b15849cde09ee202bb81104fbd3a1af8610d18965b7b9e961720cd6fdf3e0bb",
+      "source_note": "Independent drafted rectangular host, eight rolling-ball rails, four spherical junctions, five nonconvex L-pocket tools, deliberately unsafe spherical charts. Direct topology and tool proof specimen; whole-source recovery not asserted."
+    },
+    "annular_channel_end": {
+      "filename": "synthetic_annular_channel_end.step",
+      "local_step": "fixtures/synthetic_annular_channel_end.step",
+      "sha256": "c11db2f62f1ba4dfb3702ec314572601eff7f16516ae0bfd25e15f4bbf347a04",
+      "source_note": "Independent 45-degree annular strip radii 2 and 3 mm, 6 mm wide, cut by radius .6 mm half cylinder; two regular open crossing-cylinder branches. Runtime perturbation tests keep endpoints and authored carrier geometry unchanged."
+    },
+    "rounded_channel": {
+      "filename": "synthetic_rounded_channel.step",
+      "local_step": "fixtures/synthetic_rounded_channel.step",
+      "sha256": "eb6063aad3e989a6322dd42cc1d9cdab55b93c55a4c40c183703e96963b0452c",
+      "source_note": "Independent 6 mm wide bent 2/3 mm annular band with 1.2 mm channel, .6 mm coaxial and planar round terminals."
+    },
+    "four_station_lobe": {
+      "filename": "synthetic_four_station_lobe.step",
+      "local_step": "fixtures/synthetic_four_station_lobe.step",
+      "sha256": "3d6f22f663563a568dfb1183174582b0e5ecfacd7a6fae75b639718360d3080f",
+      "source_note": "Independent bent band with terminal four-station planar loft, twelve ruled walls."
+    },
+    "rounded_channel_lobe": {
+      "filename": "synthetic_rounded_channel_lobe.step",
+      "local_step": "fixtures/synthetic_rounded_channel_lobe.step",
+      "sha256": "a1006f1db73be268b844dc5ab05943e4dc03dbc20cf555f4c40ec6e19adc0549",
+      "source_note": "Independent rounded-channel band and four-station loft on interior cap footprint."
+    },
+    "coaxial_round_cutter": {
+      "filename": "synthetic_coaxial_round_cutter.step",
+      "local_step": "fixtures/synthetic_coaxial_round_cutter.step",
+      "sha256": "cb04c04d31f55b09631cc194e101eef8149f7dbeae1cb4a681d9678f0b590c5d",
+      "source_note": "Independent OCC half-cylinder intersection with a curved band of radii 2 and 3 mm."
+    },
+    "planar_round_cutter": {
+      "filename": "synthetic_planar_round_cutter.step",
+      "local_step": "fixtures/synthetic_planar_round_cutter.step",
+      "sha256": "1e80aca0a7137c975532901ee7c8b238ae7e2f16ac2b568b991bd51c794ae4dc",
+      "source_note": "Independent OCC half-cylinder clipped by two parallel planes one mm apart."
+    },
+    "partitioned_rounded_channel": {
+      "filename": "synthetic_partitioned_rounded_channel.step",
+      "local_step": "fixtures/synthetic_partitioned_rounded_channel.step",
+      "sha256": "a334f75d3011d82ab261c49bc5791af584408be4ece9e0aac1737d46788a1fe9",
+      "source_note": "Rounded channel with lower semicylinder authored as two separate quarter-cylinder faces sharing a generator. Same finite material and void dimensions as independent unpartitioned channel."
+    },
+    "tapered_lip_host": {
+      "filename": "synthetic_tapered_lip_host.step",
+      "local_step": "fixtures/synthetic_tapered_lip_host.step",
+      "sha256": "aa237884c9def06b4ff0ff39f584231fff90c29bfd5dff53926aa8a7621c0143",
+      "source_note": "Independent bent band extended by a tapered tangent lip. Four exact elliptic edges encoded as rational quadratics."
+    },
+    "tapered_lip": {
+      "filename": "synthetic_tapered_lip.step",
+      "local_step": "fixtures/synthetic_tapered_lip.step",
+      "sha256": "7da58860145d458a2a125f01c14c91da18b054e12248ea426a4ed88605b50808",
+      "source_note": "Independent standalone tangent annular lip clipped by trapezoidal side planes, exact rational ellipse arcs."
+    },
+    "lobe_lip_host": {
+      "filename": "synthetic_lobe_lip_host.step",
+      "local_step": "fixtures/synthetic_lobe_lip_host.step",
+      "sha256": "8f9a76d146ee2bfb4a8eac73ae0e7dc0910e00c2ff879e18cdd1b7fab6bbd85f",
+      "source_note": "Independent bent band with both four-station loft and tapered annular lip."
+    },
+    "oblique_round_relief": {
+      "filename": "synthetic_oblique_round_relief.step",
+      "local_step": "fixtures/synthetic_oblique_round_relief.step",
+      "sha256": "04e481521b1660331bf58437af1a95a51b1dac137acdd66fc3562fc74f46421e",
+      "source_note": "Independent asymmetric trapezoidal prism (0,0),(10,0),(9,8),(2,8), height 3, all twelve original rails rounded at .45 mm, eight spherical junctions, exact .2 mm cubic recess."
+    },
+    "radial_slot": {
+      "filename": "synthetic_radial_slot.step",
+      "local_step": "fixtures/synthetic_radial_slot.step",
+      "sha256": "bd49b7b280cdd3a081a294a72af3f0e97639d2130b1d86d385514ed0844b3f69",
+      "source_note": "Independent 6 mm tall meridian revolved about z with blind bore, four tapered stations and finite half-width .35 mm radial slot from z1.4 to open end z6. Eight exact plane/cone hyperbolas represented as degree-elevated rational cubics."
+    },
+    "multi_split_rings": {
+      "filename": "synthetic_multi_split_rings.step",
+      "local_step": "fixtures/synthetic_multi_split_rings.step",
+      "sha256": "8a958181a9bb03fb05f5e50fd18df7e22b2fece51815cabf2b02d6d0abab8665",
+      "source_note": "Independent 18-face stepped annulus, bore radius 2, outside radii 4 and 3.2, height 5, chamfers .25 and .35 mm, shoulder toroidal fillet .25 mm, two separately authored half revolutions fused with seams retained."
+    },
+    "multi_open_rings": {
+      "filename": "synthetic_multi_open_rings.step",
+      "local_step": "fixtures/synthetic_multi_open_rings.step",
+      "sha256": "c2db6e4b9985b80e8696a761b2250795914cf170f68ccfd87a24357ab3337e64",
+      "source_note": "Independent 11-face 120-degree sector of the stepped annulus with the same three treatment families as open arcs, closed by two radial planes."
+    },
+    "torus_slot": {
+      "filename": "synthetic_torus_slot.step",
+      "local_step": "fixtures/synthetic_torus_slot.step",
+      "sha256": "bca212c35edda5e6e4a5cfefb7391a72aa5380ed553e3ea43d47867b14269129",
+      "source_note": "Independent turned annulus, bore radius 2, outside radius 4, height 4, lower round .25 and upper round .35, cut by radial slot y \u00b1.4. Four bounded noncircular plane/torus intersections."
+    },
+    "screw_groove": {
+      "filename": "synthetic_screw_groove.step",
+      "local_step": "fixtures/synthetic_screw_groove.step",
+      "sha256": "a3d2e93d7d8b0e91a20a64f323b226201466c16f316f20a281b89d2cbecf3d41",
+      "source_note": "Independent dimensions: 5-turn exact rational screw, pitch 1 mm, mouth radius 3.5 mm, root radius 2.8 mm, 0.6 mm meridian opening, 0.8 mm chamfered stock ends. Authored by the native analytic stock partition generator; OCCT independently validates the closed solid."
+    },
+    "screw_tool": {
+      "filename": "synthetic_screw_tool.step",
+      "local_step": "fixtures/synthetic_screw_tool.step",
+      "sha256": "e88bc2107a19c05f16ee22e9e75af1c6dc76e519f6b29c544425f790d9d22eee",
+      "source_note": "Independent closed six-sided trapezoidal cutter with two planar end caps. Exact tensor-product rational quadratic screw path, -2.25 turns, -2.25 mm travel, 18 spans, radius 2.8\u20133.65 mm. Constructed directly from mathematical control points in OCCT DRAW."
     }
   },
   "cases": [

@@ -1897,15 +1897,17 @@ mod tests {
     }
 
     #[test]
-    fn split_ring_exact_boundary_survives_renumbering() -> anyhow::Result<()> {
+    fn near_budget_crossing_boundary_survives_renumbering() -> anyhow::Result<()> {
         use step_p21::graph::{entity_id, rewrite_entity_refs};
 
-        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
-        let original = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let authored = crate::test_fixtures::authored_near_budget_cylinder_intersections()?;
+        let original =
+            monstertruck_io::step::load::ParsedStepSource::parse(authored.source.as_bytes())?
+                .exchange;
         let [section] = original.data.as_slice() else {
             anyhow::bail!("expected one DATA section");
         };
-        let solid = 7849;
+        let solid = authored.solid_id;
         let aliases: HashMap<_, _> = section
             .entities
             .iter()

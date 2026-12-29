@@ -155,18 +155,18 @@ fn main() -> Result<()> {
         profile
     };
     measure(
-        "production_radial_slot",
+        "synthetic_radial_slot",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../step-redox/validation/fixtures/production_radial_slot.step"
+            "/../step-redox/validation/fixtures/synthetic_radial_slot.step"
         )),
         runs,
     )?;
     measure(
-        "native_split_ring_hollow_cylinder",
+        "synthetic_large_stepped_reliefs",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../step-redox/validation/fixtures/native_split_ring_hollow_cylinder.step"
+            "/../step-redox/validation/fixtures/synthetic_large_stepped_reliefs.step"
         )),
         runs,
     )?;

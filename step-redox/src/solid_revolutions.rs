@@ -20,6 +20,8 @@ use profile_graph::{
     shell_faces_connected, unique_neighbor_face,
 };
 
+mod spline_rim;
+
 mod cylinder_profile;
 use cylinder_profile::cylinder_profile_segment_with_angular_trims;
 
@@ -972,11 +974,39 @@ pub(crate) fn detect_radial_slot_from_reduced(
         let segment_result = linear_profile_segment(face_index, face, segment_context);
         let Some((segment, residual)) = segment_result else {
             #[cfg(test)]
-            eprintln!(
-                "radial-slot base profile rejected face #{} ({}) at index {face_index}",
-                face_ids[face_index],
-                face.surface.kind()
-            );
+            {
+                eprintln!(
+                    "radial-slot base profile rejected face #{} ({}) at index {face_index}; axis={axis_origin_mm:?}+t*{axis_direction:?}, tolerance={source_tolerance_mm:e}",
+                    face_ids[face_index],
+                    face.surface.kind()
+                );
+                if let SurfaceSupport::Cone(cone) = &face.surface {
+                    eprintln!("cone={cone:?}, loops={}", face.loops.len());
+                    for edge in face
+                        .loops
+                        .iter()
+                        .flat_map(|boundary| &boundary.edges)
+                        .take(16)
+                    {
+                        let neighbor = segment_context
+                            .neighbor(face_index, edge.edge_id)
+                            .map(|(index, face)| (face_ids[index], face.surface.kind()));
+                        let angular = segment_context.is_angular_trim(face_index, edge.edge_id);
+                        let start = segment_context.meridian_coordinates(edge.start_mm);
+                        let end = segment_context.meridian_coordinates(edge.end_mm);
+                        let kind = match &edge.support {
+                            CurveSupport::Line(_) => "line",
+                            CurveSupport::Circle(_) => "circle",
+                            CurveSupport::BSpline(_) => "spline",
+                            CurveSupport::Other { .. } => "other",
+                        };
+                        eprintln!(
+                            "edge #{} {kind} {start:?} -> {end:?}, neighbor={neighbor:?}, angular_trim={angular}",
+                            edge.edge_id
+                        );
+                    }
+                }
+            }
             return None;
         };
         max_residual_mm = max_residual_mm.max(residual);
@@ -1645,8 +1675,15 @@ fn cone_profile_segment_with_angular_trims_inner(
                 push_unique_point(&mut boundary_samples, boundary_sample);
             }
             CurveSupport::BSpline(_) => {
-                let (t, plane) =
-                    segment_context.neighbor_plane_station(face_index, edge.edge_id)?;
+                let (t, neighbor_residual) = if let Some((t, plane)) =
+                    segment_context.neighbor_plane_station(face_index, edge.edge_id)
+                {
+                    (t, plane.max_residual_mm)
+                } else {
+                    let ([_, t], residual) =
+                        segment_context.cone_cylinder_spline_rim(face_index, edge)?;
+                    (t, residual)
+                };
                 let source_radius = source_support.signed_radius_at(t)?;
                 if source_radius < -source_tolerance_mm {
                     return None;
@@ -1659,7 +1696,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                                 .abs(),
                         );
                 }
-                source_support_residual = source_support_residual.max(plane.max_residual_mm);
+                source_support_residual = source_support_residual.max(neighbor_residual);
                 push_unique_point(&mut boundary_samples, [source_radius.max(0.0), t]);
             }
             CurveSupport::Other { .. } => return None,

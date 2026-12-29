@@ -111,20 +111,28 @@ impl CylinderEvidence {
                 }
             }
             CurveSupport::BSpline(_) => {
-                let (station, plane) = context.neighbor_plane_station(face_index, edge.edge_id)?;
-                certify_meridian_circle(
-                    edge,
-                    axis_origin,
-                    axis,
-                    station,
-                    radius,
-                    context.source_tolerance_mm,
-                )?;
+                let (station, residual) = if let Some((station, plane)) =
+                    context.neighbor_plane_station(face_index, edge.edge_id)
+                {
+                    certify_meridian_circle(
+                        edge,
+                        axis_origin,
+                        axis,
+                        station,
+                        radius,
+                        context.source_tolerance_mm,
+                    )?;
+                    (station, plane.max_residual_mm)
+                } else {
+                    let ([_, station], residual) =
+                        context.cone_cylinder_spline_rim(face_index, edge)?;
+                    (station, residual)
+                };
                 push_unique_scalar(&mut self.rim_stations, station);
                 for [_, axial] in samples {
                     self.source_residual = self.source_residual.max((axial - station).abs());
                 }
-                self.geometry_residual = self.geometry_residual.max(plane.max_residual_mm);
+                self.geometry_residual = self.geometry_residual.max(residual);
             }
             CurveSupport::Other { .. } => return None,
         }

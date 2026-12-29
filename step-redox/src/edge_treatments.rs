@@ -836,6 +836,35 @@ fn prove_toroidal_fillet(
     ))
 }
 
+/// Return the authored meridian contact only when all of this carrier's
+/// circle trims agree. Keep the analytic intersection for non-coaxial or
+/// independently rounded split circles instead of choosing one arbitrarily.
+fn common_contact_circle(
+    proof: &TreatmentProof<'_>,
+    carrier: CarrierBoundary<'_>,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Option<(f64, f64)> {
+    let station = |id| {
+        let CurveSupport::Circle(circle) = proof.edge_geometry.get(id)?.support else {
+            return None;
+        };
+        let offset = point_to_unit_line_distance(circle.center_mm, origin, axis);
+        let t = dot(sub(circle.center_mm, origin), axis);
+        (offset <= GEOM_TOL_MM && t.is_finite() && circle.radius_mm.is_finite())
+            .then_some((t, circle.radius_mm))
+    };
+    let (first, rest) = carrier.edges.split_first()?;
+    let (t, r) = station(first)?;
+    rest.iter()
+        .all(|id| {
+            station(id).is_some_and(|(other_t, other_r)| {
+                other_t.to_bits() == t.to_bits() && other_r.to_bits() == r.to_bits()
+            })
+        })
+        .then_some((t, r))
+}
+
 fn prove_conical_chamfer(
     proof: &TreatmentProof<'_>,
     cone: brep::ConeSupport,
@@ -870,12 +899,27 @@ fn prove_conical_chamfer(
     // the cone's reference radius or its semi-angle. A reference station
     // can lie anywhere on the same cone. Keep the dimensions associated
     // with their sorted carrier identities, as for planar chamfers.
-    let contact_setback = |carrier| {
-        let (t, radius) = meridian_line_intersection(carrier, treatment_line)?;
-        let setback = (t - virtual_t).hypot(radius - virtual_radius);
-        (radius >= 0.0 && setback.is_finite() && setback > GEOM_TOL_MM).then_some(setback)
+    let contact_setback = |line, carrier| {
+        let predicted = meridian_line_intersection(line, treatment_line)?;
+        let (contact, residual) = common_contact_circle(proof, carrier, origin, axis)
+            .and_then(|measured| {
+                let difference = (measured.0 - predicted.0).hypot(measured.1 - predicted.1);
+                // Only use trims that independently agree with the carrier
+                // intersection to numerical precision. This is not a new
+                // fitted-feature tolerance or a rule that forces symmetry.
+                (difference <= GEOM_TOL_MM).then_some((measured, difference))
+            })
+            .unwrap_or((predicted, 0.0));
+        let setback = (contact.0 - virtual_t).hypot(contact.1 - virtual_radius);
+        (contact.1 >= 0.0 && setback.is_finite() && setback > GEOM_TOL_MM)
+            .then_some((setback, residual))
     };
-    let setbacks = [contact_setback(first_line)?, contact_setback(second_line)?];
+    let (first_setback, first_residual) = contact_setback(first_line, proof.carriers[0])?;
+    let (second_setback, second_residual) = contact_setback(second_line, proof.carriers[1])?;
+    let setbacks = [first_setback, second_setback];
+    let max_boundary_residual_mm = max_boundary_residual_mm
+        .max(first_residual)
+        .max(second_residual);
     let mut result = proof.evidence(
         EdgeTreatmentKind::ConicalChamfer,
         None,
@@ -1265,14 +1309,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_multiwire_host_face_is_not_a_removable_chamfer_strip() -> anyhow::Result<()> {
-        let source =
-            include_bytes!("../validation/fixtures/native_mixed_carrier_chamfer_06d018ae.step");
+    fn authored_multiwire_caps_are_not_removable_chamfer_strips() -> anyhow::Result<()> {
+        let source = crate::test_fixtures::MIXED_CARRIER_CHAMFERS;
+        let (_, caps) = crate::test_fixtures::authored_mixed_chamfer_caps()?;
         let evidence = crate::detect_edge_treatment_evidence_bytes(source)?;
-        assert!(
-            evidence.iter().all(|item| item.treatment_face_id != 268),
-            "source face #268 has both a 12-edge external boundary and a circular hole; it cannot be one removable chamfer strip"
-        );
+        let corners = crate::test_fixtures::authored_corner_chamfers()?;
+        assert_eq!(corners.len(), 4);
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(source)?.exchange;
+        let entities = &parsed.data[0].entities;
+        let index = step_p21::graph::build_index(entities);
+        for cap in caps {
+            let loops = brep::face_loops(
+                cap,
+                entities,
+                &index,
+                monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            )
+            .ok_or_else(|| anyhow::anyhow!("authored multiwire cap absent"))?;
+            assert_eq!(loops.len(), 2);
+            // STEP permits FACE_BOUND for both wires. Identify the
+            // independently authored outer octagon and inner circular bore
+            // by their geometry, not an optional FACE_OUTER_BOUND marker.
+            assert!(loops.iter().any(|ring| {
+                ring.edges.len() == 8
+                    && ring
+                        .edges
+                        .iter()
+                        .all(|edge| matches!(edge.support, CurveSupport::Line(_)))
+            }));
+            assert!(
+                loops
+                    .iter()
+                    .any(|ring| matches!(ring.edges.as_slice(), [edge]
+                if matches!(edge.support, CurveSupport::Circle(circle)
+                    if (circle.radius_mm - 0.6).abs() <= 1e-10
+                        && (circle.center_mm[0] - 3.).abs() <= 1e-10
+                        && (circle.center_mm[1] - 2.).abs() <= 1e-10)))
+            );
+            assert!(evidence.iter().all(|item| item.treatment_face_id != cap));
+        }
         Ok(())
     }
 
@@ -1430,27 +1505,12 @@ mod tests {
     }
 
     #[test]
-    fn real_split_ring_conical_chamfers_preserve_physical_setbacks() -> anyhow::Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
-        let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
-        for (face, expected) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
-            let item = evidence
-                .iter()
-                .find(|item| {
-                    item.treatment_face_id == face && item.kind == EdgeTreatmentKind::ConicalChamfer
-                })
-                .ok_or_else(|| anyhow::anyhow!("missing authored conical chamfer #{face}"))?;
-            assert!(item.carrier_pair_unique);
-            let setbacks = item
-                .inferred_setbacks_mm
-                .ok_or_else(|| anyhow::anyhow!("missing physical setbacks for #{face}"))?;
-            for setback in setbacks {
-                assert!(
-                    (setback - expected).abs() <= 1.0e-9,
-                    "face #{face}: {setbacks:?}"
-                );
-            }
-        }
+    fn authored_split_ring_chamfers_and_round_preserve_physical_dimensions() -> anyhow::Result<()> {
+        let families = crate::test_fixtures::authored_ring_families(
+            crate::test_fixtures::MULTI_SPLIT_RINGS,
+            2,
+        )?;
+        assert_eq!(families.into_iter().flatten().count(), 6);
         Ok(())
     }
 

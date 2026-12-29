@@ -365,7 +365,7 @@ proc prune_chart_curves {records_var} {
     set aliases {}
     set pending {}
     dict for {id record} $records {
-        if {[string match "SURFACE_CURVE(*" $record]} {
+        if {[string match "SURFACE_CURVE(*" $record] || [string match "SEAM_CURVE(*" $record]} {
             set refs [record_refs $record]
             dict set aliases $id [lindex $refs 0]
             lappend pending {*}$refs
@@ -544,10 +544,40 @@ proc periodic_rails {} {
 # Keep the original cubic u basis. The optional private chart records
 # have been removed, so use a unit v interval for the exact affine sweep:
 # v=0 is the host cap and v=1 is the cutter floor.
-proc encode_spline_strips {path cap_height expected_count} {
+# Recover both stations from the independently authored face's actual
+# boundary vertices, not a separately supplied cap height. A single
+# specimen may have unrelated positive and negative relief heights.
+proc authored_strip_stations {records} {
+    set stations {}
+    dict for {id record} $records {
+        if {![string match "ADVANCED_FACE(*" $record]} {continue}
+        set refs [record_refs $record]
+        set surface [lindex $refs end]
+        if {![string match "SURFACE_OF_LINEAR_EXTRUSION(*" [dict get $records $surface]]} {continue}
+        set heights {}
+        foreach bound [lrange $refs 0 end-1] {
+            set loop [lindex [record_refs [dict get $records $bound]] 0]
+            foreach oriented [record_refs [dict get $records $loop]] {
+                set edge [lindex [record_refs [dict get $records $oriented]] 0]
+                foreach vertex [lrange [record_refs [dict get $records $edge]] 0 1] {
+                    lappend heights [lindex [authored_vertex_xyz $records $vertex] 2]
+                }
+            }
+        }
+        set heights [lsort -real -unique $heights]
+        if {[llength $heights]!=2 || [dict exists $stations $surface]} {
+            error "expected one owned strip with two authored cap stations #$surface"
+        }
+        dict set stations $surface $heights
+    }
+    return $stations
+}
+
+proc encode_spline_strips {path expected_count} {
     lassign [read_authored_step $path] text records
     set next [lindex [lsort -integer [dict keys $records]] end]
     prune_chart_curves records
+    set stations [authored_strip_stations $records]
     set count 0
     dict for {id record} $records {
         if {![regexp {^SURFACE_OF_LINEAR_EXTRUSION\('',#([0-9]+),#([0-9]+)\)$} $record -> curve vector]} {continue}
@@ -559,14 +589,13 @@ proc encode_spline_strips {path cap_height expected_count} {
             ![regexp {^DIRECTION\('',\(-?0\.,-?0\.,-1\.\)\)$} [dict get $records $direction]]} {
             error "unexpected authored cubic extrusion #$id"
         }
+        lassign [dict get $stations $id] base_height cap_height
         set rows {}
-        set depth ""
         foreach pole $poles {
             if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $pole] -> x y z]} {
                 error "unexpected authored pole #$pole"
             }
-            if {$depth eq ""} {set depth [expr {$cap_height-$z}]}
-            if {abs($cap_height-$z-$depth)>1e-14} {error "nonplanar authored profile"}
+            if {abs($base_height-$z)>1e-14} {error "profile is not at the authored lower station"}
             incr next
             dict set records $next "CARTESIAN_POINT('',($x,$y,$cap_height))"
             lappend rows "(#$next,#$pole)"
@@ -594,7 +623,7 @@ proc batched_spline_reliefs {} {
         incr i
     }
     export_fixture synthetic_batched_spline_reliefs $body
-    encode_spline_strips synthetic_batched_spline_reliefs.step 3. 13
+    encode_spline_strips synthetic_batched_spline_reliefs.step 13
 }
 
 # Construct a single shared product representation from the authored
@@ -911,7 +940,7 @@ proc turning_spline_relief {} {
     bcut body host tool
     unifysamedom body body
     export_fixture synthetic_turning_spline_relief body
-    encode_spline_strips synthetic_turning_spline_relief.step 3. 1
+    encode_spline_strips synthetic_turning_spline_relief.step 1
 }
 
 # Independent caps along different axes. Two full curved straps require
@@ -1000,6 +1029,860 @@ proc hooked_tube {} {
     encode_3d_carriers synthetic_hooked_tube.step
 }
 
+# Share each pair of independently authored spherical halves' carrier,
+# with a deliberately misaligned private chart. Preserve every 3-D
+# meridian and latitude trim; no pcurve may depend on the old chart.
+proc encode_split_sphere_charts {path} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set groups {}
+    dict for {id record} $records {
+        if {![regexp {^SPHERICAL_SURFACE\('',#([0-9]+),([^,]+)\)$} $record -> placement radius]} {continue}
+        set center [lindex [record_refs [dict get $records $placement]] 0]
+        dict lappend groups [list [dict get $records $center] $radius] [list $id $center]
+    }
+    if {[dict size $groups]!=3} {error "expected three authored sphere centers"}
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set axis [push_authored_record records next "DIRECTION('',(1.,0.,0.))"]
+    set reference [push_authored_record records next "DIRECTION('',(0.,0.,1.))"]
+    dict for {key members} $groups {
+        if {[llength $members]!=2} {error "expected two independent spherical halves"}
+        lassign [lindex $members 0] keep center
+        lassign [lindex $members 1] discard ignored
+        lassign $key point radius
+        set placement [push_authored_record records next "AXIS2_PLACEMENT_3D('',#$center,#$axis,#$reference)"]
+        dict set records $keep "SPHERICAL_SURFACE('',#$placement,$radius)"
+        set users 0
+        dict for {id record} $records {
+            if {![string match "ADVANCED_FACE(*" $record]} {continue}
+            set carrier [lindex [record_refs $record] end]
+            if {$carrier==$discard} {
+                if {![regsub [format {#%s,(\.[TF]\.\))$} $discard] $record [format {#%s,\1} $keep] record]} {
+                    error "unexpected sphere face reference"
+                }
+                dict set records $id $record
+                incr users
+            } elseif {$carrier==$keep} {
+                incr users
+            }
+        }
+        if {$users!=2} {error "expected two spherical chart users"}
+        dict unset records $discard
+    }
+    write_authored_step $path $text $records
+}
+
+# Six blind square recesses and three spherical caps. The caps are
+# modeled as azimuth halves so no periodic seam is needed in the STEP
+# trim representation. Equal-radius bosses exercise repeated tools.
+proc split_spherical_reliefs {} {
+    box body 20 12 3
+    foreach {x y r depth} {2 7 .55 .2 5 7 .55 .2 8 7 .65 .35 11 7 .7 .25 14 7 .6 .3 17 7 .6 .3} {
+        box tool [expr {2*$r}] [expr {2*$r}] $depth
+        ttranslate tool [expr {$x-$r}] [expr {$y-$r}] [expr {3-$depth}]
+        bcut body body tool
+    }
+    unifysamedom body body
+    foreach {x y radius} {3 3 .6 8 3 .8 13 3 .6} {
+        psphere half $radius 180
+        copy half other
+        trotate other 0 0 0 0 0 1 180
+        ttranslate half $x $y [expr {3-.6*$radius}]
+        ttranslate other $x $y [expr {3-.6*$radius}]
+        bfuse body body half
+        bfuse body body other
+    }
+    export_fixture synthetic_split_spherical_reliefs body
+    encode_split_sphere_charts synthetic_split_spherical_reliefs.step
+}
+
+# Exercise high-cardinality feature recovery, not just small isolated
+# tools. Both signed polarities and two distinct host cap planes occur.
+# The two grids never intersect the stepped host's shared side wall.
+proc large_stepped_reliefs {} {
+    box base 24 28 3
+    box raised 12 0 3 12 28 1.2
+    bfuse host base raised
+    unifysamedom host host
+    copy host body
+    for {set i 0} {$i<48} {incr i} {
+        set x [expr {1+2.6*($i%4)+12*(($i%8)>=4)}]
+        set y [expr {1+4*($i/8)}]
+        set cap [expr {$x<12 ? 3. : 4.2}]
+        set depth [expr {.05+.025*($i%7)}]
+        if {$i%5==0} {
+            spline_relief_tool tool $x $y $cap $depth
+            bfuse body body tool
+        } else {
+            spline_relief_tool tool $x $y [expr {$cap-$depth}] $depth
+            bcut body body tool
+        }
+    }
+    unifysamedom body body
+    export_fixture synthetic_large_stepped_reliefs body
+    encode_3d_carriers synthetic_large_stepped_reliefs.step
+}
+
+# A partial chamfer on the top/front edge. It ends inside the edge's
+# interval, exposing a triangular terminal whose third vertex is
+# exactly the surviving sharp corner. Inverse treatment must consume
+# that triangle and reuse the vertex rather than create a duplicate.
+proc contracting_chamfer {} {
+    box host 6 4 3
+    polyline outline 0 0 3 0 0 2.6 0 .4 3 0 0 3
+    mkplane f outline
+    prism cutter f 2 0 0
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_contracting_chamfer body
+    encode_3d_carriers synthetic_contracting_chamfer.step
+}
+
+# Independent corner cuts preserve the box's mixed forward and reversed
+# carrier chart orientations. The four unequal setbacks distinguish the
+# actual chamfers from incidental neighboring planar strips. Both caps
+# have an outer octagon and a circular inner wire.
+proc mixed_carrier_chamfers {} {
+    box body 6 4 3
+    foreach triangle {
+        {{0 0 0} {.2 0 0} {0 .2 0}}
+        {{6 0 0} {6 .3 0} {5.7 0 0}}
+        {{6 4 0} {5.6 4 0} {6 3.6 0}}
+        {{0 4 0} {0 3.5 0} {.5 4 0}}
+    } {
+        polyline w {*}[concat {*}$triangle [lindex $triangle 0]]
+        mkplane f w
+        prism cutter f 0 0 3
+        bcut body body cutter
+    }
+    pcylinder cutter .6 3
+    ttranslate cutter 3 2 0
+    bcut body body cutter
+    unifysamedom body body
+    export_fixture synthetic_mixed_carrier_chamfers body
+}
+
+# A closed cubic pocket cutter with an inner square wire leaves a
+# material island. On the second host it coexists with another pocket
+# and a non-prismatic three-slab sectional transition.
+proc nested_cubic_reliefs {} {
+    foreach mode {box union} {
+        box host 12 8 3
+        if {$mode eq "union"} {
+            box upper 2 -2 0 7 12 2
+            bfuse host host upper
+            unifysamedom host host
+        }
+        spline_relief_tool tool 2 2 2.8 .2
+        box island 2.4 2.25 2.8 .35 .35 .2
+        bcut tool tool island
+        bcut body host tool
+        if {$mode eq "union"} {
+            spline_relief_tool tool 7 4 2.8 .2
+            bcut body body tool
+        }
+        unifysamedom body body
+        export_fixture synthetic_nested_cubic_$mode body
+    }
+}
+
+# Exact de Casteljau children of the authored cubic tool. Independent
+# cubic supports meet at the common seam; neither is a trim of a longer
+# exporter-dependent support.
+proc split_cubic_tool {name x y z depth} {
+    uplevel 1 {
+        polyline side0 0 0 0 1.4 0 0 1.4 .6 0
+        bsplinecurve arc0 3 2 0 4 1 4 1.4 .6 0 1 1.4 1 0 1 1.05 1.275 0 1 .7 1.3125 0 1
+        bsplinecurve arc1 3 2 0 4 1 4 .7 1.3125 0 1 .35 1.35 0 1 0 1.15 0 1 0 .6 0 1
+        mkedge side1 arc0
+        mkedge side2 arc1
+        polyline side3 0 .6 0 0 0 0
+        wire outline side0 side1 side2 side3
+        mkplane profile outline
+    }
+    uplevel 1 [list prism $name profile 0 0 $depth]
+    uplevel 1 [list ttranslate $name $x $y $z]
+}
+
+proc authored_vertex_xyz {records vertex} {
+    set point [lindex [record_refs [dict get $records $vertex]] 0]
+    if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $point] -> x y z]} {
+        error "expected authored vertex coordinates"
+    }
+    return [list $x $y $z]
+}
+
+proc authored_points_match {a b} {
+    foreach x $a y $b {
+        if {abs($x-$y)>1e-12} {return 0}
+    }
+    return 1
+}
+
+# Insert a shared raw vertex in the linear seam. Both incident faces
+# must traverse the same two subedges with opposite coedge orientation.
+proc partition_authored_seam {path start end} {
+    lassign [read_authored_step $path] text records
+    set matches {}
+    dict for {id record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),(\.[TF]\.)\)$} $record -> a b support sense]} {continue}
+        if {![string match "LINE(*" [dict get $records $support]]} {continue}
+        set p [authored_vertex_xyz $records $a]
+        set q [authored_vertex_xyz $records $b]
+        if {([authored_points_match $p $start] && [authored_points_match $q $end]) ||
+            ([authored_points_match $q $start] && [authored_points_match $p $end])} {
+            lappend matches [list $id $a $b $support $sense]
+        }
+    }
+    if {[llength $matches]!=1} {error "expected one shared authored seam"}
+    lassign [lindex $matches 0] edge a b support sense
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set midpoint [lmap x $start y $end {expr {0.5*($x+$y)}}]
+    set point [push_authored_record records next "CARTESIAN_POINT('',([join $midpoint ,]))"]
+    set vertex [push_authored_record records next "VERTEX_POINT('',#$point)"]
+    set other [push_authored_record records next "EDGE_CURVE('',#$vertex,#$b,#$support,$sense)"]
+    dict set records $edge "EDGE_CURVE('',#$a,#$vertex,#$support,$sense)"
+    set senses {}
+    dict for {id record} $records {
+        if {![regexp {^ORIENTED_EDGE\('',\*,\*,#([0-9]+),(\.[TF]\.)\)$} $record -> underlying direction] ||
+            $underlying!=$edge} {continue}
+        lappend senses $direction
+        set order [expr {$direction eq ".T." ? [list $edge $other] : [list $other $edge]}]
+        lassign $order first second
+        dict set records $id "ORIENTED_EDGE('',*,*,#$first,$direction)"
+        set second_use [push_authored_record records next "ORIENTED_EDGE('',*,*,#$second,$direction)"]
+        set users 0
+        dict for {loop_id loop} $records {
+            if {![string match "EDGE_LOOP(*" $loop]} {continue}
+            if {[regsub [format {#%s([,)])} $id] $loop [format {#%s,#%s\1} $id $second_use] loop]} {
+                dict set records $loop_id $loop
+                incr users
+            }
+        }
+        if {$users!=1} {error "expected exactly one owner of each seam coedge"}
+    }
+    if {[lsort $senses] ne {.F. .T.}} {error "expected opposing manifold seam uses"}
+    write_authored_step $path $text $records
+}
+
+proc partitioned_spline_reliefs {} {
+    box host 12 8 3
+    split_cubic_tool tool 2 2 2.8 .2
+    bcut body host tool
+    export_fixture synthetic_partitioned_cubic body
+    encode_spline_strips synthetic_partitioned_cubic.step 2
+    set path synthetic_partitioned_raw_seam.step
+    file copy -force synthetic_partitioned_cubic.step $path
+    partition_authored_seam $path {2.7 3.3125 2.8} {2.7 3.3125 3.}
+    lassign [read_authored_step $path] text records
+    write_authored_step $path [string map {synthetic_partitioned_cubic synthetic_partitioned_raw_seam} $text] $records
+
+    # A two-span C1 cubic with an interior knot of multiplicity two;
+    # contrast the C0 seven-control turning specimen.
+    box host 12 8 3
+    polyline side0 0 0 0 1.4 0 0 1.4 .6 0
+    bsplinecurve arch 3 3 0 4 0.5 2 1 4 1.4 .6 0 1 1.4 1 0 1 1.2 1.4 0 1 .4 1.4 0 1 0 1.1 0 1 0 .6 0 1
+    mkedge side1 arch
+    polyline side2 0 .6 0 0 0 0
+    wire w side0 side1 side2
+    mkplane f w
+    prism tool f 0 0 .2
+    ttranslate tool 2 2 2.8
+    bcut body host tool
+    unifysamedom body body
+    export_fixture synthetic_multispan_cubic body
+    encode_spline_strips synthetic_multispan_cubic.step 1
+}
+
+# Twenty-four shallow pockets on a non-prismatic four-station host.
+# The separate cap chart is a different exact parameterization, not
+# a copy of the carrier's parameter interval.
+proc tapered_relief_array {} {
+    planar_station_solid host [rectangular_stations {{12 10 0} {12 10 1.} {11.5 9.5 2.} {11 9 3.}}]
+    copy host body
+    for {set i 0} {$i<24} {incr i} {
+        set x [expr {-9+3.5*($i%6)}]
+        set y [expr {-7+4.*($i/6)}]
+        set depth [expr {.05+.025*($i%9)}]
+        spline_relief_tool tool $x $y [expr {3.-$depth}] $depth
+        bcut body body tool
+    }
+    unifysamedom body body
+    set name synthetic_tapered_relief_array
+    export_fixture $name body
+    set path $name.step
+    encode_spline_strips $path 24
+    lassign [read_authored_step $path] text records
+    set changed 0
+    set uncertainty 0
+    dict for {id record} $records {
+        if {[string match "UNCERTAINTY_MEASURE_WITH_UNIT(*" $record]} {
+            if {![regsub {LENGTH_MEASURE\(1\.E-07\)} $record {LENGTH_MEASURE(1.E-05)} record]} {
+                error "unexpected original authored precision"
+            }
+            dict set records $id $record
+            incr uncertainty
+        }
+        if {!$changed && [string match "EDGE_CURVE(*" $record]} {
+            set curve [lindex [record_refs $record] end]
+            set basis [dict get $records $curve]
+            if {[string match "B_SPLINE_CURVE_WITH_KNOTS(*" $basis]} {
+                if {![regsub {\(0\.,1\.\)} $basis {(2.,3.)} basis]} {
+                    error "expected unit cubic cap domain"
+                }
+                dict set records $curve $basis
+                incr changed
+            }
+        }
+    }
+    if {$changed!=1 || $uncertainty!=1} {error "expected one independently recharted cap and one precision declaration"}
+    write_authored_step $path $text $records
+}
+
+# Two independently authored cubic C1 curves turn within their control
+# hulls, while the two opposing profile sides remain strictly disjoint.
+proc double_arch_tool {name x y z depth} {
+    uplevel 1 {
+        polyline side0 0 0 0 2 0 0
+        bsplinecurve arch1 3 3 0 4 .5 2 1 4 2 0 0 1 2.8 .2 0 1 2.1 .7 0 1 2.8 1.3 0 1 2.8 1.8 0 1 2 2 0 1
+        mkedge side1 arch1
+        polyline side2 2 2 0 0 2 0
+        bsplinecurve arch2 3 3 0 4 .5 2 1 4 0 2 0 1 -.8 1.8 0 1 -.1 1.3 0 1 -.8 .7 0 1 -.8 .2 0 1 0 0 0 1
+        mkedge side3 arch2
+        wire outline side0 side1 side2 side3
+        mkplane profile outline
+    }
+    uplevel 1 [list prism $name profile 0 0 $depth]
+    uplevel 1 [list ttranslate $name $x $y $z]
+}
+proc polynomial_relief_crossings {} {
+    box base 14 12 3
+    box raised 7 0 3 7 12 1.5
+    bfuse host base raised
+    unifysamedom host host
+    # A through slot crossing the material on both stations must not be
+    # swallowed by the shallow feature's extrusion-core candidate.
+    box slot 5.5 4 0 3 3 4.5
+    bcut host host slot
+    double_arch_tool tool 2 1 2.99 .01
+    bcut body host tool
+    double_arch_tool tool 2 8 3 .01
+    bfuse body body tool
+    double_arch_tool tool 10 5 4.49 .01
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_polynomial_relief_crossings body
+    encode_spline_strips synthetic_polynomial_relief_crossings.step 6
+}
+
+# Two opposing tangent bends at a 3:4 slope, unequal bend radii,
+# and a transverse beveled terminal. The three planar material
+# spans have their own thickness cap pairs, while the full width
+# pair spans the entire S-profile.
+proc offset_strap_tip {} {
+    set angle_pi [expr {acos(-1)}]
+    set angle [expr {atan2(.6,.8)}]
+    set left0 [expr {-$angle_pi/2}]
+    set left1 [expr {$angle-$angle_pi/2}]
+    set right0 [expr {$angle_pi/2}]
+    set right1 [expr {$angle+$angle_pi/2}]
+    foreach {side r1 r2 start_y end_y} {inside 1.25 1.5 .25 2.3 outside 1.75 1.0 -.25 1.8} {
+        polyline ${side}_start 0 $start_y 0 3.2 $start_y 0
+        circle c1 3.2 1.5 0 0 0 1 1 0 0 $r1
+        mkedge ${side}_arc1 c1 $left0 $left1
+        polyline ${side}_slope [expr {3.2+.6*$r1}] [expr {1.5-.8*$r1}] 0 [expr {6.85-.6*$r2}] [expr {.8+.8*$r2}] 0
+        circle c2 6.85 .8 0 0 0 1 1 0 0 $r2
+        mkedge ${side}_arc2 c2 $right0 $right1
+        polyline ${side}_end 6.85 $end_y 0 8.45 $end_y 0
+    }
+    polyline first_cap 0 -.25 0 0 .25 0
+    polyline last_cap 8.45 1.8 0 8.45 2.3 0
+    wire profile inside_start inside_arc1 inside_slope inside_arc2 inside_end last_cap outside_end outside_arc2 outside_slope outside_arc1 outside_start first_cap
+    mkplane f profile
+    prism strap f 0 0 .9
+    polyline nose_wire 8.45 1.8 0 8.8 1.8 .3 8.8 1.8 .6 8.45 1.8 .9 8.45 1.8 0
+    mkplane nose_face nose_wire
+    prism nose nose_face 0 .5 0
+    bfuse body strap nose
+    unifysamedom body body
+    export_fixture synthetic_offset_strap_tip body
+    encode_3d_carriers synthetic_offset_strap_tip.step
+}
+
+# A drafted four-sided host. The side rails are not perpendicular to
+# the lower cap, so their inverse endpoints require actual three-plane
+# intersections rather than an axial midpoint of the tangent contacts.
+# The eight rolling-ball rails meet four spherical top junctions.
+proc drafted_round_reliefs {} {
+    planar_station_solid host [rectangular_stations {{10 7 0} {9.5 6.5 4}}]
+    set selected {}
+    foreach edge [explode host E] {
+        bounding $edge -optimal -noTriangulation -save xmin ymin zmin xmax ymax zmax
+        if {[dval zmax]>1e-6} {lappend selected $edge}
+    }
+    if {[llength $selected]!=8} {error "expected four upper rails and four drafted side rails"}
+    compound {*}$selected rails
+    fillet body host .35 rails
+    # Five independently modeled nonconvex planar tools, with distinct
+    # depths and alternating locations on the surviving upper cap.
+    for {set i 0} {$i<5} {incr i} {
+        set depth [expr {.12+.04*$i}]
+        polyline profile 0 0 0 2 0 0 2 .55 0 .7 .55 0 .7 1.7 0 0 1.7 0 0 0 0
+        mkplane f profile
+        prism tool f 0 0 $depth
+        ttranslate tool [expr {-8+3.1*$i}] [expr {-2+($i%2)*3}] [expr {4-$depth}]
+        bcut body body tool
+    }
+    unifysamedom body body
+    set name synthetic_drafted_round_reliefs
+    export_fixture $name body
+    set path $name.step
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+
+    # All four convex spherical junctions have one triangular outer
+    # wire. Give them a deliberately unsafe azimuth reference (downward
+    # while the material triangle is on the upper side of its sphere).
+    # No 3-D trim edge, sphere center or radius is changed.
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set axis [push_authored_record records next "DIRECTION('',(1.,0.,0.))"]
+    set reference [push_authored_record records next "DIRECTION('',(0.,0.,-1.))"]
+    set count 0
+    dict for {id record} $records {
+        if {![string match "ADVANCED_FACE(*" $record]} {continue}
+        set refs [record_refs $record]
+        set surface [lindex $refs end]
+        if {![regexp {^SPHERICAL_SURFACE\('',#([0-9]+),([^,]+)\)$} [dict get $records $surface] -> placement radius]} {continue}
+        if {[llength $refs]!=2} {error "expected one spherical triangular outer wire"}
+        set bound [lindex $refs 0]
+        set bound_record [dict get $records $bound]
+        if {![regsub {^FACE_BOUND\(} $bound_record {FACE_OUTER_BOUND(} bound_record]} {
+            error "unexpected authored spherical bound"
+        }
+        dict set records $bound $bound_record
+        set center [lindex [record_refs [dict get $records $placement]] 0]
+        set chart [push_authored_record records next "AXIS2_PLACEMENT_3D('',#$center,#$axis,#$reference)"]
+        dict set records $surface "SPHERICAL_SURFACE('',#$chart,$radius)"
+        incr count
+    }
+    if {$count!=4} {error "expected four authored spherical junctions"}
+    write_authored_step $path $text $records
+}
+
+# A 45-degree annular strip with a semi-cylindrical notch through the
+# coaxial curved surfaces. Two distinct open regular intersection
+# branches terminate on the flat diametral face. No periodic seams.
+proc annular_channel_end {} {
+    set angle_pi [expr {acos(-1)}]
+    set angle0 [expr {$angle_pi/2}]
+    set angle1 [expr {3*$angle_pi/4}]
+    circle inner 0 0 0 1 0 0 0 1 0 2
+    circle outer 0 0 0 1 0 0 0 1 0 3
+    mkedge inner_arc inner $angle0 $angle1
+    mkedge outer_arc outer $angle0 $angle1
+    polyline near 0 0 2 0 0 3
+    polyline far 0 [expr {2*cos($angle1)}] [expr {2*sin($angle1)}] 0 [expr {3*cos($angle1)}] [expr {3*sin($angle1)}]
+    wire profile near outer_arc far inner_arc
+    mkplane f profile
+    prism host f 6 0 0
+    pcylinder cutter .6 5 180
+    trotate cutter 0 0 0 0 0 1 180
+    ttranslate cutter 3 0 0
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_annular_channel_end body
+    set path synthetic_annular_channel_end.step
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    mark_authored_polygon_outer_bounds records
+    write_authored_step $path $text $records
+}
+
+# A constant-thickness strip with a vertical leg, a quarter-circle
+# transition and a clipped arc end. The same sketch authors a finite
+# empty interval in the interior of a wider material extrusion.
+proc bent_channel_band {name start_z end_y width} {
+    set angle_pi [expr {acos(-1)}]
+    set points {}
+    foreach radius {2 3} {
+        set angle_end [expr {acos($end_y/$radius)}]
+        uplevel 1 [list circle c_$radius 0 0 0 1 0 0 0 1 0 $radius]
+        uplevel 1 [list mkedge arc_$radius c_$radius $angle_end $angle_pi]
+        uplevel 1 [list polyline leg_$radius 0 -$radius $start_z 0 -$radius 0]
+        lappend points [expr {sqrt($radius*$radius-$end_y*$end_y)}]
+    }
+    lassign $points inner_z outer_z
+    uplevel 1 [list polyline terminal 0 $end_y $inner_z 0 $end_y $outer_z]
+    uplevel 1 [list polyline bottom 0 -2 $start_z 0 -3 $start_z]
+    uplevel 1 {wire band_wire leg_2 arc_2 terminal arc_3 leg_3 bottom}
+    uplevel 1 {mkplane band_face band_wire}
+    uplevel 1 [list prism $name band_face $width 0 0]
+}
+
+# The 1.2 mm void has one planar-bounded rounded end and one round end
+# clipped by the actual coaxial inner and outer host cylinders.
+proc cut_rounded_channel {name host} {
+    uplevel 1 {
+        bent_channel_band void -3 -1.0 1.2
+        ttranslate void 2.4 0 0
+    }
+    uplevel 1 [list bcut $name $host void]
+    uplevel 1 {
+        pcylinder top_round .6 5 180
+        ttranslate top_round 3 -1 0
+        pcylinder lower_round .6 1.4 180
+        trotate lower_round 0 0 0 0 0 1 180
+        trotate lower_round 0 0 0 1 0 0 90
+        ttranslate lower_round 3 -1.8 -3
+    }
+    uplevel 1 [list bcut $name $name top_round]
+    uplevel 1 [list bcut $name $name lower_round]
+    uplevel 1 [list unifysamedom $name $name]
+}
+
+proc terminal_channel_lobe {name} {
+    uplevel 1 [list planar_station_solid $name {
+        {{.8 -3 -5} {5.2 -3 -5} {5.2 -2 -5} {.8 -2 -5}}
+        {{.8 -3 -5.6} {5.2 -3 -5.6} {5.2 -2 -5.6} {.8 -2 -5.6}}
+        {{1.1 -2.94 -6.2} {4.9 -2.94 -6.2} {4.9 -2.06 -6.2} {1.1 -2.06 -6.2}}
+        {{1.7 -2.8 -6.8} {4.3 -2.8 -6.8} {4.3 -2.2 -6.8} {1.7 -2.2 -6.8}}
+    }]
+}
+
+proc mixed_channel_solids {} {
+    bent_channel_band base -5 -.2 6
+    cut_rounded_channel rounded base
+    export_fixture synthetic_rounded_channel rounded
+    encode_3d_carriers synthetic_rounded_channel.step
+
+    # A multistage terminal loft is independently witnessed by twelve
+    # planar walls, rather than a sampled or exporter-dependent lobe.
+    terminal_channel_lobe lobe
+    bfuse body base lobe
+    unifysamedom body body
+    export_fixture synthetic_four_station_lobe body
+    encode_3d_carriers synthetic_four_station_lobe.step
+
+    # A different four-station loft contacts the interior of the lower
+    # carrier. This leaves an independently identifiable complete host
+    # interface in the rounded-channel assembly.
+    planar_station_solid lobe {
+        {{.8 -2.95 -5} {5.2 -2.95 -5} {5.2 -2.05 -5} {.8 -2.05 -5}}
+        {{1 -2.9 -5.4} {5 -2.9 -5.4} {5 -2.1 -5.4} {1 -2.1 -5.4}}
+        {{1.1 -2.84 -6.2} {4.9 -2.84 -6.2} {4.9 -2.16 -6.2} {1.1 -2.16 -6.2}}
+        {{1.7 -2.75 -6.8} {4.3 -2.75 -6.8} {4.3 -2.25 -6.8} {1.7 -2.25 -6.8}}
+    }
+    bfuse body rounded lobe
+    unifysamedom body body
+    export_fixture synthetic_rounded_channel_lobe body
+    encode_3d_carriers synthetic_rounded_channel_lobe.step
+
+    # Independent reference cutters, clipped by the original host.
+    bcommon upper_cutter base top_round
+    bcommon lower_cutter base lower_round
+    export_fixture synthetic_coaxial_round_cutter upper_cutter
+    encode_3d_carriers synthetic_coaxial_round_cutter.step
+    export_fixture synthetic_planar_round_cutter lower_cutter
+    encode_3d_carriers synthetic_planar_round_cutter.step
+}
+
+# Explicitly partition the planar-bounded rounded end into two
+# quarter cylinders. Keep their genuine shared generator, rather
+# than simplifying it away during same-domain normalization.
+proc partitioned_rounded_channel {} {
+    bent_channel_band base -5 -.2 6
+    bent_channel_band void -3 -1.0 1.2
+    ttranslate void 2.4 0 0
+    bcut body base void
+    pcylinder top_round .6 5 180
+    ttranslate top_round 3 -1 0
+    bcut body body top_round
+    unifysamedom body body
+    foreach angle {180 270} {
+        pcylinder quarter .6 1.4 90
+        trotate quarter 0 0 0 0 0 1 $angle
+        trotate quarter 0 0 0 1 0 0 90
+        ttranslate quarter 3 -1.8 -3
+        bcut body body quarter
+    }
+    export_fixture synthetic_partitioned_rounded_channel body
+    encode_3d_carriers synthetic_partitioned_rounded_channel.step
+}
+
+# Encode a finite elliptic arc as its exact rational quadratic, retaining
+# the original STEP vertices and EDGE_CURVE orientation. This is a
+# mathematical reparameterization, not a sampled approximation.
+proc authored_xyz_record {record} {
+    if {![regexp {^(?:CARTESIAN_POINT|DIRECTION)\('',\(([^,]+),([^,]+),([^,]+)\)\)$} $record -> x y z]} {
+        error "expected authored 3-D vector"
+    }
+    return [list $x $y $z]
+}
+
+proc authored_dot {a b} {
+    lassign $a x y z
+    lassign $b u v w
+    return [expr {$x*$u+$y*$v+$z*$w}]
+}
+
+proc authored_unit {v} {
+    set n [expr {sqrt([authored_dot $v $v])}]
+    if {$n==0} {error "zero authored direction"}
+    return [lmap c $v {expr {$c/$n}}]
+}
+
+proc encode_short_elliptic_arcs {path expected_count} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set tau [expr {2*acos(-1)}]
+    set count 0
+    dict for {edge record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),\.([TF])\.\)$} $record -> start end curve sense]} {continue}
+        if {![regexp {^ELLIPSE\('',#([0-9]+),([^,]+),([^,]+)\)$} [dict get $records $curve] -> placement major minor]} {continue}
+        lassign [lmap rec [authored_frame $records $placement] {authored_xyz_record $rec}] center axis u
+        set axis [authored_unit $axis]
+        set u [authored_unit $u]
+        lassign $axis ax ay az
+        lassign $u ux uy uz
+        if {abs([authored_dot $axis $u])>1e-10} {error "nonorthogonal authored ellipse chart"}
+        set v [authored_unit [list [expr {$ay*$uz-$az*$uy}] [expr {$az*$ux-$ax*$uz}] [expr {$ax*$uy-$ay*$ux}]]]
+        set endpoints [list [authored_vertex_xyz $records $start] [authored_vertex_xyz $records $end]]
+        if {$sense eq "F"} {set endpoints [lreverse $endpoints]}
+        set angles {}
+        foreach point $endpoints {
+            set delta [lmap p $point c $center {expr {$p-$c}}]
+            set t [expr {atan2([authored_dot $delta $v]/$minor,[authored_dot $delta $u]/$major)}]
+            foreach p $point c $center x $u y $v {
+                if {abs($p-($c+$major*cos($t)*$x+$minor*sin($t)*$y))>1e-10} {error "ellipse endpoint not on authored carrier"}
+            }
+            lappend angles $t
+        }
+        lassign $angles first last
+        set sweep [expr {fmod($last-$first+$tau,$tau)}]
+        if {$sweep<=0 || $sweep>=$tau/4} {error "expected a short authored ellipse arc"}
+        set weight [expr {cos($sweep/2)}]
+        set mid [expr {$first+$sweep/2}]
+        set control [lmap c $center x $u y $v {expr {$c+($major*cos($mid)*$x+$minor*sin($mid)*$y)/$weight}}]
+        set ids {}
+        foreach point [list [lindex $endpoints 0] $control [lindex $endpoints 1]] {
+            set coords [join [lmap c $point {format %.17E $c}] ,]
+            lappend ids "#[push_authored_record records next "CARTESIAN_POINT('',($coords))"]"
+        }
+        set weight [format %.17E $weight]
+        dict set records $curve "( BOUNDED_CURVE() B_SPLINE_CURVE(2,([join $ids ,]),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,$weight,1.)) REPRESENTATION_ITEM('') )"
+        incr count
+    }
+    if {$count!=$expected_count} {error "unexpected authored elliptic arc count"}
+    write_authored_step $path $text $records
+}
+
+# A tapered continuation of the annular band, with exact tangent
+# transition and independent trapezoidal side planes. Four short
+# ellipse edges are represented as equivalent rational quadratics.
+proc tapered_channel_lip {} {
+    bent_channel_band base -5 -.2 6
+    set angle_pi [expr {acos(-1)}]
+    set points {}
+    foreach radius {2 3} {
+        set angle_end [expr {acos(-.3/$radius)}]
+        circle c_$radius 0 0 0 1 0 0 0 1 0 $radius
+        mkedge lip_arc_$radius c_$radius [expr {$angle_pi/2}] $angle_end
+        polyline lip_flat_$radius 0 0 $radius 0 2.2 $radius
+        lappend points [expr {sqrt($radius*$radius-.3*.3)}]
+    }
+    lassign $points inner_z outer_z
+    polyline lip_back 0 -.3 $inner_z 0 -.3 $outer_z
+    polyline lip_front 0 2.2 2 0 2.2 3
+    wire lip_wire lip_arc_2 lip_flat_2 lip_front lip_flat_3 lip_arc_3 lip_back
+    mkplane lip_face lip_wire
+    prism lip_band lip_face 6 0 0
+    polyline taper_wire 0 -.2 1 6 -.2 1 5.2 2 1 .8 2 1 0 -.2 1
+    mkplane taper_face taper_wire
+    prism taper taper_face 0 0 3
+    bcommon lip lip_band taper
+    bfuse body base lip
+    unifysamedom body body
+    export_fixture synthetic_tapered_lip_host body
+    encode_short_elliptic_arcs synthetic_tapered_lip_host.step 4
+    export_fixture synthetic_tapered_lip lip
+    encode_short_elliptic_arcs synthetic_tapered_lip.step 4
+
+    # Combine the independently modeled terminal loft and the lip.
+    terminal_channel_lobe lobe
+    bfuse body body lobe
+    unifysamedom body body
+    export_fixture synthetic_lobe_lip_host body
+    encode_short_elliptic_arcs synthetic_lobe_lip_host.step 4
+}
+
+# Unequal oblique perimeter rails on a trapezoidal prism, with one
+# connected twelve-edge round network and eight spherical junctions.
+# The exact cubic recess has an independently witnessed carrier.
+proc oblique_round_relief {} {
+    polyline outline 0 0 0 10 0 0 9 8 0 2 8 0 0 0 0
+    mkplane f outline
+    prism host f 0 0 3
+    compound {*}[explode host E] rails
+    fillet rounded host .45 rails
+    spline_relief_tool tool 3 3 2.8 .2
+    bcut body rounded tool
+    unifysamedom body body
+    export_fixture synthetic_oblique_round_relief body
+    encode_3d_carriers synthetic_oblique_round_relief.step
+}
+
+# Encode a finite hyperbola as an exact rational quadratic, elevated
+# homogeneously to a cubic. Its true endpoints and orientation are retained.
+# This supplies an independent cubic basis for deliberate precision defects.
+proc encode_hyperbolic_cubics {path expected_count} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set count 0
+    dict for {edge record} $records {
+        if {![regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),\.([TF])\.\)$} $record -> start end curve sense]} {continue}
+        if {![regexp {^HYPERBOLA\('',#([0-9]+),([^,]+),([^,]+)\)$} [dict get $records $curve] -> placement major minor]} {continue}
+        lassign [lmap rec [authored_frame $records $placement] {authored_xyz_record $rec}] center axis u
+        set axis [authored_unit $axis]
+        set u [authored_unit $u]
+        lassign $axis ax ay az
+        lassign $u ux uy uz
+        if {abs([authored_dot $axis $u])>1e-10} {error "nonorthogonal authored hyperbola chart"}
+        set v [authored_unit [list [expr {$ay*$uz-$az*$uy}] [expr {$az*$ux-$ax*$uz}] [expr {$ax*$uy-$ay*$ux}]]]
+        set endpoints [list [authored_vertex_xyz $records $start] [authored_vertex_xyz $records $end]]
+        if {$sense eq "F"} {set endpoints [lreverse $endpoints]}
+        set parameters {}
+        foreach point $endpoints {
+            set delta [lmap p $point c $center {expr {$p-$c}}]
+            set arg [expr {[authored_dot $delta $v]/$minor}]
+            set t [expr {log($arg+sqrt(1+$arg*$arg))}]
+            foreach p $point c $center x $u y $v {
+                if {abs($p-($c+$major*cosh($t)*$x+$minor*sinh($t)*$y))>1e-10} {error "hyperbola endpoint not on authored branch"}
+            }
+            lappend parameters $t
+        }
+        lassign $parameters first last
+        if {$last<=$first} {error "expected increasing authored hyperbola basis trim"}
+        set weight [expr {cosh(($last-$first)/2)}]
+        set mid [expr {($last+$first)/2}]
+        set control [lmap c $center x $u y $v {expr {$c+($major*cosh($mid)*$x+$minor*sinh($mid)*$y)/$weight}}]
+        lassign $endpoints p0 p3
+        set q1 [lmap p $p0 q $control {expr {($p+2*$weight*$q)/(1+2*$weight)}}]
+        set q2 [lmap p $p3 q $control {expr {($p+2*$weight*$q)/(1+2*$weight)}}]
+        set ids {}
+        foreach point [list $p0 $q1 $q2 $p3] {
+            set coords [join [lmap c $point {format %.17E $c}] ,]
+            lappend ids "#[push_authored_record records next "CARTESIAN_POINT('',($coords))"]"
+        }
+        set elevated [format %.17E [expr {(1+2*$weight)/3}]]
+        dict set records $curve "( BOUNDED_CURVE() B_SPLINE_CURVE(3,([join $ids ,]),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((4,4),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,$elevated,$elevated,1.)) REPRESENTATION_ITEM('') )"
+        incr count
+    }
+    if {$count!=$expected_count} {error "unexpected authored hyperbola count"}
+    write_authored_step $path $text $records
+}
+
+# A blind, internally and externally tapered rotational host with a
+# finite half-width slot, cut independently from a meridian sketch.
+# Four conical stations meet each slot plane in true hyperbolic arcs.
+proc radial_slot {} {
+    polyline profile 0 0 0 1.5 0 0 2 0 .5 2 0 2 2.5 0 3 2.5 0 5 2 0 6 1.1 0 6 .8 0 5.7 .8 0 2.2 0 0 1.8 0 0 0
+    mkplane f profile
+    revol host f 0 0 0 0 0 1 360
+    box cutter 0 -.35 1.4 4 .7 5
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_radial_slot body
+    encode_hyperbolic_cubics synthetic_radial_slot.step 8
+}
+
+# An independently authored stepped hollow turning. Two unequal conical
+# chamfers and a toroidal shoulder fillet, with actual half-ring seams
+# retained by fusing separate semicircular revolutions. The open sector
+# uses the same meridian with independent radial closure faces.
+proc split_and_open_rings {} {
+    polyline a 2 0 0 3.75 0 0 4 0 .25 4 0 1.75
+    circle round 3.75 0 1.75 0 -1 0 1 0 0 .25
+    mkedge arc round 0 [expr {acos(-1)/2}]
+    polyline b 3.75 0 2 3.2 0 2 3.2 0 4.65 2.85 0 5 2 0 5 2 0 0
+    wire profile a arc b
+    mkplane f profile
+    revol half f 0 0 0 0 0 1 180
+    copy half other
+    trotate other 0 0 0 0 0 1 180
+    bfuse body half other
+    export_fixture synthetic_multi_split_rings body
+    revol sector f 0 0 0 0 0 1 120
+    export_fixture synthetic_multi_open_rings sector
+}
+
+# Independently rounded annulus with two unequal toroidal shoulders.
+# An open radial slot intersects both shoulders on both side planes.
+proc torus_slot {} {
+    polyline bottom 2 0 0 3.75 0 0
+    circle c0 3.75 0 .25 0 -1 0 1 0 0 .25
+    mkedge lower c0 [expr {-acos(-1)/2}] 0
+    polyline wall 4 0 .25 4 0 3.65
+    circle c1 3.65 0 3.65 0 -1 0 1 0 0 .35
+    mkedge upper c1 0 [expr {acos(-1)/2}]
+    polyline rest 3.65 0 4 2 0 4 2 0 0
+    wire profile bottom lower wall upper rest
+    mkplane f profile
+    revol host f 0 0 0 0 0 1 360
+    box cutter 1.5 -.4 -1 4 .8 6
+    bcut body host cutter
+    unifysamedom body body
+    export_fixture synthetic_torus_slot body
+    encode_3d_carriers synthetic_torus_slot.step
+}
+
+
+# A six-sided screw cutter independently built from the rational
+# quadratic motion equations. It is not a native sweep replay.
+proc rational_screw_tool {} {
+    set section {{3.5 5.2} {2.8 5.4} {2.8 5.6} {3.5 5.8} {3.65 5.8} {3.65 5.2}}
+    set spans 18
+    set angle [expr {-2.25*2*acos(-1)}]
+    set travel -2.25
+    set weight [expr {cos($angle/(2*$spans))}]
+    set vknots {}
+    for {set i 0} {$i<=$spans} {incr i} {
+        lappend vknots $i [expr {$i==0 || $i==$spans ? 3 : 2}]
+    }
+    set faces {}
+    for {set side 0} {$side<[llength $section]} {incr side} {
+        set poles {}
+        for {set i 0} {$i<=2*$spans} {incr i} {
+            set t [expr {double($i)/(2*$spans)}]
+            set theta [expr {$angle*$t}]
+            set w [expr {$i%2 ? $weight : 1.}]
+            foreach endpoint [list [lindex $section $side] [lindex $section [expr {($side+1)%[llength $section]}]]] {
+                lassign $endpoint radius station
+                lappend poles [expr {$radius*cos($theta)/$w}] [expr {$radius*sin($theta)/$w}] [expr {$station+$travel*$t}] $w
+            }
+        }
+        bsplinesurf s$side 1 2 0 2 1 2 2 [expr {$spans+1}] {*}$vknots {*}$poles
+        mkface f$side s$side
+        lappend faces f$side
+    }
+    foreach {label t} {start 0 end 1} {
+        set coords {}
+        foreach pair [concat $section [list [lindex $section 0]]] {
+            lassign $pair r z
+            lappend coords [expr {$r*cos($angle*$t)}] [expr {$r*sin($angle*$t)}] [expr {$z+$travel*$t}]
+        }
+        polyline w$label {*}$coords
+        mkplane f$label w$label
+        lappend faces f$label
+    }
+    sewing sewn 1.e-7 {*}$faces
+    ssolid sewn tool
+    solidorientation tool
+    export_fixture synthetic_screw_tool tool
+    encode_3d_carriers synthetic_screw_tool.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1028,6 +1911,25 @@ if {[catch {
     formed_sheet_solids
     partial_cap_ruled_ends
     hooked_tube
+    split_spherical_reliefs
+    large_stepped_reliefs
+    contracting_chamfer
+    mixed_carrier_chamfers
+    nested_cubic_reliefs
+    partitioned_spline_reliefs
+    tapered_relief_array
+    polynomial_relief_crossings
+    offset_strap_tip
+    drafted_round_reliefs
+    annular_channel_end
+    mixed_channel_solids
+    partitioned_rounded_channel
+    tapered_channel_lip
+    oblique_round_relief
+    radial_slot
+    split_and_open_rings
+    torus_slot
+    rational_screw_tool
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

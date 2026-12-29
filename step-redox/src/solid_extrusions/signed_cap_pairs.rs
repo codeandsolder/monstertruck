@@ -313,22 +313,23 @@ mod tests {
     use anyhow::{Context, Result};
 
     #[test]
-    fn mixed_source_void_caps_are_recognized_despite_arc_partition() -> Result<()> {
-        let bytes = include_str!("../../validation/fixtures/native_mixed_treatment_4a6356.step");
-        let source = step_p21::parser::parse(bytes)?;
+    fn authored_void_caps_are_recognized_despite_arc_partition() -> Result<()> {
+        use crate::test_fixtures::{PARTITIONED_ROUNDED_CHANNEL, authored_rounded_channel_caps};
+        let (_, host_caps, void_caps) = authored_rounded_channel_caps(PARTITIONED_ROUNDED_CHANNEL)?;
+        let source = step_p21::parser::parse(std::str::from_utf8(PARTITIONED_ROUNDED_CHANNEL)?)?;
         let proposals = detect_signed_cap_pairs(&source.data[0].entities);
         let void = proposals
             .iter()
-            .find(|p| p.prism.cap_face_ids == [391, 429])
-            .context("translated source channel not recognized")?;
+            .find(|p| p.prism.cap_face_ids == void_caps)
+            .context("translated authored channel not recognized")?;
         assert_eq!(void.interval, CapInterval::Void);
-        assert!((void.prism.height_mm - 0.3048).abs() < super::super::GEOM_TOL_MM);
+        assert!((void.prism.height_mm - 1.2).abs() < super::super::GEOM_TOL_MM);
         let material = proposals
             .iter()
-            .find(|p| p.prism.cap_face_ids == [620, 1159])
-            .context("translated source host caps not recognized")?;
+            .find(|p| p.prism.cap_face_ids == host_caps)
+            .context("translated authored host caps not recognized")?;
         assert_eq!(material.interval, CapInterval::Material);
-        assert!((material.prism.height_mm - 1.27).abs() < super::super::GEOM_TOL_MM);
+        assert!((material.prism.height_mm - 6.).abs() < super::super::GEOM_TOL_MM);
         Ok(())
     }
 }

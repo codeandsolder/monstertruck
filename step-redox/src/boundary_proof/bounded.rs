@@ -33,7 +33,7 @@ use torus_sections::certify_torus_section;
 pub(super) use torus_sections::{normalize_torus_sections, torus_section_correspondence};
 
 #[cfg(test)]
-fn certify_manufacturer_intersection_edges(
+fn certify_authored_intersection_edges(
     input: &[u8],
     solid_id: u64,
     edge_ids: &[u64],
@@ -92,10 +92,10 @@ fn certify_manufacturer_intersection_edges(
         let mut loci = [a.clone(), b.clone()];
         loci.sort_unstable();
         let arc = certify(&edge, &curve, &loci, tolerance)
-            .with_context(|| format!("manufacturer edge #{id}"))?;
+            .with_context(|| format!("authored edge #{id}"))?;
         assert!(arc.fit_mm <= tolerance);
         eprintln!(
-            "manufacturer intersection #{id}: certified fit {:.9} mm",
+            "authored intersection #{id}: certified fit {:.9} mm",
             arc.fit_mm
         );
     }
