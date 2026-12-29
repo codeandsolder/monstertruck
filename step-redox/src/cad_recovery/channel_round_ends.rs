@@ -12,7 +12,7 @@ use crate::{
         canonical_unit_direction, cross, distance, dot, norm, normalize,
         point_to_unit_line_distance, sub,
     },
-    reduced_brep::{ReducedFace, ReducedSolid},
+    reduced_brep::ReducedFace,
     solid_extrusions::{RecoveredSolidExtrusion, source_boundary_edge_witness_points},
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -355,10 +355,10 @@ fn proposal(
 }
 
 pub(super) fn detect(
-    solid: &ReducedSolid,
+    incidence: &FaceIncidence<'_>,
     channel: &RecoveredSolidExtrusion,
 ) -> Vec<RoundEndProposal> {
-    let incidence = FaceIncidence::new(solid);
+    let solid = incidence.solid();
     let mut seen = BTreeSet::new();
     let mut proposals = Vec::new();
     for face in solid.faces() {
@@ -371,11 +371,11 @@ pub(super) fn detect(
         let Some(frame) = RoundFrame::from_channel(cylinder, channel) else {
             continue;
         };
-        let Some(group) = group(&incidence, face, cylinder) else {
+        let Some(group) = group(incidence, face, cylinder) else {
             continue;
         };
         seen.extend(group.iter().map(|f| f.id));
-        if let Some(proposal) = proposal(solid.solid_id(), &incidence, &group, channel, frame) {
+        if let Some(proposal) = proposal(solid.solid_id(), incidence, &group, channel, frame) {
             proposals.push(proposal);
         }
     }
@@ -385,7 +385,10 @@ pub(super) fn detect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solid_extrusions::{CapInterval, detect_signed_cap_pairs};
+    use crate::{
+        reduced_brep::ReducedSolid,
+        solid_extrusions::{CapInterval, detect_signed_cap_pairs},
+    };
     use anyhow::{Context, Result};
     use step_p21::graph::build_index;
 
@@ -410,7 +413,7 @@ mod tests {
             ),
         )
         .context("source topology absent")?;
-        Ok(detect(&solid, &channel.prism))
+        Ok(detect(&FaceIncidence::new(&solid), &channel.prism))
     }
 
     #[test]

@@ -16,7 +16,7 @@ use super::{
     StructuringFilter, TessellationPrimitiveMode, TessellationPrimitiveOptions, Triangulation,
     Vector2, Vector3, VertexIterator, array, boundary, log_mesh_trace,
 };
-use boundary::{ConstraintVertices, PolyBoundary, UvKey, uv_key};
+use boundary::{ConstraintVertices, PolyBoundary, UvKey};
 
 const MAX_SURFACE_SPAN_INTERVALS: usize = 32;
 
@@ -866,28 +866,27 @@ fn triangulation_into_polymesh<'a>(
     boundary_map: &HashMap<FixedVertexHandle, Point3>,
     protected: &[[FixedVertexHandle; 2]],
 ) -> (PolygonMesh, HashSet<EdgeKey>) {
-    let mut positions = Vec::<Point3>::new();
-    let mut uv_coords = Vec::<Vector2>::new();
-    let mut normals = Vec::<Vector3>::new();
-    let mut surface_point_cache = HashMap::<UvKey, Point3>::default();
-    let mut normal_cache = HashMap::<UvKey, Vector3>::default();
+    let count = vertices.len();
+    let mut positions = Vec::<Point3>::with_capacity(count);
+    let mut uv_coords = Vec::<Vector2>::with_capacity(count);
+    let mut normals = Vec::<Vector3>::with_capacity(count);
     let mut identified_positions = HashMap::<UvKey, usize>::default();
-    let vmap: HashMap<_, _> = vertices
+    // Spade's fixed vertex handles index the dense vertex store, and the
+    // vertex iterator traverses that store in index order. Each UV vertex
+    // is visited once, so per-UV point and normal caches are redundant.
+    // Chart aliases still require sharing positions across distinct UVs.
+    let vmap: Vec<_> = vertices
         .enumerate()
-        .map(|(i, v)| {
-            let p = *v.as_ref();
+        .map(|(i, vertex)| {
+            let p = *vertex.as_ref();
             let uv = Point2::new(p.x, p.y);
-            let key = uv_key(uv);
-            let idx = v.fix();
-            let point = boundary_map.get(&idx).copied().unwrap_or_else(|| {
-                *surface_point_cache
-                    .entry(key)
-                    .or_insert_with(|| surface.evaluate(p.x, p.y))
-            });
-            let normal = *normal_cache
-                .entry(key)
-                .or_insert_with(|| surface.normal(p.x, p.y));
+            let handle = vertex.fix();
+            debug_assert_eq!(handle.index(), i);
             let mut allocate_position = || {
+                let point = boundary_map
+                    .get(&handle)
+                    .copied()
+                    .unwrap_or_else(|| surface.evaluate(p.x, p.y));
                 let index = positions.len();
                 positions.push(point);
                 index
@@ -900,15 +899,12 @@ fn triangulation_into_polymesh<'a>(
                 allocate_position()
             };
             uv_coords.push(Vector2::new(p.x, p.y));
-            normals.push(normal);
-            (
-                idx,
-                StandardVertex {
-                    pos,
-                    uv: Some(i),
-                    nor: Some(i),
-                },
-            )
+            normals.push(surface.normal(p.x, p.y));
+            StandardVertex {
+                pos,
+                uv: Some(i),
+                nor: Some(i),
+            }
         })
         .collect();
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
@@ -922,14 +918,19 @@ fn triangulation_into_polymesh<'a>(
             polyline.include(c) && !area.so_small2()
         })
         .filter_map(|tri| {
-            let vertices = array![i => vmap[&tri[i].fix()]; 3];
+            let vertices = array![i => vmap[tri[i].fix().index()]; 3];
             let [a, b, c] = vertices;
             (a.pos != b.pos && b.pos != c.pos && a.pos != c.pos).then_some(vertices)
         })
         .collect();
     let protected = protected
         .iter()
-        .filter_map(|[a, b]| Some(position_edge_key(vmap.get(a)?.pos, vmap.get(b)?.pos)))
+        .filter_map(|[a, b]| {
+            Some(position_edge_key(
+                vmap.get(a.index())?.pos,
+                vmap.get(b.index())?.pos,
+            ))
+        })
         .collect();
     let mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
@@ -940,4 +941,129 @@ fn triangulation_into_polymesh<'a>(
         Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
     );
     (mesh, protected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::boundary::SurfacePoint;
+    use super::*;
+    use monstertruck_geometry::prelude::Plane;
+
+    fn remove_and_reinsert_center(triangulation: &mut Cdt) -> SPoint2 {
+        // Insert two interior vertices, remove the first, reinsert it
+        // and remove the other. The dense handle mapping must be built
+        // afresh after these real changes to Spade's vertex storage.
+        let center = SPoint2::new(0.5, 0.5);
+        let temporary = SPoint2::new(0.25, 0.25);
+        let old_center = triangulation.insert(center).expect("interior center");
+        triangulation
+            .insert(temporary)
+            .expect("temporary interior point");
+        assert_eq!(Triangulation::remove(triangulation, old_center), center);
+        triangulation.insert(center).expect("reinserted center");
+        let temporary_handle = triangulation
+            .locate_vertex(temporary)
+            .expect("temporary point after handle invalidation")
+            .fix();
+        assert_eq!(
+            Triangulation::remove(triangulation, temporary_handle),
+            temporary
+        );
+        assert_eq!(triangulation.num_vertices(), 5);
+        assert_eq!(triangulation.num_constraints(), 4);
+        assert_eq!(triangulation.num_inner_faces(), 4);
+        center
+    }
+
+    #[test]
+    fn dense_handles_after_vertex_removal_and_reinsertion_preserve_constrained_square() {
+        let surface = Plane::xy();
+        let corners = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(1.0, 1.0),
+            Point2::new(0.0, 1.0),
+        ];
+        let boundary = PolyBoundary::from_closed_loops(vec![
+            corners
+                .map(|uv| SurfacePoint::from((uv, Point3::new(uv.x, uv.y, 0.0))))
+                .to_vec(),
+        ]);
+        let mut triangulation = Cdt::new();
+        let mut boundary_map = HashMap::default();
+        let counts = boundary.insert_to(&mut triangulation, &mut boundary_map);
+        assert_eq!(counts, (4, 4, 0));
+
+        let center = remove_and_reinsert_center(&mut triangulation);
+
+        // Removal invalidates handles: resolve native boundary samples
+        // again from the exact authored UVs, rather than assuming old IDs.
+        boundary_map.clear();
+        for corner in corners {
+            let handle = triangulation
+                .locate_vertex(SPoint2::new(corner.x, corner.y))
+                .expect("preserved boundary sample")
+                .fix();
+            boundary_map.insert(handle, Point3::new(corner.x, corner.y, 0.0));
+        }
+        let protected = triangulation
+            .undirected_edges()
+            .filter(|edge| edge.is_constraint_edge())
+            .map(|edge| edge.vertices().map(|vertex| vertex.fix()))
+            .collect::<Vec<_>>();
+        let (mesh, protected_positions) = triangulation_into_polymesh(
+            triangulation.vertices(),
+            triangulation.inner_faces(),
+            &surface,
+            &boundary,
+            &boundary_map,
+            &protected,
+        );
+
+        let key = |point: Point3| [point.x.to_bits(), point.y.to_bits(), point.z.to_bits()];
+        let sorted = |mut triangle: [[u64; 3]; 3]| {
+            triangle.sort_unstable();
+            triangle
+        };
+        let corner_keys = corners.map(|point| key(Point3::new(point.x, point.y, 0.0)));
+        let center_key = key(Point3::new(center.x, center.y, 0.0));
+        let mut expected = std::array::from_fn::<_, 4, _>(|index| {
+            sorted([corner_keys[index], corner_keys[(index + 1) % 4], center_key])
+        });
+        expected.sort_unstable();
+        let mut actual = mesh
+            .faces()
+            .triangle_iter()
+            .map(|triangle| {
+                sorted(triangle.map(|vertex| {
+                    let point = mesh.positions()[vertex.pos];
+                    let uv = mesh.uv_coords()[vertex.uv.expect("chart UV")];
+                    let normal = mesh.normals()[vertex.nor.expect("chart normal")];
+                    assert_eq!(point, Point3::new(uv.x, uv.y, 0.0));
+                    assert_eq!(normal, Vector3::z());
+                    key(point)
+                }))
+            })
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        assert_eq!(actual.as_slice(), &expected);
+
+        let edge_coordinate_key = |mut endpoints: [[u64; 3]; 2]| {
+            endpoints.sort_unstable();
+            endpoints
+        };
+        let expected_edges = (0..4)
+            .map(|index| edge_coordinate_key([corner_keys[index], corner_keys[(index + 1) % 4]]))
+            .collect::<HashSet<_>>();
+        let actual_edges = protected_positions
+            .iter()
+            .map(|[first, second]| {
+                edge_coordinate_key([
+                    key(mesh.positions()[*first]),
+                    key(mesh.positions()[*second]),
+                ])
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(actual_edges, expected_edges);
+    }
 }
