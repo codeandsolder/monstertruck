@@ -305,6 +305,211 @@ fn refine_pass(mesh: &mut PolygonMesh, surface: &impl PreMeshableSurface, plan: 
         .is_ok()
 }
 
+// Refinement of a collapsed chart can produce two adjacent position IDs
+// for the exact same lifted chart sample. Retain the chart connectivity
+// during subdivision, then contract only such singular interior edges.
+fn same_chart_site(mesh: &PolygonMesh, a: StandardVertex, b: StandardVertex) -> bool {
+    if a.pos == b.pos || mesh.positions()[a.pos] != mesh.positions()[b.pos] {
+        return false;
+    }
+    let Some([u, v]) =
+        a.uv.zip(b.uv)
+            .map(|(u, v)| [mesh.uv_coords()[u], mesh.uv_coords()[v]])
+    else {
+        return false;
+    };
+    let p = mesh.positions()[a.pos];
+    [p.x, p.y, p.z, u.x, u.y].into_iter().all(f64::is_finite) && u == v
+}
+
+type VertexLink = HashMap<usize, [usize; 2]>;
+
+fn vertex_link(
+    position: usize,
+    triangles: &[[StandardVertex; 3]],
+    active: &[bool],
+    incidents: &[usize],
+) -> Option<VertexLink> {
+    let mut link = VertexLink::default();
+    for &index in incidents {
+        if !active[index] {
+            continue;
+        }
+        let triangle = triangles[index];
+        let corner = triangle.iter().position(|v| v.pos == position)?;
+        let previous = triangle[(corner + 2) % 3].pos;
+        let next = triangle[(corner + 1) % 3].pos;
+        if previous == next || previous == position || next == position {
+            return None;
+        }
+        link.entry(previous).or_default()[0] += 1;
+        link.entry(next).or_default()[1] += 1;
+    }
+    link.values()
+        .all(|uses| uses.iter().all(|&count| count <= 1))
+        .then_some(link)
+}
+
+fn alias_root(aliases: &HashMap<usize, usize>, mut position: usize) -> usize {
+    while let Some(&next) = aliases.get(&position) {
+        position = next;
+    }
+    position
+}
+
+fn contraction(
+    mesh: &PolygonMesh,
+    triangles: &[[StandardVertex; 3]],
+    active: &[bool],
+    incidents: &HashMap<usize, Vec<usize>>,
+    fixed_positions: &HashSet<usize>,
+    original_positions: usize,
+    [a, b]: EdgeKey,
+) -> Option<(usize, usize)> {
+    let first = incidents.get(&a)?;
+    let link_a = vertex_link(a, triangles, active, first)?;
+    let link_b = vertex_link(b, triangles, active, incidents.get(&b)?)?;
+    // Contract an interior edge only. The link condition guarantees that
+    // the two triangles incident to it are all the cells that collapse.
+    if link_a.get(&b)? != &[1, 1] || link_b.get(&a)? != &[1, 1] {
+        return None;
+    }
+    let mut opposite = Vec::new();
+    for &index in first {
+        if !active[index] {
+            continue;
+        }
+        let triangle = triangles[index];
+        let Some(second) = triangle.iter().find(|v| v.pos == b) else {
+            continue;
+        };
+        let first = triangle.iter().find(|v| v.pos == a)?;
+        if !same_chart_site(mesh, *first, *second) {
+            return None;
+        }
+        opposite.push(triangle.iter().find(|v| v.pos != a && v.pos != b)?.pos);
+    }
+    if opposite.len() != 2 || opposite[0] == opposite[1] {
+        return None;
+    }
+    let common = link_a
+        .keys()
+        .filter(|v| link_b.contains_key(*v))
+        .collect::<Vec<_>>();
+    if common.len() != 2 || common.into_iter().any(|v| !opposite.contains(v)) {
+        return None;
+    }
+    // A common link edge, not just common vertices, would turn two
+    // previously filled cells into duplicate facets after the quotient.
+    if [a, b].into_iter().all(|position| {
+        incidents[&position].iter().any(|&index| {
+            active[index]
+                && opposite
+                    .iter()
+                    .all(|id| triangles[index].iter().any(|v| v.pos == *id))
+        })
+    }) {
+        return None;
+    }
+    // Preserve every original CDT ID, native boundary sample and
+    // topological boundary vertex. A refinement can add an alias of
+    // one of these, but cannot merge two of them.
+    let fixed = |position, link: &VertexLink| {
+        position < original_positions
+            || fixed_positions.contains(&position)
+            || link.values().any(|uses| *uses != [1, 1])
+    };
+    let [fixed_a, fixed_b] = [fixed(a, &link_a), fixed(b, &link_b)];
+    match (fixed_a, fixed_b) {
+        (true, true) => None,
+        (false, true) => Some((b, a)),
+        _ => Some((a, b)),
+    }
+}
+
+// Refinement at a singularity can map two distinct local chart sites to
+// exactly the same position AND UV. Keep their zero cells during refinement
+// so adjoining splits stay conforming, then contract only the connected
+// local aliases. Never weld other coincident positions across the face.
+fn collapse_refinement_aliases(
+    mesh: &mut PolygonMesh,
+    protected: &HashSet<EdgeKey>,
+    original_positions: usize,
+) {
+    use std::collections::BTreeSet;
+    let mut sites = BTreeSet::new();
+    for triangle in mesh.faces().triangle_iter() {
+        for i in 0..3 {
+            let [a, b] = [triangle[i], triangle[(i + 1) % 3]];
+            if a.pos.max(b.pos) >= original_positions && same_chart_site(mesh, a, b) {
+                sites.insert(edge_key(a.pos, b.pos));
+            }
+        }
+    }
+    if sites.is_empty() {
+        return;
+    }
+    let mut triangles = mesh.faces().triangle_iter().collect::<Vec<_>>();
+    let mut active = vec![true; triangles.len()];
+    let protected = protected.iter().flatten().copied().collect::<HashSet<_>>();
+    let mut incidents = sites
+        .iter()
+        .flatten()
+        .map(|&id| (id, Vec::new()))
+        .collect::<HashMap<_, _>>();
+    for (index, triangle) in triangles.iter().enumerate() {
+        for vertex in triangle {
+            if let Some(incident) = incidents.get_mut(&vertex.pos) {
+                incident.push(index);
+            }
+        }
+    }
+    let mut aliases = HashMap::default();
+    for pair in sites {
+        let [a, b] = pair.map(|position| alias_root(&aliases, position));
+        if a == b {
+            continue;
+        }
+        let Some((keep, remove)) = contraction(
+            mesh,
+            &triangles,
+            &active,
+            &incidents,
+            &protected,
+            original_positions,
+            [a.min(b), a.max(b)],
+        ) else {
+            continue;
+        };
+        let Some(removed) = incidents.remove(&remove) else {
+            continue;
+        };
+        for &idx in &removed {
+            if !active[idx] {
+                continue;
+            }
+            let triangle = &mut triangles[idx];
+            for vertex in triangle.iter_mut().filter(|v| v.pos == remove) {
+                vertex.pos = keep;
+            }
+            let [a, b, c] = (*triangle).map(|v| v.pos);
+            active[idx] = a != b && b != c && a != c;
+        }
+        if let Some(kept) = incidents.get_mut(&keep) {
+            kept.extend(removed);
+        }
+        aliases.insert(remove, keep);
+    }
+    if !aliases.is_empty() {
+        let triangles = triangles
+            .into_iter()
+            .zip(active)
+            .filter_map(|(triangle, active)| active.then_some(triangle))
+            .collect();
+        let _ = mesh.replace_faces(Faces::from_tri_and_quad_faces(triangles, Vec::new()));
+    }
+}
+
 /// Refine only when a continuous carrier bound requires it. Returning a
 /// coarse approximation remains possible for incompatible source samples
 /// or exhausted work budgets, but the remaining violations are reported.
@@ -320,10 +525,11 @@ pub(super) fn refine_facets(
     let budget = usize::try_from(algo::surface::MAX_PARAMETER_DIVISION_CELLS)
         .unwrap_or(usize::MAX)
         .saturating_mul(2);
+    let original_positions = mesh.positions().len();
     for pass in 0..=MAX_REFINEMENT_PASSES {
         let plan = plan_refinement(mesh, &model, protected, tolerance);
         if plan.unresolved == 0 {
-            return;
+            break;
         }
         if pass == MAX_REFINEMENT_PASSES
             || mesh.faces().triangle_iter().count().saturating_add(
@@ -335,7 +541,116 @@ pub(super) fn refine_facets(
             || !refine_pass(mesh, surface, &plan)
         {
             super::diagnostics::observe_unresolved_facets(plan.unresolved, tolerance);
-            return;
+            break;
+        }
+    }
+    if mesh.positions().len() > original_positions {
+        collapse_refinement_aliases(mesh, protected, original_positions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::StandardAttributes;
+    use super::*;
+    use monstertruck_geometry::prelude::Vector3;
+
+    fn collapsed_fan(point: Point3, chart: Vector2) -> PolygonMesh {
+        let positions = vec![
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(0.0, -1.0, 0.0),
+            Point3::origin(),
+            point,
+            Point3::origin(),
+            Point3::new(2.0, 2.0, 0.0),
+            Point3::new(3.0, 2.0, 0.0),
+        ];
+        let mut uv_coords = positions
+            .iter()
+            .map(|p| Vector2::new(p.x, p.y))
+            .collect::<Vec<_>>();
+        uv_coords[5] = chart;
+        let corner = |pos| StandardVertex {
+            pos,
+            uv: Some(pos),
+            nor: Some(pos),
+        };
+        let triangles = [
+            [4, 0, 1],
+            [4, 1, 5],
+            [5, 1, 2],
+            [5, 2, 3],
+            [5, 3, 4],
+            [4, 3, 0],
+            // Coincident but not locally adjacent: retain its distinct ID.
+            [6, 8, 7],
+        ]
+        .map(|triangle| triangle.map(corner))
+        .to_vec();
+        PolygonMesh::new_unchecked(
+            StandardAttributes {
+                normals: vec![Vector3::z(); positions.len()],
+                positions,
+                uv_coords,
+            },
+            Faces::from_tri_and_quad_faces(triangles, Vec::new()),
+        )
+    }
+
+    #[test]
+    fn exact_adjacent_refinement_alias_retains_filled_facets_and_boundary() {
+        let mut mesh = collapsed_fan(Point3::origin(), Vector2::zeros());
+        let before = mesh.tri_faces().to_vec();
+        let boundary = [
+            edge_key(0, 1),
+            edge_key(1, 2),
+            edge_key(2, 3),
+            edge_key(3, 0),
+        ]
+        .into_iter()
+        .collect();
+        collapse_refinement_aliases(&mut mesh, &boundary, 5);
+        let expected = [0, 2, 3, 5, 6].map(|i| {
+            before[i].map(|mut v| {
+                if v.pos == 5 {
+                    v.pos = 4;
+                }
+                v
+            })
+        });
+        assert_eq!(mesh.tri_faces(), &expected);
+        // Only position IDs of the two exact local aliases change.
+        // UVs, normals, original boundary edges, and the disconnected
+        // coincident site remain intact.
+        for triangle in mesh.tri_faces() {
+            let [a, b, c] = triangle.map(|v| mesh.positions()[v.pos]);
+            assert!((b - a).cross(&(c - a)).norm() > 0.0);
+        }
+    }
+
+    #[test]
+    fn coincident_chart_and_native_controls_are_not_welded() {
+        for (point, chart, original_positions, protect_alias) in [
+            (
+                Point3::origin(),
+                Vector2::new(std::f64::consts::TAU, 0.0),
+                5,
+                false,
+            ),
+            (Point3::new(1e-14, 0.0, 0.0), Vector2::zeros(), 5, false),
+            (Point3::origin(), Vector2::zeros(), 6, false),
+            (Point3::origin(), Vector2::zeros(), 5, true),
+        ] {
+            let mut mesh = collapsed_fan(point, chart);
+            let before = mesh.tri_faces().to_vec();
+            let protected = protect_alias
+                .then_some(edge_key(4, 5))
+                .into_iter()
+                .collect();
+            collapse_refinement_aliases(&mut mesh, &protected, original_positions);
+            assert_eq!(mesh.tri_faces(), before.as_slice());
         }
     }
 }
