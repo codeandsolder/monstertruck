@@ -132,8 +132,17 @@ fn blossom<T: Copy>(
 /// to certify geometric tolerances.
 #[must_use = "all active spans must be available before a whole-domain proof"]
 pub fn proof_bezier_spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<ProofBezierSpan>> {
-    let points = curve.control_points();
-    let knots = curve.knot_vector().as_ref();
+    proof_bezier_spans_for_controls(curve.control_points(), curve.knot_vector().as_ref())
+}
+
+/// The same exact knot-span layout and blossom for caller-transformed
+/// homogeneous controls. A linear homogeneous chart can be applied before
+/// extraction, without constructing another curve or copying the knots.
+#[must_use = "all active spans must be available before a whole-domain proof"]
+pub(crate) fn proof_bezier_spans_for_controls(
+    points: &[Vector4],
+    knots: &[f64],
+) -> Option<Vec<ProofBezierSpan>> {
     if !points.iter().copied().all(finite_homogeneous) {
         return None;
     }
