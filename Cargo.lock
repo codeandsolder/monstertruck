@@ -1329,15 +1329,6 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
@@ -1695,7 +1686,7 @@ dependencies = [
  "ahash",
  "derive_more",
  "getrandom",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-io",
@@ -1754,7 +1745,7 @@ name = "monstertruck-healing"
 version = "0.4.1"
 dependencies = [
  "ahash",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-io",
@@ -1843,7 +1834,7 @@ dependencies = [
  "anyhow",
  "array-macro",
  "bytemuck",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "monstertruck-core",
  "monstertruck-planar",
  "monstertruck-traits",
@@ -1872,7 +1863,7 @@ dependencies = [
  "array-macro",
  "derive_more",
  "getrandom",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "monstertruck-core",
  "monstertruck-geometry",
@@ -1898,7 +1889,7 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "derive_more",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "monstertruck-core",
  "monstertruck-fillet",
  "monstertruck-geometry",
@@ -1962,7 +1953,7 @@ dependencies = [
  "console_log",
  "env_logger",
  "image",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "monstertruck-gpu",
  "monstertruck-mesh",
  "monstertruck-meshing",
