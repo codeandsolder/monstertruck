@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   kcl-conformance:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@dc7f9e7d5e6627311b211a04cfacb4fab0a007a4 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@4bb53712c4cde3a1d114eddb75cd1e4e5b9c9d30 # main
     with:
       checkout-submodules: "true"
       rustflags: "-D warnings"
