@@ -643,7 +643,7 @@ pub mod monstertruck {
         ///
         /// # Errors
         /// Returns an error when the evaluated trim cannot be exported.
-        pub fn to_corpus_step(&self, evaluated: &EvaluatedShape) -> Result<CorpusStepExport> {
+        pub fn export_corpus_step(&self, evaluated: &EvaluatedShape) -> Result<CorpusStepExport> {
             let (text, (), generated_at) = self.export_step(evaluated, true, |_| Ok(()))?;
             Ok(CorpusStepExport {
                 text,
@@ -2105,8 +2105,8 @@ pub mod monstertruck {
             let root = model.add_node(CadNode::Primitive(Primitive::Box { size_mm: [2.0; 3] }));
             model.add_root(root)?;
             let evaluated = kernel.evaluate(&model, root)?;
-            let a = kernel.to_corpus_step(&evaluated)?;
-            let b = kernel.to_corpus_step(&evaluated)?;
+            let a = kernel.export_corpus_step(&evaluated)?;
+            let b = kernel.export_corpus_step(&evaluated)?;
             let default = kernel.to_step(&evaluated)?;
             assert_eq!(a.text, b.text);
             assert!(a.text.contains(CORPUS_STEP_HEADER_TIMESTAMP));
@@ -2127,7 +2127,7 @@ pub mod monstertruck {
             let changed_root =
                 changed.add_node(CadNode::Primitive(Primitive::Box { size_mm: [3.0; 3] }));
             changed.add_root(changed_root)?;
-            let changed = kernel.to_corpus_step(&kernel.evaluate(&changed, changed_root)?)?;
+            let changed = kernel.export_corpus_step(&kernel.evaluate(&changed, changed_root)?)?;
             let (_, changed_data) = changed
                 .text
                 .split_once("\nDATA;")

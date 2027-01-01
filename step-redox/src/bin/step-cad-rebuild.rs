@@ -94,7 +94,7 @@ fn main() -> Result<()> {
         bail!("Monstertruck did not rebuild one geometrically consistent solid: {summary:?}");
     }
     if corpus_mode {
-        let generated = kernel.to_corpus_step(&evaluated)?;
+        let generated = kernel.export_corpus_step(&evaluated)?;
         write_corpus_candidate(&input, &output, &bytes, &generated)
     } else {
         std::fs::write(&output, kernel.to_step(&evaluated)?)
