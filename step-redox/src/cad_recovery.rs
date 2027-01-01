@@ -611,7 +611,7 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
 
     /// Material proposals share the same immutable analytic B-rep, in the
     /// model space and accuracy already established by the boundary proof.
-    fn reduced_solid(&self) -> Option<&crate::reduced_brep::ReducedSolid> {
+    pub(crate) fn reduced_solid(&self) -> Option<&crate::reduced_brep::ReducedSolid> {
         self.reduced
             .get_or_init(|| {
                 crate::reduced_brep::ReducedSolid::from_step(

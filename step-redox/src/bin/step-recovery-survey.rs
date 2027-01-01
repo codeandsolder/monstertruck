@@ -2,6 +2,7 @@
 //!
 //! Structural recovery and independently source-boundary-verified admission
 //! are counted separately, without inferring verification from recovery family.
+//! Set `STEP_REDOX_RECOVERY_TIMING=1` to emit section grouping and per-body recovery timing to stderr.
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod survey {
