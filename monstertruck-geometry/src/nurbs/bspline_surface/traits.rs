@@ -32,6 +32,17 @@ impl ParametricSurface3D for BsplineSurface<Point3> {
             [p.x, p.y, p.z].into_iter().all(f64::is_finite)
         })
     }
+
+    fn collapsed_boundary_parameter(
+        &self,
+        point: Point3,
+        hint: Point2,
+        tolerance: f64,
+    ) -> Option<Point2> {
+        super::super::iso_boundary::collapsed_bspline_boundary_parameter(
+            self, point, hint, tolerance,
+        )
+    }
 }
 
 impl<V> BoundedSurface for BsplineSurface<V>

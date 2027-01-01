@@ -1327,6 +1327,54 @@ mod numerical_projection_tests {
     }
 
     #[test]
+    fn nonrational_collapsed_boundary_recovers_singular_vertex_and_both_uv_representatives()
+    -> anyhow::Result<()> {
+        let knots = KnotVector::bezier_knot(1);
+        let pole = Point3::origin();
+        let a = Point3::new(1.0, 0.0, 0.0);
+        let b = Point3::new(1.0, 1.0, 0.0);
+        let surface =
+            BsplineSurface::new((knots.clone(), knots), vec![vec![pole, pole], vec![a, b]])?;
+        // A singular inverse has no unique UV. Model that refusal explicitly;
+        // the clamped-side proof must recover the incident representatives.
+        let sp = |_: &BsplineSurface<Point3>, point: Point3, _: Option<(f64, f64)>| {
+            if point == pole {
+                None
+            } else {
+                Some((1.0, point.y))
+            }
+        };
+        let projected = PolyBoundaryPiece::project_loop(
+            &surface,
+            &[a, pole, b],
+            &sp,
+            0,
+            Some((1.0, 0.0)),
+            1.0e-6,
+            "test",
+        )
+        .ok_or_else(|| anyhow::anyhow!("valid clamped singular loop failed"))?;
+        let expected = [
+            Point2::new(1.0, 0.0),
+            Point2::new(0.0, 0.0),
+            Point2::new(0.0, 1.0),
+            Point2::new(1.0, 1.0),
+            Point2::new(1.0, 0.0),
+        ];
+        assert_eq!(
+            projected.iter().map(|sample| sample.uv).collect::<Vec<_>>(),
+            expected
+        );
+        for sample in projected {
+            monstertruck_geometry::prelude::assert_near!(
+                surface.evaluate(sample.uv.x, sample.uv.y),
+                sample.point
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn projector_clamp_respects_native_uv_scale_and_rejects_invalid_periods() {
         let projection = PolyBoundaryPiece::normalize_axis;
         assert_eq!(
