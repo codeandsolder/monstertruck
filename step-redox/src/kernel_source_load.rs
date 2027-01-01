@@ -937,17 +937,15 @@ mod monstertruck_adapter {
             patches: &[KernelTopologyPatch],
         ) -> Result<Self::EditedSource> {
             let section = document
-                .exchange()
-                .data
-                .get(source.data_section)
+                .indexed_section(source.data_section)
                 .ok_or_else(|| {
                     anyhow::anyhow!(
                         "source solid references missing DATA section {}",
                         source.data_section
                     )
                 })?;
-            let index = step_p21::graph::build_index(&section.entities);
-            let section_source = StepSection::new(source.data_section, &section.entities, &index);
+            let section_source =
+                StepSection::new(source.data_section, section.entities, section.index);
             let actual_source = section_source
                 .entity(source.id)
                 .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
@@ -982,10 +980,9 @@ mod monstertruck_adapter {
             }
             let mut edited = MonstertruckEditedSource {
                 source,
-                recovery_tolerance_mm: crate::source_accuracy::source_recovery_tolerance_mm(
+                recovery_tolerance_mm: crate::source_accuracy::recovery_tolerance_for_units(
+                    section.units(),
                     source.id,
-                    &section.entities,
-                    &index,
                 ),
                 imported,
                 source_topology,

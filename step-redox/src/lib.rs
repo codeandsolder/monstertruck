@@ -9,6 +9,7 @@ pub use analysis::AnalysisSession;
 mod bezier_recovery;
 #[doc(hidden)]
 pub mod body_corpus;
+mod body_reuse;
 pub mod boundary_proof;
 mod brep;
 pub mod cad_ir;
