@@ -6377,15 +6377,17 @@ END-ISO-10303-21;
                         bail!("short planar fan edge");
                     };
                     // Keep the independently qualified multiply/subtract/add order.
-                    let by_cz = b.y * c.z;
-                    let bz_cy = b.z * c.y;
-                    let bz_cx = b.z * c.x;
-                    let bx_cz = b.x * c.z;
-                    let bx_cy = b.x * c.y;
-                    let by_cx = b.y * c.x;
-                    let x_term = a.x * (by_cz - bz_cy);
-                    let y_term = a.y * (bz_cx - bx_cz);
-                    let z_term = a.z * (bx_cy - by_cx);
+                    let products = [
+                        b.y * c.z,
+                        b.z * c.y,
+                        b.z * c.x,
+                        b.x * c.z,
+                        b.x * c.y,
+                        b.y * c.x,
+                    ];
+                    let x_term = a.x * (products[0] - products[1]);
+                    let y_term = a.y * (products[2] - products[3]);
+                    let z_term = a.z * (products[4] - products[5]);
                     six_volume += x_term + y_term + z_term;
                 }
             }
