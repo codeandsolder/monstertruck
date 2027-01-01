@@ -10,14 +10,14 @@ use crate::{
     kernel_source_load::KernelTopologyProvenance,
     kernel_topology::{
         PlannedTreatmentLayer, PlannedTreatmentTransaction, SourceTopologyEditor,
-        plan_treatment_layer, source_reduced_document,
+        plan_treatment_layer,
     },
 };
 
 #[cfg(test)]
 use crate::kernel_topology::source_reduced_solid;
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeSet;
+use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet};
 
 #[derive(Clone)]
 pub(super) struct ReplayLayer {
@@ -132,13 +132,59 @@ pub(super) enum TreatmentPolicy {
     PreserveSheetBends,
 }
 
+/// Immutable authored discovery is shared by the independent analytic and
+/// general replay modes and both treatment policies, never by edited bodies.
+pub(super) struct AuthoredAnalysis<'a> {
+    solid: Cow<'a, crate::reduced_brep::ReducedSolid>,
+    treatments: OnceCell<Vec<EdgeTreatmentEvidence>>,
+    bends: OnceCell<BTreeSet<u64>>,
+}
+
+impl<'a> AuthoredAnalysis<'a> {
+    pub(super) const fn new(solid: Cow<'a, crate::reduced_brep::ReducedSolid>) -> Self {
+        Self {
+            solid,
+            treatments: OnceCell::new(),
+            bends: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn bend_faces(&self) -> &BTreeSet<u64> {
+        self.bends
+            .get_or_init(|| crate::formed_sheet::retained_bend_faces(&self.solid))
+    }
+
+    fn evidence(&self, policy: TreatmentPolicy) -> Vec<EdgeTreatmentEvidence> {
+        let evidence = self.treatments.get_or_init(|| {
+            if std::env::var_os("STEP_REDOX_RECOVERY_TIMING").is_some() {
+                eprintln!(
+                    "recovery-authored-treatment-discovery solid={}",
+                    self.solid.solid_id()
+                );
+            }
+            detect_reduced_edge_treatments(&self.solid)
+        });
+        let bends =
+            matches!(policy, TreatmentPolicy::PreserveSheetBends).then(|| self.bend_faces());
+        select_policy_evidence(evidence.clone(), bends)
+    }
+}
+
 fn inverse_treatment_evidence(
     solid: &crate::reduced_brep::ReducedSolid,
     policy: TreatmentPolicy,
 ) -> Vec<EdgeTreatmentEvidence> {
-    let mut evidence = detect_reduced_edge_treatments(solid);
-    if matches!(policy, TreatmentPolicy::PreserveSheetBends) {
-        let bends = crate::formed_sheet::retained_bend_faces(solid);
+    let evidence = detect_reduced_edge_treatments(solid);
+    let bends = matches!(policy, TreatmentPolicy::PreserveSheetBends)
+        .then(|| crate::formed_sheet::retained_bend_faces(solid));
+    select_policy_evidence(evidence, bends.as_ref())
+}
+
+fn select_policy_evidence(
+    mut evidence: Vec<EdgeTreatmentEvidence>,
+    bends: Option<&BTreeSet<u64>>,
+) -> Vec<EdgeTreatmentEvidence> {
+    if let Some(bends) = bends {
         evidence.retain(|item| !bends.contains(&item.treatment_face_id));
     }
     select_replayable_treatments(evidence)
@@ -147,6 +193,19 @@ fn inverse_treatment_evidence(
 /// Use authored first-layer evidence when available, but independently
 /// discover treatments on the kernel-owned solid even if that pass
 /// produced no viable transaction.
+pub(super) fn peel_with_authored<K: SourceTopologyEditor>(
+    kernel: &K,
+    document: &K::Document,
+    source: SourceEntity,
+    provenance: &KernelTopologyProvenance,
+    authored: Option<&AuthoredAnalysis<'_>>,
+    policy: TreatmentPolicy,
+) -> Result<PeelOutcome<K::EditedSource>> {
+    let edited = kernel.edit_source_topology(document, source, &[])?;
+    peel_loaded(kernel, edited, source, provenance, authored, policy)
+}
+
+#[cfg(test)]
 pub(super) fn peel<K: SourceTopologyEditor>(
     kernel: &K,
     document: &K::Document,
@@ -154,9 +213,17 @@ pub(super) fn peel<K: SourceTopologyEditor>(
     provenance: &KernelTopologyProvenance,
     policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
-    let reduced = source_reduced_document(kernel, document, source).ok();
-    let edited = kernel.edit_source_topology(document, source, &[])?;
-    peel_loaded(kernel, edited, source, provenance, reduced.as_ref(), policy)
+    let authored = crate::kernel_topology::source_reduced_document(kernel, document, source)
+        .ok()
+        .map(|solid| AuthoredAnalysis::new(Cow::Owned(solid)));
+    peel_with_authored(
+        kernel,
+        document,
+        source,
+        provenance,
+        authored.as_ref(),
+        policy,
+    )
 }
 
 fn peel_loaded<K: SourceTopologyEditor>(
@@ -164,15 +231,16 @@ fn peel_loaded<K: SourceTopologyEditor>(
     mut edited: K::EditedSource,
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
-    authored: Option<&crate::reduced_brep::ReducedSolid>,
+    authored: Option<&AuthoredAnalysis<'_>>,
     policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
     let mut layers = Vec::new();
     let mut authored_stop = None;
-    if let Some(reduced) = authored {
-        let initial = inverse_treatment_evidence(reduced, policy);
-        let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
-            .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
+    if let Some(authored) = authored {
+        let initial = authored.evidence(policy);
+        let first =
+            plan_treatment_layer(&authored.solid, source.data_section, &initial, provenance)
+                .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
         match first {
             Ok(Some(layer)) => layers.push(layer),
             Ok(None) => {}
@@ -259,6 +327,43 @@ mod tests {
         cad_recovery::test_source::SourceFixture,
         kernel_source_load::SourceStepLoadInspector,
     };
+
+    #[test]
+    fn immutable_authored_analysis_matches_independent_treatment_policies() -> Result<()> {
+        let kernel = MonstertruckKernel::project_standard();
+        let fixture = SourceFixture::from_bytes(
+            &kernel,
+            include_bytes!("../../validation/fixtures/synthetic_formed_sheet_tab.step"),
+        )?;
+        let reduced = source_reduced_solid(fixture.document.as_ref(), fixture.loaded.source)?;
+        let analysis = AuthoredAnalysis::new(Cow::Borrowed(&reduced));
+        assert!(analysis.treatments.get().is_none());
+        assert!(analysis.bends.get().is_none());
+        let ordinary = analysis.evidence(TreatmentPolicy::All);
+        assert_eq!(
+            ordinary,
+            inverse_treatment_evidence(&reduced, TreatmentPolicy::All)
+        );
+        let discovery = analysis
+            .treatments
+            .get()
+            .context("missing stored treatment discovery")?;
+        let preserved = analysis.evidence(TreatmentPolicy::PreserveSheetBends);
+        assert_eq!(
+            preserved,
+            inverse_treatment_evidence(&reduced, TreatmentPolicy::PreserveSheetBends)
+        );
+        assert!(!analysis.bend_faces().is_empty());
+        assert_eq!(analysis.evidence(TreatmentPolicy::All), ordinary);
+        assert!(std::ptr::eq(
+            discovery,
+            analysis
+                .treatments
+                .get()
+                .context("missing retained discovery")?
+        ));
+        Ok(())
+    }
 
     #[test]
     fn native_miter_and_sphere_rounds_roundtrip_one_network() -> Result<()> {

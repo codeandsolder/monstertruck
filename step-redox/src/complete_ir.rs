@@ -30,8 +30,8 @@ use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{borrow::Cow, cell::OnceCell};
 use step_p21::ast::{EntityInstance, Exchange};
 use step_p21::graph::{EntityOverlay, EntityRecords};
 
@@ -956,6 +956,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
 ) -> Vec<KernelRecoveryFailure> {
     let source = initial.source;
     let mut failures = Vec::new();
+    let authored = OnceCell::new();
     let modes = if initial.proof.is_some() && kernel.supports_analytic_replay() {
         &[ReplayMode::AnalyticOnly, ReplayMode::General][..]
     } else {
@@ -979,8 +980,13 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
         if !recovery.has_constructive_recovery(source, initial.proof.is_some()) {
-            let candidate =
-                recover_kernel_topology_normalized_fragment(document, &target, source_load, kernel);
+            let candidate = recover_kernel_topology_normalized_fragment(
+                document,
+                &target,
+                source_load,
+                kernel,
+                &authored,
+            );
             failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
         }
     }
@@ -1148,6 +1154,18 @@ fn prepare_native_boundary_pass<K: CadKernel>(
     pass_index: usize,
     kernel: &K,
 ) -> Result<Option<NativeBoundaryPass>> {
+    // A planar feature always requires a host with multiple authored face
+    // bounds. Prove the topological negative before scanning any unrelated
+    // representation or constructing a full section unit map.
+    if !crate::planar_features::may_have_boundary_feature_host(source.id, entities, index) {
+        if std::env::var_os("STEP_REDOX_RECOVERY_TIMING").is_some() {
+            eprintln!(
+                "recovery-boundary-host-skip section={} solid={}",
+                source.data_section, source.id
+            );
+        }
+        return Ok(None);
+    }
     let targets = LocalRecoveryTargets::from_solids(&BTreeSet::from([source.id]), entities, index)?;
     if targets.is_empty() {
         return Ok(None);
@@ -1295,19 +1313,37 @@ fn finish_native_boundary_feature_replay<
 }
 
 fn recover_kernel_topology_normalized_fragment<
+    'a,
     K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor,
 >(
     document: &K::Document,
-    target: &native_peels::ReplayTarget<'_, '_, K>,
+    target: &native_peels::ReplayTarget<'a, '_, K>,
     source_load: &KernelSourceLoadEvidence,
     kernel: &K,
+    shared: &OnceCell<Option<treatment_layers::AuthoredAnalysis<'a>>>,
 ) -> Result<Option<KernelRecoveryCandidate>> {
     use treatment_layers::TreatmentPolicy::{All, PreserveSheetBends};
+    // A source proof and treatment discovery consume exactly the same
+    // immutable authored reduced solid, with the same physical accuracy.
+    let authored = shared
+        .get_or_init(|| {
+            let reduced = target.proof.map_or_else(
+                || {
+                    crate::kernel_topology::source_reduced_document(kernel, document, target.source)
+                        .ok()
+                        .map(Cow::Owned)
+                },
+                |proof| proof.reduced_solid().map(Cow::Borrowed),
+            );
+            reduced.map(treatment_layers::AuthoredAnalysis::new)
+        })
+        .as_ref();
     let ordinary = recover_kernel_topology_normalized_fragment_with_policy(
         document,
         target,
         source_load,
         kernel,
+        authored,
         All,
     );
     // A bend and a fillet can share the same local surface geometry. Do not
@@ -1316,15 +1352,17 @@ fn recover_kernel_topology_normalized_fragment<
     if target.proof.is_none() || matches!(&ordinary, Ok(Some(_))) {
         return ordinary;
     }
-    let has_bends =
-        crate::kernel_topology::source_reduced_document(kernel, document, target.source)
-            .map(|solid| !crate::formed_sheet::retained_bend_faces(&solid).is_empty())
-            .or_else(|_| {
+    let has_bends = authored.map_or_else(
+        || {
+            let native = || {
                 let edited = kernel.edit_source_topology(document, target.source, &[])?;
                 let solid = kernel.edited_source_reduced_brep(&edited)?;
                 Ok::<_, anyhow::Error>(!crate::formed_sheet::retained_bend_faces(&solid).is_empty())
-            })
-            .unwrap_or(false);
+            };
+            native().unwrap_or(false)
+        },
+        |analysis| !analysis.bend_faces().is_empty(),
+    );
     if !has_bends {
         return ordinary;
     }
@@ -1333,6 +1371,7 @@ fn recover_kernel_topology_normalized_fragment<
         target,
         source_load,
         kernel,
+        authored,
         PreserveSheetBends,
     ) {
         Ok(Some(candidate)) => Ok(Some(candidate)),
@@ -1354,6 +1393,7 @@ fn recover_kernel_topology_normalized_fragment_with_policy<
     target: &native_peels::ReplayTarget<'_, '_, K>,
     source_load: &KernelSourceLoadEvidence,
     kernel: &K,
+    authored: Option<&treatment_layers::AuthoredAnalysis<'_>>,
     policy: treatment_layers::TreatmentPolicy,
 ) -> Result<Option<KernelRecoveryCandidate>> {
     let source = target.source;
@@ -1376,8 +1416,15 @@ fn recover_kernel_topology_normalized_fragment_with_policy<
         mut edited,
         layers,
         stop,
-    } = treatment_layers::peel(kernel, document, source, &provenance, policy)
-        .context("peel dependency-ordered native edge treatments")?;
+    } = treatment_layers::peel_with_authored(
+        kernel,
+        document,
+        source,
+        &provenance,
+        authored,
+        policy,
+    )
+    .context("peel dependency-ordered native edge treatments")?;
     if kernel.inspect_edited_source(&edited)?.faces == 0 {
         return Ok(None);
     }
@@ -7786,6 +7833,7 @@ END-ISO-10303-21;
             },
             &source_load,
             &kernel,
+            &OnceCell::new(),
         )?
         .context("native normalization did not recover the partitioned solid")?;
         assert!(matches!(

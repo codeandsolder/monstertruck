@@ -1332,6 +1332,60 @@ pub fn apply_boundary_feature_peel_plan(
     Ok(())
 }
 
+/// A complete single-bound outer shell cannot contain a planar feature
+/// interface: the detector requires at least two authored loops on a host.
+/// Unknown or malformed topology conservatively retains the full search.
+pub fn may_have_boundary_feature_host(
+    solid_id: u64,
+    entities: &(impl EntityRecords + ?Sized),
+    index: &HashMap<u64, usize>,
+) -> bool {
+    let Ok(faces) = crate::brep::strict_closed_shell_faces(solid_id, entities, index) else {
+        return true;
+    };
+    !faces.into_iter().all(|face| {
+        let Some(bounds) = ref_list_param(face, 1, entities, index) else {
+            return false;
+        };
+        let [bound] = bounds.as_slice() else {
+            return false;
+        };
+        let Some(record) = indexed_entity(*bound, entities, index).and_then(simple_record) else {
+            return false;
+        };
+        if !matches!(record.name.as_str(), "FACE_BOUND" | "FACE_OUTER_BOUND") {
+            return false;
+        }
+        let Parameter::List(parameters) = &record.parameter else {
+            return false;
+        };
+        let [
+            Parameter::String(_),
+            loop_ref,
+            Parameter::Enumeration(sense),
+        ] = parameters.as_slice()
+        else {
+            return false;
+        };
+        if !matches!(sense.as_str(), "T" | "F") {
+            return false;
+        }
+        let Some(loop_id) = entity_ref_value(loop_ref) else {
+            return false;
+        };
+        indexed_entity(loop_id, entities, index)
+            .and_then(simple_record)
+            .is_some_and(|record| record.name == "EDGE_LOOP")
+            && ref_list_param(loop_id, 1, entities, index).is_some_and(|edges| {
+                !edges.is_empty() && edges.iter().all(|id| index.contains_key(id))
+            })
+            && face_surface(face, entities, index)
+                .is_some_and(|surface| index.contains_key(&surface))
+            && face_sense(face, entities, index)
+                .is_some_and(|sense| matches!(sense.as_str(), "T" | "F"))
+    })
+}
+
 pub fn diagnose_boundary_features(
     entities: &(impl EntityRecords + ?Sized),
 ) -> BoundaryFeatureDiagnostics {
@@ -2309,6 +2363,49 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn single_bound_shell_preflight_retains_unknown_and_feature_hosts() -> Result<()> {
+        use monstertruck_io::step::load::ParsedStepSource;
+        let exchange = ParsedStepSource::parse(include_bytes!(
+            "../validation/fixtures/native_body_corpus_box.step"
+        ))?
+        .exchange;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let solids = crate::brep::manifold_solid_ids(entities);
+        let [solid] = solids.as_slice() else {
+            anyhow::bail!("box fixture must have one authored solid");
+        };
+        let solid = *solid;
+        assert!(!may_have_boundary_feature_host(solid, entities, &index));
+        assert!(diagnose_boundary_features(entities).families.is_empty());
+        let face = crate::brep::strict_closed_shell_faces(solid, entities, &index)
+            .map_err(anyhow::Error::msg)?[0];
+        let bound = ref_list_param(face, 1, entities, &index)
+            .ok_or_else(|| anyhow::anyhow!("missing face bound"))?[0];
+        let mut malformed = entities.clone();
+        malformed.retain(|entity| entity_id(entity) != bound);
+        assert!(may_have_boundary_feature_host(
+            solid,
+            &malformed,
+            &build_index(&malformed)
+        ));
+        let exchange = ParsedStepSource::parse(include_bytes!(
+            "../validation/fixtures/boundary_boss_extrusion.step"
+        ))?
+        .exchange;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let solids = crate::brep::manifold_solid_ids(entities);
+        assert!(
+            solids
+                .iter()
+                .any(|&solid| may_have_boundary_feature_host(solid, entities, &index))
+        );
+        assert!(!diagnose_boundary_features(entities).families.is_empty());
         Ok(())
     }
 
