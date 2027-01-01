@@ -126,10 +126,35 @@ fn detect(
     {
         return None;
     }
+    let profile_curves = triangular_meridian(
+        apex_station,
+        cap_station,
+        witness.circle.radius_mm,
+        tolerance_mm,
+    )?
+    .into_recovered();
+    Some(RecoveredSolidRevolution {
+        solid_id,
+        face_ids: ids,
+        profile_curves,
+        axis_origin_mm,
+        axis_direction,
+        radial_direction: radial_basis(axis_direction)?,
+        max_residual_mm,
+        source_tolerance_mm: tolerance_mm,
+    })
+}
+
+fn triangular_meridian(
+    apex_station: f64,
+    cap_station: f64,
+    radius_mm: f64,
+    tolerance_mm: f64,
+) -> Option<MeridianProfile> {
     let apex = [0.0, apex_station];
-    let rim = [witness.circle.radius_mm, cap_station];
+    let rim = [radius_mm, cap_station];
     let cap_center = [0.0, cap_station];
-    let profile_curves = MeridianProfile::from_lines(
+    MeridianProfile::from_lines(
         [
             MeridianLine {
                 start: apex,
@@ -145,18 +170,7 @@ fn detect(
             },
         ],
         tolerance_mm,
-    )?
-    .into_recovered();
-    Some(RecoveredSolidRevolution {
-        solid_id,
-        face_ids: ids,
-        profile_curves,
-        axis_origin_mm,
-        axis_direction,
-        radial_direction: radial_basis(axis_direction)?,
-        max_residual_mm,
-        source_tolerance_mm: tolerance_mm,
-    })
+    )
 }
 
 const fn effective_forward(edge: &OrientedEdgeUse, bound_orientation: bool) -> bool {

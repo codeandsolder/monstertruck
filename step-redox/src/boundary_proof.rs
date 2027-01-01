@@ -613,6 +613,36 @@ const fn effective_coedge_forward(edge: &brep::OrientedEdgeUse, bound_orientatio
     (edge.parameter_forward == edge.curve_same_sense) == bound_orientation
 }
 
+fn proof_face_loops(
+    face_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    cells: &mut BoundaryProofContext,
+    support: &OrientedSupportKey,
+) -> Result<Vec<brep::FaceLoop>, String> {
+    if let Some(loops) = brep::face_loops(face_id, entities, index, cells.space()) {
+        return Ok(loops);
+    }
+    if !matches!(support, OrientedSupportKey::Cone { .. }) {
+        return Err(format!("face #{face_id} has unsupported boundary topology"));
+    }
+    // A certified point apex is part of the bounded cone carrier, not
+    // a physical edge. Preserve the independent carrier fit and
+    // continue proving the complete authored circular coedge graph.
+    let witness = brep::point_apex_cone_face(
+        face_id,
+        entities,
+        index,
+        cells.space(),
+        cells.tolerance_mm(),
+    )
+    .ok_or_else(|| format!("face #{face_id} has unsupported boundary topology"))?;
+    cells
+        .support_with_fit(support.clone(), witness.max_residual_mm)
+        .ok_or_else(|| format!("face #{face_id} has invalid point apex fit"))?;
+    Ok(vec![witness.rim])
+}
+
 fn collect_boundary_graph(
     solid_id: u64,
     face_ids: &[u64],
@@ -646,28 +676,7 @@ fn collect_boundary_graph(
             .cloned()
             .or(support)
             .ok_or_else(|| format!("face #{face_id} has no supported oriented analytic carrier"))?;
-        let loops = if let Some(loops) = brep::face_loops(face_id, entities, index, cells.space()) {
-            loops
-        } else {
-            if !matches!(&support, OrientedSupportKey::Cone { .. }) {
-                return Err(format!("face #{face_id} has unsupported boundary topology"));
-            }
-            // A certified point apex is part of the bounded cone carrier, not
-            // a physical edge. Preserve the independent carrier fit and
-            // continue proving the complete authored circular coedge graph.
-            let witness = brep::point_apex_cone_face(
-                face_id,
-                entities,
-                index,
-                cells.space(),
-                cells.tolerance_mm(),
-            )
-            .ok_or_else(|| format!("face #{face_id} has unsupported boundary topology"))?;
-            cells
-                .support_with_fit(support.clone(), witness.max_residual_mm)
-                .ok_or_else(|| format!("face #{face_id} has invalid point apex fit"))?;
-            vec![witness.rim]
-        };
+        let loops = proof_face_loops(face_id, entities, index, cells, &support)?;
         if loops.is_empty() {
             return Err(format!("face #{face_id} has no boundary loops"));
         }
