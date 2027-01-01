@@ -50,26 +50,26 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Resolve Monstertruck compiler
         id: monstertruck-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@f1bc23b753a991b48c2a8131eadd721193a83281 # main
       - name: Resolve Yarugc compiler
         id: yarugc-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@f1bc23b753a991b48c2a8131eadd721193a83281 # main
         with:
           repository-path: target/recovery-preview-deps/yarugc
       - name: Install Monstertruck compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@f1bc23b753a991b48c2a8131eadd721193a83281 # main
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
           components: clippy,rustfmt
       - name: Install Yarugc compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@f1bc23b753a991b48c2a8131eadd721193a83281 # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
           components: clippy,rustfmt
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@f1bc23b753a991b48c2a8131eadd721193a83281 # main
         with:
           rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           cache-scope: recovery-preview-website
@@ -133,7 +133,7 @@ jobs:
         run: bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@58c8625c2f2b94537a1adc92e31505f4132bf5c2 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@f1bc23b753a991b48c2a8131eadd721193a83281 # main
       - name: Upload static site
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
