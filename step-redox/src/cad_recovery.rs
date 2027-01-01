@@ -24,7 +24,7 @@ mod cap_separation;
 mod channel_round_ends;
 pub(crate) mod clipped_coaxial;
 pub(crate) mod multi_axis_sheet;
-mod proposal_extent;
+pub(crate) mod proposal_extent;
 mod screw_groove;
 pub(crate) mod sectional;
 pub(crate) mod sheet_patch_assembly;
