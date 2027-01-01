@@ -19,7 +19,7 @@ use step_p21::ast::Parameter;
 use step_p21::graph::{EntityRecords, indexed_entity, simple_record};
 use step_schema_cad::{CAD_WIRE, ap214e3::automotive_design::attributes::connected_face_set};
 
-pub(crate) fn detect_point_apex_solid_revolutions(
+pub fn detect_point_apex_solid_revolutions(
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,

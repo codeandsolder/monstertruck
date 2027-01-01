@@ -1,4 +1,5 @@
 use crate::boundary_proof::compare_analytic_boundaries;
+use crate::solid_revolutions::RecoveredSolidRevolution;
 use monstertruck_io::step::load::ParsedStepSource;
 
 const FULL: &str = include_str!("../../../validation/fixtures/native_point_apex_cone_full.step");
@@ -88,7 +89,10 @@ fn point_apex_cone_refuses_unproven_point_and_ring_variants() -> anyhow::Result<
     ] {
         let changed = SPLIT.replace(old, new);
         assert_ne!(changed, SPLIT);
-        assert!(crate::detect_solid_revolutions_bytes(changed.as_bytes())?.is_empty());
+        assert_eq!(
+            crate::detect_solid_revolutions_bytes(changed.as_bytes())?,
+            Vec::<RecoveredSolidRevolution>::new()
+        );
         assert!(!equivalent(FULL, &changed)?);
     }
     Ok(())

@@ -17,7 +17,7 @@ use step_schema_cad::{
 
 /// A complete circular rim and an independently authored point bound at its
 /// cone's singularity. Both are proved from the original STEP entities.
-pub(crate) struct PointApexConeFace {
+pub struct PointApexConeFace {
     pub(crate) rim: FaceLoop,
     pub(crate) apex_mm: [f64; 3],
     pub(crate) cone: ConeSupport,
@@ -28,7 +28,7 @@ pub(crate) struct PointApexConeFace {
 /// Decode only a literal conical face with exactly one outer edge loop and
 /// one non-outer vertex loop. No empty edge uses or synthetic vertices are
 /// introduced; all other bound types remain unsupported.
-pub(crate) fn point_apex_cone_face(
+pub fn point_apex_cone_face(
     face_id: u64,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
@@ -112,7 +112,7 @@ pub(crate) fn point_apex_cone_face(
     let max_residual_mm = distance(apex_mm, support_apex)
         .max(norm(sub(offset, mul(axis, height))))
         .max(norm(cross(circle.normal, axis)) * circle.radius_mm)
-        .max((circle.radius_mm - height * slope).abs())
+        .max(height.mul_add(-slope, circle.radius_mm).abs())
         .max(ring_fit);
     (height > budget && max_residual_mm.is_finite() && max_residual_mm <= budget).then_some(
         PointApexConeFace {
