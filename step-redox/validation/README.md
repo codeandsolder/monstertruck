@@ -245,3 +245,25 @@ edge/vertex positions: the 32.6 pm endpoint mismatch deliberately separates
 10 pm refusal from 100 pm acceptance; the midpoint departures from the
 cylinder are 175–196 nm across the four authored parameter spans. The two
 models are generated from the same rational equations, not fitted to a repair.
+
+### Explicit generated-corpus headers
+
+For repeat verification of generated single-body candidates, opt in to:
+
+```sh
+step-cad-rebuild --corpus-deterministic-header INPUT.step FRESH_OUTPUT.step
+```
+
+This changes only the generated `FILE_NAME` timestamp to the fixed synthetic
+value `1970-01-01 00:00:00`. The output path must be new; ordinary generation
+without this flag retains its current UTC timestamp and existing behavior.
+A successful opt-in invocation emits a JSON export receipt with the actual
+UTC header-generation time and exact input/output SHA-256 digests and sizes.
+The placeholder is not the actual generation time.
+
+The corpus runner must bind this mode and receipt to the exact generator
+executable and normal kernel/settings identity, then verify the byte digests.
+Reuse remains based on the complete unmodified candidate file and the exact
+validator identity. Do not normalize headers for comparison/cache admission,
+rewrite original inputs or frozen outputs, or reinterpret previous receipts
+under the deterministic-header contract.

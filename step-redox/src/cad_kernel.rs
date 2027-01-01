@@ -588,6 +588,18 @@ pub mod monstertruck {
         Ok(exported)
     }
 
+    /// Synthetic STEP header time reserved for explicitly generated corpus candidates.
+    pub const CORPUS_STEP_HEADER_TIMESTAMP: &str = "1970-01-01 00:00:00";
+
+    /// Detached corpus export and its actual UTC header-generation time.
+    #[derive(Debug)]
+    pub struct CorpusStepExport {
+        /// Full STEP text; its generated header time is the fixed corpus placeholder.
+        pub text: String,
+        /// Actual wall time at construction of the header, kept outside the STEP data.
+        pub generated_at_utc: String,
+    }
+
     /// Native evaluated shape; generic CAD clients retain the opaque backend boundary.
     pub struct EvaluatedShape {
         solid: Solid,
@@ -610,7 +622,7 @@ pub mod monstertruck {
             &self,
             evaluated: &EvaluatedShape,
         ) -> Result<(String, save::StepModelEntityIds)> {
-            self.export_step(evaluated, |model| {
+            self.export_step(evaluated, false, |model| {
                 let layout = model.topology_entity_ids();
                 ensure!(
                     layout.shells.len() == evaluated.solid.boundaries().len()
@@ -623,6 +635,20 @@ pub mod monstertruck {
                 );
                 Ok(layout)
             })
+            .map(|(text, layout, _)| (text, layout))
+        }
+
+        /// Export a generated corpus candidate with a stable header timestamp.
+        /// Ordinary user-facing exports and internal boundary proofs use the actual UTC time.
+        ///
+        /// # Errors
+        /// Returns an error when the evaluated trim cannot be exported.
+        pub fn to_corpus_step(&self, evaluated: &EvaluatedShape) -> Result<CorpusStepExport> {
+            let (text, (), generated_at) = self.export_step(evaluated, true, |_| Ok(()))?;
+            Ok(CorpusStepExport {
+                text,
+                generated_at_utc: generated_at.context("missing corpus header generation time")?,
+            })
         }
 
         // Ordinary candidate boundary proofs need text, not an allocated
@@ -630,21 +656,22 @@ pub mod monstertruck {
         fn export_step<T>(
             &self,
             evaluated: &EvaluatedShape,
+            corpus_header: bool,
             inspect: impl FnOnce(&save::StepModel<'_, Point3, Curve, Surface>) -> Result<T>,
-        ) -> Result<(String, T)> {
+        ) -> Result<(String, T, Option<String>)> {
             let export_solid = step_export_solid(&evaluated.solid, self.policy)?;
             let compressed = export_solid.compress();
             let model = save::StepModel::from(&compressed);
             let evidence = inspect(&model)?;
-            let text = CompleteStepDisplay::new(
-                model,
-                save::StepHeaderDescriptor {
-                    organization_system: "step-redox Monstertruck backend".into(),
-                    ..Default::default()
-                },
-            )
-            .to_string();
-            Ok((text, evidence))
+            let mut header = save::StepHeaderDescriptor {
+                organization_system: "step-redox Monstertruck backend".into(),
+                ..Default::default()
+            };
+            let generated_at = corpus_header.then(|| {
+                std::mem::replace(&mut header.time_stamp, CORPUS_STEP_HEADER_TIMESTAMP.into())
+            });
+            let text = CompleteStepDisplay::new(model, header).to_string();
+            Ok((text, evidence, generated_at))
         }
     }
 
@@ -2056,8 +2083,8 @@ pub mod monstertruck {
         fn supports_step_export(&self) -> bool { true }
 
         fn to_step(&self, evaluated: &Self::Evaluated) -> Result<String> {
-            self.export_step(evaluated, |_| Ok(()))
-                .map(|(text, ())| text)
+            self.export_step(evaluated, false, |_| Ok(()))
+                .map(|(text, (), _)| text)
         }
     }
 
@@ -2070,6 +2097,39 @@ pub mod monstertruck {
         use super::*;
         use monstertruck_io::step::load::StepModelSpace;
         use monstertruck_modeling::{Curve2D, Line, ParameterCurve, Plane, Point2};
+
+        #[test]
+        fn corpus_generated_header_is_explicit_and_does_not_change_step_data() -> Result<()> {
+            let kernel = MonstertruckKernel::project_standard();
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Primitive(Primitive::Box { size_mm: [2.0; 3] }));
+            model.add_root(root)?;
+            let evaluated = kernel.evaluate(&model, root)?;
+            let a = kernel.to_corpus_step(&evaluated)?;
+            let b = kernel.to_corpus_step(&evaluated)?;
+            let default = kernel.to_step(&evaluated)?;
+            assert_eq!(a.text, b.text);
+            assert!(a.text.contains(CORPUS_STEP_HEADER_TIMESTAMP));
+            assert_ne!(a.generated_at_utc, CORPUS_STEP_HEADER_TIMESTAMP);
+            assert_ne!(b.generated_at_utc, CORPUS_STEP_HEADER_TIMESTAMP);
+            let (default_header, default_data) =
+                default.split_once("\nDATA;").context("missing default STEP DATA")?;
+            let (_, generated_data) =
+                a.text.split_once("\nDATA;").context("missing corpus STEP DATA")?;
+            assert!(!default_header.contains(CORPUS_STEP_HEADER_TIMESTAMP));
+            assert_eq!(default_data, generated_data);
+
+            // A real geometry edit must change the bytes in the corpus mode.
+            let mut changed = CadModel::new();
+            let changed_root =
+                changed.add_node(CadNode::Primitive(Primitive::Box { size_mm: [3.0; 3] }));
+            changed.add_root(changed_root)?;
+            let changed = kernel.to_corpus_step(&kernel.evaluate(&changed, changed_root)?)?;
+            let (_, changed_data) =
+                changed.text.split_once("\nDATA;").context("missing changed STEP DATA")?;
+            assert_ne!(generated_data, changed_data);
+            Ok(())
+        }
 
         #[test]
         fn evaluated_prefix_can_be_replayed_but_not_substituted_for_changed_geometry() -> Result<()>
