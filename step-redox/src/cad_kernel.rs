@@ -2112,10 +2112,13 @@ pub mod monstertruck {
             assert!(a.text.contains(CORPUS_STEP_HEADER_TIMESTAMP));
             assert_ne!(a.generated_at_utc, CORPUS_STEP_HEADER_TIMESTAMP);
             assert_ne!(b.generated_at_utc, CORPUS_STEP_HEADER_TIMESTAMP);
-            let (default_header, default_data) =
-                default.split_once("\nDATA;").context("missing default STEP DATA")?;
-            let (_, generated_data) =
-                a.text.split_once("\nDATA;").context("missing corpus STEP DATA")?;
+            let (default_header, default_data) = default
+                .split_once("\nDATA;")
+                .context("missing default STEP DATA")?;
+            let (_, generated_data) = a
+                .text
+                .split_once("\nDATA;")
+                .context("missing corpus STEP DATA")?;
             assert!(!default_header.contains(CORPUS_STEP_HEADER_TIMESTAMP));
             assert_eq!(default_data, generated_data);
 
@@ -2125,8 +2128,10 @@ pub mod monstertruck {
                 changed.add_node(CadNode::Primitive(Primitive::Box { size_mm: [3.0; 3] }));
             changed.add_root(changed_root)?;
             let changed = kernel.to_corpus_step(&kernel.evaluate(&changed, changed_root)?)?;
-            let (_, changed_data) =
-                changed.text.split_once("\nDATA;").context("missing changed STEP DATA")?;
+            let (_, changed_data) = changed
+                .text
+                .split_once("\nDATA;")
+                .context("missing changed STEP DATA")?;
             assert_ne!(generated_data, changed_data);
             Ok(())
         }
