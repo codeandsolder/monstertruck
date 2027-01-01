@@ -105,6 +105,8 @@ pub struct Comparison {
     pub alignment_translation_mm: [f64; 3],
     checks: Vec<Check>,
     pub metrics_pass: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solid_pairing: Option<SolidPairingDiagnostic>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) deferred_checks: Vec<&'static str>,
 }
@@ -154,6 +156,24 @@ impl Match {
             + self.volume * 1e4
             + self.area * 1e4
     }
+}
+
+#[derive(Debug, Serialize)]
+struct SolidPairDiagnostic {
+    reference_index: usize,
+    candidate_index: usize,
+    topology_same: bool,
+    center_abs_mm: f64,
+    bbox_extent_abs_mm: f64,
+    volume_rel: f64,
+    area_rel: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct SolidPairingDiagnostic {
+    method: &'static str,
+    note: &'static str,
+    pairs: Vec<SolidPairDiagnostic>,
 }
 
 fn append_measures(
@@ -216,7 +236,7 @@ fn solid_checks(
     shift: [f64; 3],
     t: &Thresholds,
     checks: &mut Vec<Check>,
-) -> Result<()> {
+) -> Result<Option<SolidPairingDiagnostic>> {
     if !t.solid_topology_exact
         && [
             t.solid_center_abs_mm,
@@ -227,7 +247,7 @@ fn solid_checks(
         .iter()
         .all(Option::is_none)
     {
-        return Ok(());
+        return Ok(None);
     }
     if reference.len() != candidate.len() {
         checks.push(Check::exact(
@@ -235,17 +255,28 @@ fn solid_checks(
             u32::try_from(reference.len())?,
             u32::try_from(candidate.len())?,
         ));
-        return Ok(());
+        return Ok(None);
     }
     let (mut center, mut extent, mut volume, mut area) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     let mut mismatches = 0_i64;
-    for (_, best) in match_solids(reference, candidate, shift)? {
+    let mut pairs = Vec::with_capacity(reference.len());
+    for (reference_index, best) in match_solids(reference, candidate, shift)? {
         mismatches += i64::from(!best.topology_same);
         center = center.max(best.center);
         extent = extent.max(best.extent);
         volume = volume.max(best.volume);
         area = area.max(best.area);
+        pairs.push(SolidPairDiagnostic {
+            reference_index,
+            candidate_index: best.index,
+            topology_same: best.topology_same,
+            center_abs_mm: best.center,
+            bbox_extent_abs_mm: best.extent,
+            volume_rel: best.volume,
+            area_rel: best.area,
+        });
     }
+    pairs.sort_by_key(|pair| pair.reference_index);
     if t.solid_topology_exact {
         checks.push(Check::count(
             "solid_topology_mismatches",
@@ -267,7 +298,12 @@ fn solid_checks(
             ("solid_volume_rel", volume, t.solid_volume_rel, ""),
             ("solid_area_rel", area, t.solid_area_rel, ""),
         ],
-    )
+    )?;
+    Ok(Some(SolidPairingDiagnostic {
+        method: "existing deterministic greedy geometry-metric pairing",
+        note: "diagnostic only; not proof of material identity or correspondence",
+        pairs,
+    }))
 }
 
 pub fn compare(
@@ -381,7 +417,7 @@ pub fn compare(
             ("inertia_rel", inertia_delta, t.inertia_rel, ""),
         ],
     )?;
-    solid_checks(
+    let solid_pairing = solid_checks(
         &reference.solid_inventory,
         &candidate.solid_inventory,
         shift,
@@ -405,6 +441,7 @@ pub fn compare(
         alignment_translation_mm: shift,
         deferred_checks,
         metrics_pass: checks.iter().all(|check| check.pass),
+        solid_pairing,
         checks,
     })
 }
