@@ -14,6 +14,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 use step_p21::graph::build_index;
 
+mod point_apex;
+pub(crate) use point_apex::detect_point_apex_solid_revolutions;
+
 mod profile_graph;
 use profile_graph::{
     between, push_unique_segment, segment_radius_at_axial, selected_faces_connected,
@@ -479,6 +482,9 @@ pub(crate) fn detect_solid_revolutions_with_units(
     let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
         .filter_map(|solid| detect_solid_revolution_from_reduced(&solid))
         .collect::<Vec<_>>();
+    out.extend(detect_point_apex_solid_revolutions(
+        entities, index, units, solid_ids,
+    ));
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }

@@ -28,6 +28,9 @@ use step_schema_cad::{
     },
 };
 
+mod point_apex;
+pub use point_apex::point_apex_cone_face;
+
 const DIRECTION_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
