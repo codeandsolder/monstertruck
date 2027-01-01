@@ -227,3 +227,33 @@ edge onto two incident faces. The separate projected measurement and each
 face's incidence/closure residual remain available. This is one documented
 closed-boundary interpretation of inexact STEP geometry, not a claim that
 the original carriers and trims were mathematically exact.
+
+### Optional long-lived analysis stream
+
+`analyze-stream` is an opt-in JSON-lines transport for sparse analyses in one
+scheduling lane. It compiles the embedded OCCT module once; each request gets
+a fresh wasmtime Store, instance, and OCCT kernel, just like `analyze-batch`.
+Neither geometry nor previous reports are cached.
+
+After the bounded supervisor starts the process, its first line has
+`ready:"occt-analyze-stream.v2"`, `engine_us`, `compile_us`, and
+`max_requests:128`. Send one request at a time; each newline-terminated
+JSON object must contain `id` (0, 1, and so forth), absolute `input` path,
+`input_bytes`, lower-case hex `input_sha256`, and boolean `mesh`. The
+worker verifies the very bytes imported into OCCT against that digest and
+length. Success returns the matching identity, elapsed time, `ok:true`,
+and the unchanged structured analysis `report`. Failure returns
+`ok:false` with an error and no report, then retires the worker; the next
+request needs a new worker. A malformed, oversized (>16 KiB), out-of-order,
+or unterminated frame ends the transport, as does EOF or 128 requests.
+
+The transport is intended for a process supervisor, not a network service.
+The caller must validate the exact executable and embedded-kernel identity,
+allow only one outstanding request, apply bounded startup and per-request
+deadlines, sampled memory and response-size limits, retire failed workers,
+and respect cancellation. Before running other expensive work, retire idle
+workers when necessary to bound aggregate memory. Keep exact startup,
+request, artifact/lock/kernel, settings, source-byte and per-case receipt
+identities; never accept missing/invalid/failed analyses as positive reports
+or silently reclassify old executable receipts under the stream executable.
+The original CLI behavior, tolerances, and comparison methods are unchanged.

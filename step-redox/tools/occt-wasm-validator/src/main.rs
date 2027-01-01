@@ -4,6 +4,7 @@ mod manifest;
 mod occupancy;
 mod paired_volume;
 mod vector;
+mod worker;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -52,6 +53,8 @@ enum Command {
         #[arg(long)]
         mesh: bool,
     },
+    /// Serve bounded JSON-lines analyses using one compiled module and isolated kernels.
+    AnalyzeStream,
     /// Compare independent geometry, renderings, and optional strict mesh hashes.
     Compare {
         reference: PathBuf,
@@ -165,6 +168,16 @@ fn mesh_digest(kernel: &mut OcctKernel, shape: occt_wasm::ShapeHandle) -> Result
 
 fn analyze_path(kernel: &mut OcctKernel, input: &Path, include_mesh: bool) -> Result<Analysis> {
     let (import, bytes) = load(kernel, input)?;
+    analyze_import(kernel, input, import, bytes, include_mesh)
+}
+
+fn analyze_import(
+    kernel: &mut OcctKernel,
+    input: &Path,
+    import: StepImport,
+    bytes: usize,
+    include_mesh: bool,
+) -> Result<Analysis> {
     let geometry = geometry::analyze(kernel, input, bytes, import)?;
     let mesh = include_mesh
         .then(|| mesh_digest(kernel, import.shape))
@@ -281,6 +294,7 @@ fn main() -> Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::AnalyzeStream => worker::run(),
         Command::AnalyzeBatch { inputs, mesh } => {
             let engine = Engine::new(&OcctKernel::engine_config())?;
             let module = OcctKernel::compile(&engine)?;
