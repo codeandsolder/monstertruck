@@ -1962,6 +1962,16 @@ fn section_direct_candidates(
             )?);
         }
     }
+    for cone in crate::solid_revolutions::detect_point_apex_solid_revolutions(
+        recovery_section.entities,
+        &recovery_section.index,
+        units,
+        solid_ids,
+    ) {
+        section_candidates.push(crate::cad_recovery::recover_solid_revolution_fragment(
+            &cone,
+        )?);
+    }
     recovery_section.qualify_fragments(section_candidates)
 }
 
@@ -2587,6 +2597,13 @@ fn recover_constructive_fragments_with_units(
     let mut out = Vec::new();
     for solid in crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids) {
         out.extend(recover_typed_solid_fragments(&solid)?);
+    }
+    for cone in crate::solid_revolutions::detect_point_apex_solid_revolutions(
+        entities, index, units, solid_ids,
+    ) {
+        out.push(crate::cad_recovery::recover_solid_revolution_fragment(
+            &cone,
+        )?);
     }
     Ok(out)
 }

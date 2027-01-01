@@ -646,8 +646,28 @@ fn collect_boundary_graph(
             .cloned()
             .or(support)
             .ok_or_else(|| format!("face #{face_id} has no supported oriented analytic carrier"))?;
-        let loops = brep::face_loops(face_id, entities, index, cells.space())
+        let loops = if let Some(loops) = brep::face_loops(face_id, entities, index, cells.space()) {
+            loops
+        } else {
+            if !matches!(&support, OrientedSupportKey::Cone { .. }) {
+                return Err(format!("face #{face_id} has unsupported boundary topology"));
+            }
+            // A certified point apex is part of the bounded cone carrier, not
+            // a physical edge. Preserve the independent carrier fit and
+            // continue proving the complete authored circular coedge graph.
+            let witness = brep::point_apex_cone_face(
+                face_id,
+                entities,
+                index,
+                cells.space(),
+                cells.tolerance_mm(),
+            )
             .ok_or_else(|| format!("face #{face_id} has unsupported boundary topology"))?;
+            cells
+                .support_with_fit(support.clone(), witness.max_residual_mm)
+                .ok_or_else(|| format!("face #{face_id} has invalid point apex fit"))?;
+            vec![witness.rim]
+        };
         if loops.is_empty() {
             return Err(format!("face #{face_id} has no boundary loops"));
         }
