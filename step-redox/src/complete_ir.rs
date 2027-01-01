@@ -826,11 +826,10 @@ pub fn recover_complete_ir_with_kernel_document<
         failures.extend(body_failures);
         if let Some(started) = started {
             eprintln!(
-                "recovery-body section={} solid={} representative={} reused={} ms={}",
+                "recovery-body section={} solid={} representative={} reused={reused} ms={}",
                 source.data_section,
                 source.id,
                 reuse_for(source).map_or(source.id, |reuse| reuse.representative),
-                reused,
                 started.elapsed().as_millis(),
             );
         }
