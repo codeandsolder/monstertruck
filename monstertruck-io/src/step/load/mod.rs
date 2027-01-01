@@ -387,7 +387,9 @@ impl Table {
                 id,
                 &record.parameter,
             ),
-            "SHAPE_REPRESENTATION" | "ADVANCED_BREP_SHAPE_REPRESENTATION" => {
+            "SHAPE_REPRESENTATION"
+            | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+            | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" => {
                 insert_decoded(&mut self.shape_representation, id, &record.parameter)
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => insert_decoded(
