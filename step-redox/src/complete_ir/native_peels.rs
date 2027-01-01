@@ -3,9 +3,9 @@
 //! every edit is applied to the same backend-owned solid.
 
 use super::{
-    CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
-    compose_boundary_feature_fragment, native_host_tiers, prepare_native_boundary_pass,
-    recognize_single_healed_host, treatment_layers,
+    CadFragment, CadFragmentSource, CadKernel, DeferredFeatureOverlap, FeatureOverlapReplay,
+    RecoveredBoundaryFeatureFamily, compose_boundary_feature_fragment, native_host_tiers,
+    prepare_native_boundary_pass, recognize_single_healed_host, treatment_layers,
 };
 use crate::{
     SourceEntity,
@@ -22,7 +22,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use monstertruck_io::step::load::StepModelSpace;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+};
 
 enum ReplayStep {
     Boundary(Vec<RecoveredBoundaryFeatureFamily>),
@@ -52,6 +55,13 @@ pub(super) struct ReplayTarget<'a, 's, K: CadKernel> {
     pub(super) source: SourceEntity,
     pub(super) proof: Option<&'a SourceRecovery<'s, K>>,
     pub(super) mode: ReplayMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostSearch {
+    Ordinary,
+    PreferDirect,
+    DeferredAnalytic,
 }
 
 impl Journal {
@@ -93,7 +103,13 @@ impl Journal {
             .map_or(0, |last| last + 1)
     }
 
-    fn replay(&self, mut host: CadFragment, solid_id: u64) -> Result<CadFragment> {
+    fn replay(
+        &self,
+        mut host: CadFragment,
+        solid_id: u64,
+        allow_unverified: bool,
+        prefer_direct: bool,
+    ) -> Result<CadFragment> {
         let passes = self.next_boundary_pass();
         let mut feature_families = 0;
         let mut feature_instances = 0;
@@ -107,7 +123,17 @@ impl Journal {
                         .iter()
                         .map(|family| family.members.len())
                         .sum::<usize>();
-                    host = compose_boundary_feature_fragment(solid_id, &host, families)?;
+                    host = compose_boundary_feature_fragment(
+                        solid_id,
+                        &host,
+                        families,
+                        match (allow_unverified, prefer_direct) {
+                            (true, true) => FeatureOverlapReplay::SourceProofPreferDirect,
+                            (false, true) => FeatureOverlapReplay::NativeStructuralPreferDirect,
+                            (true, false) => FeatureOverlapReplay::SourceProof,
+                            (false, false) => FeatureOverlapReplay::NativeStructural,
+                        },
+                    )?;
                 }
                 ReplayStep::Treatment(layers) => {
                     host = treatment_layers::replay(host, solid_id, layers.clone())?;
@@ -161,8 +187,35 @@ impl Journal {
         host: CadFragment,
         target: &ReplayTarget<'_, '_, K>,
         seed: Option<EvaluationSeed<'_, K>>,
+        search: HostSearch,
+        deferred: &Cell<bool>,
     ) -> Result<CadFragment> {
-        let fragment = self.replay(host, target.source.id)?;
+        let fragment = match search {
+            HostSearch::Ordinary => {
+                self.replay(host, target.source.id, target.proof.is_some(), false)?
+            }
+            HostSearch::PreferDirect => {
+                match self.replay(host, target.source.id, target.proof.is_some(), true) {
+                    Ok(fragment) => fragment,
+                    Err(error) => {
+                        if error.is::<DeferredFeatureOverlap>() {
+                            deferred.set(true);
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+            HostSearch::DeferredAnalytic => {
+                // Retry only those hypotheses whose cheap construction was
+                // deferred, not already rejected direct-order candidates.
+                match self.replay(host.clone(), target.source.id, target.proof.is_some(), true) {
+                    Err(error) if error.is::<DeferredFeatureOverlap>() => {
+                        self.replay(host, target.source.id, target.proof.is_some(), false)?
+                    }
+                    _ => anyhow::bail!("host was not deferred by the direct-order search"),
+                }
+            }
+        };
         let evaluated =
             kernel.evaluate_replay(&fragment.model, fragment.root, seed, target.mode)?;
         ensure!(
@@ -184,12 +237,66 @@ impl Journal {
         edited: &K::EditedSource,
         target: &ReplayTarget<'_, '_, K>,
     ) -> Result<Option<CadFragment>> {
+        let direct_pair = self.steps.iter().any(|step| {
+            matches!(step, ReplayStep::Boundary(families) if families.iter().any(|f| f.overlap_order_proven))
+        });
+        let deferred = Cell::new(false);
+        if !direct_pair {
+            return self.recognize_replay_phase(
+                kernel,
+                edited,
+                target,
+                HostSearch::Ordinary,
+                &deferred,
+            );
+        }
+        let first = self.recognize_replay_phase(
+            kernel,
+            edited,
+            target,
+            HostSearch::PreferDirect,
+            &deferred,
+        );
+        if matches!(&first, Ok(Some(_))) || !deferred.get() {
+            return first;
+        }
+        // Every cheap candidate (native and independently source-proven
+        // material proposals) has now had a chance. Keep deferred hypotheses
+        // eligible for the finite analytic replay tier, which cannot invoke
+        // the general Boolean fallback that made the earlier candidate stall.
+        // Do not change the accuracy policy or waive the source proof.
+        let fallback = ReplayTarget {
+            source: target.source,
+            proof: target.proof,
+            mode: ReplayMode::AnalyticOnly,
+        };
+        match self.recognize_replay_phase(
+            kernel,
+            edited,
+            &fallback,
+            HostSearch::DeferredAnalytic,
+            &deferred,
+        ) {
+            Ok(Some(fragment)) => Ok(Some(fragment)),
+            Ok(None) => first,
+            Err(error) => Err(error),
+        }
+    }
+
+    fn recognize_replay_phase<K: CadKernel + SourceTopologyEditor>(
+        &self,
+        kernel: &K,
+        edited: &K::EditedSource,
+        target: &ReplayTarget<'_, '_, K>,
+        search: HostSearch,
+        deferred: &Cell<bool>,
+    ) -> Result<Option<CadFragment>> {
         let mut native_error = None;
         for (_, candidates) in native_host_tiers(kernel, edited, target.proof.is_some()) {
             match candidates {
                 Ok(hosts) => {
                     for host in hosts {
-                        match self.evaluate_replay(kernel, host, target, None) {
+                        match self.evaluate_replay(kernel, host, target, None, search, deferred) {
                             Ok(fragment) => return Ok(Some(fragment)),
                             Err(error) => {
                                 native_error.get_or_insert(error);
@@ -218,7 +325,7 @@ impl Journal {
                 model: model.clone(),
                 root,
             };
-            match self.evaluate_replay(kernel, host, target, seed) {
+            match self.evaluate_replay(kernel, host, target, seed, search, deferred) {
                 Ok(_) => true,
                 Err(error) => {
                     replay_error.borrow_mut().get_or_insert(error);
@@ -232,7 +339,14 @@ impl Journal {
             // Qualification already evaluated this exact DAG and journal.
             // Recompose only the IR to retain the actual host's source kind;
             // do not repeat kernel evaluation or the original boundary proof.
-            return self.replay(host, target.source.id).map(Some);
+            return self
+                .replay(
+                    host,
+                    target.source.id,
+                    target.proof.is_some(),
+                    search == HostSearch::PreferDirect,
+                )
+                .map(Some);
         }
         if let Some(error) = replay_error.into_inner() {
             return Err(error
@@ -342,8 +456,14 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
     let mut native = kernel.edited_source_reduced_brep(edited)?;
     let mut pass = first_pass;
     loop {
-        let Some(mut prepared) =
-            prepare_native_boundary_pass(source, &entities, &index, &projection.topology, pass)?
+        let Some(mut prepared) = prepare_native_boundary_pass(
+            source,
+            &entities,
+            &index,
+            &projection.topology,
+            pass,
+            kernel,
+        )?
         else {
             return Ok(families);
         };
@@ -744,7 +864,7 @@ mod tests {
             .into_iter()
             .next()
             .context("peeled rounded box was not recognized")?;
-        let replayed = journal.replay(host, source.id)?;
+        let replayed = journal.replay(host, source.id, true, false)?;
         let section = &document.as_ref().data[source.data_section];
         let index = step_p21::graph::build_index(&section.entities);
         let proof = SourceRecovery::from_physical(source.id, &section.entities, &index, &kernel)
@@ -853,7 +973,7 @@ mod tests {
             "both families are exhausted on the restored box"
         );
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
-        let candidate = journal.replay(host, source.id)?;
+        let candidate = journal.replay(host, source.id, true, false)?;
         assert!(matches!(
             candidate.model.node(candidate.root)?,
             CadNode::EdgeTreatment { .. }

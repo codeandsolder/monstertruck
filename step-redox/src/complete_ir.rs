@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Exchange};
 use step_p21::graph::{EntityOverlay, EntityRecords};
 
+mod feature_overlap;
 mod loft_reuse;
 mod native_peels;
 mod treatment_layers;
@@ -195,6 +196,10 @@ struct RecoveredBoundaryFeatureFamily {
     members: Vec<BoundaryFeatureInstanceEvidence>,
     /// False when feature IDs came from a kernel-generated intermediate STEP.
     original_source_ids: bool,
+    /// Both isolated net tool remainders and their input boundaries proved locally.
+    overlap_qualified: bool,
+    interface_plane: Option<feature_overlap::host_order::InterfacePlane>,
+    overlap_order_proven: bool,
 }
 
 #[derive(Debug)]
@@ -983,8 +988,14 @@ fn recover_kernel_boundary_feature_fragment<
     let mut replay = Vec::<RecoveredBoundaryFeatureFamily>::new();
 
     for pass in 0.. {
-        let Some(native_pass) =
-            prepare_native_boundary_pass(source, &projected_entities, index, provenance, pass)?
+        let Some(native_pass) = prepare_native_boundary_pass(
+            source,
+            &projected_entities,
+            index,
+            provenance,
+            pass,
+            kernel,
+        )?
         else {
             break;
         };
@@ -1040,12 +1051,13 @@ struct NativeBoundaryPass {
     families: Vec<RecoveredBoundaryFeatureFamily>,
 }
 
-fn prepare_native_boundary_pass(
+fn prepare_native_boundary_pass<K: CadKernel>(
     source: SourceEntity,
     entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     provenance: &KernelTopologyProvenance,
     pass_index: usize,
+    kernel: &K,
 ) -> Result<Option<NativeBoundaryPass>> {
     let targets = LocalRecoveryTargets::from_solids(&BTreeSet::from([source.id]), entities, index)?;
     if targets.is_empty() {
@@ -1065,8 +1077,16 @@ fn prepare_native_boundary_pass(
     if selected.is_empty() {
         return Ok(None);
     }
-    let prepared = prepare_boundary_feature_reduction(
-        entities, index, &targets, &report, &selected, pass_index,
+    let prepared = prepare_boundary_feature_reduction_with_verifier(
+        entities,
+        index,
+        &targets,
+        &report,
+        &selected,
+        pass_index,
+        Some(&|entities, index, a, s| {
+            feature_overlap::qualify_pair(kernel, entities, index, a, s).unwrap_or_default()
+        }),
     )?;
     if prepared.family_indices.is_empty() {
         return Ok(None);
@@ -2231,9 +2251,16 @@ fn recover_replayed_boundary_hosts(
         if !is_constructive_source(&host.source) {
             continue;
         }
-        out.push(compose_boundary_feature_fragment(
-            solid_id, host, &families,
-        )?);
+        match compose_boundary_feature_fragment(
+            solid_id,
+            host,
+            &families,
+            FeatureOverlapReplay::ParserProposal,
+        ) {
+            Ok(fragment) => out.push(fragment),
+            Err(error) if error.is::<UnresolvedFeatureOverlap>() => (),
+            Err(error) => return Err(error),
+        }
     }
     Ok(out)
 }
@@ -2369,6 +2396,14 @@ fn recover_boundary_feature_pass(
     journal.commit(prepared.steps, &plan, current, index)
 }
 
+type PairVerifier<'a> = dyn Fn(
+        &[EntityInstance],
+        &HashMap<u64, usize>,
+        &RecoveredBoundaryFeatureFamily,
+        &RecoveredBoundaryFeatureFamily,
+    ) -> feature_overlap::PairQualification
+    + 'a;
+
 fn prepare_boundary_feature_reduction(
     source_entities: &(impl EntityRecords + ?Sized),
     source_index: &HashMap<u64, usize>,
@@ -2376,6 +2411,26 @@ fn prepare_boundary_feature_reduction(
     report: &crate::planar_features::BoundaryFeatureDiagnostics,
     target_family_indices: &[usize],
     pass_index: usize,
+) -> Result<PreparedBoundaryReduction> {
+    prepare_boundary_feature_reduction_with_verifier(
+        source_entities,
+        source_index,
+        targets,
+        report,
+        target_family_indices,
+        pass_index,
+        None,
+    )
+}
+
+fn prepare_boundary_feature_reduction_with_verifier(
+    source_entities: &(impl EntityRecords + ?Sized),
+    source_index: &HashMap<u64, usize>,
+    targets: &LocalRecoveryTargets,
+    report: &crate::planar_features::BoundaryFeatureDiagnostics,
+    target_family_indices: &[usize],
+    pass_index: usize,
+    verifier: Option<&PairVerifier<'_>>,
 ) -> Result<PreparedBoundaryReduction> {
     // Borrow original geometry and own only generated tools and the amended
     // representation records. The projection is never a native topology owner.
@@ -2439,20 +2494,68 @@ fn prepare_boundary_feature_reduction(
                 source_member,
                 members: family.members.clone(),
                 original_source_ids: true,
+                overlap_qualified: false,
+                interface_plane: feature_overlap::host_order::InterfacePlane::authored(
+                    source_solid_id,
+                    family,
+                    source_entities,
+                    source_index,
+                    &units,
+                ),
+                overlap_order_proven: false,
             }),
         ));
         peelable_family_indices.push(family_index);
     }
     let selected = select_closed_feature_families(&report.families, &peelable_family_indices);
-    let (family_indices, steps) = peelable_family_indices
+    let (family_indices, mut steps): (Vec<_>, Vec<_>) = peelable_family_indices
         .into_iter()
         .zip(pending_steps)
         .filter(|(index, _)| selected.contains(index))
         .unzip();
+    if let Some(verify) = verifier {
+        qualify_selected_overlap_pairs(&mut steps, &tool_entities, &tool_index, verify);
+    }
     Ok(PreparedBoundaryReduction {
         steps,
         family_indices,
     })
+}
+
+fn qualify_selected_overlap_pairs(
+    steps: &mut [(u64, LocalReductionStep)],
+    entities: &(impl EntityRecords + ?Sized),
+    index: &HashMap<u64, usize>,
+    verify: &PairVerifier<'_>,
+) {
+    // Only a positively witnessed isolated pair needs the independent
+    // materialized boundary check. Ordinary passes do not clone source entities.
+    let mut by_solid = BTreeMap::<u64, Vec<usize>>::new();
+    for (i, (solid_id, _)) in steps.iter().enumerate() {
+        by_solid.entry(*solid_id).or_default().push(i);
+    }
+    let mut proof_entities = None;
+    for indices in by_solid.values() {
+        let refs = indices
+            .iter()
+            .map(|&i| {
+                let LocalReductionStep::BoundaryFeature(family) = &steps[i].1;
+                family
+            })
+            .collect::<Vec<_>>();
+        if let feature_overlap::Interaction::Isolated(pair) = feature_overlap::interaction(&refs) {
+            let actual =
+                proof_entities.get_or_insert_with(|| entities.iter().cloned().collect::<Vec<_>>());
+            let qualified = verify(actual, index, refs[pair.additive], refs[pair.subtractive]);
+            for i in [indices[pair.additive], indices[pair.subtractive]] {
+                let LocalReductionStep::BoundaryFeature(family) = &mut steps[i].1;
+                family.overlap_qualified = qualified.net;
+            }
+            let LocalReductionStep::BoundaryFeature(additive) =
+                &mut steps[indices[pair.additive]].1;
+            additive.overlap_order_proven = qualified.direct;
+        }
+    }
 }
 
 /// Closed constructive tools can already account for nested feature hypotheses.
@@ -2993,92 +3096,107 @@ fn validate_boundary_tool_for_boolean(
     tool.model.validate()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FeatureOverlapReplay {
+    ParserProposal,
+    NativeStructural,
+    SourceProof,
+    NativeStructuralPreferDirect,
+    SourceProofPreferDirect,
+}
+
+impl FeatureOverlapReplay {
+    const fn prefer_direct(self) -> bool {
+        matches!(
+            self,
+            Self::NativeStructuralPreferDirect | Self::SourceProofPreferDirect
+        )
+    }
+
+    const fn source_proof(self) -> bool {
+        matches!(self, Self::SourceProof | Self::SourceProofPreferDirect)
+    }
+}
+
+/// A host hypothesis requiring the expensive fallback despite a certified
+/// direct-order tool pair. It is not a geometry failure; another host
+/// representation may establish the missing occupancy proof cheaply.
+#[derive(Debug)]
+struct DeferredFeatureOverlap;
+
+impl std::fmt::Display for DeferredFeatureOverlap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("defer net replay until certified direct-order hosts are exhausted")
+    }
+}
+
+impl std::error::Error for DeferredFeatureOverlap {}
+
+#[derive(Debug)]
+struct UnresolvedFeatureOverlap;
+
+impl std::fmt::Display for UnresolvedFeatureOverlap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "positive same-pass opposite-polarity overlap lacks a certified local replay",
+        )
+    }
+}
+
+impl std::error::Error for UnresolvedFeatureOverlap {}
+
 fn compose_boundary_feature_fragment(
     source_solid_id: u64,
     host: &CadFragment,
     families: &[RecoveredBoundaryFeatureFamily],
+    mode: FeatureOverlapReplay,
 ) -> Result<CadFragment> {
     let mut model = CadModel::new();
     let host_offset = model.append_model(&host.model)?;
     let mut current = shifted_fragment_root(host.root, host_offset)?;
 
-    let mut batch = None::<FeatureReplayBatch>;
-    for family in families.iter().rev() {
-        let tool_offset = model.append_model(&family.tool.model)?;
-        let tool_root = shifted_fragment_root(family.tool.root, tool_offset)?;
-        let exemplar_sources = if family.original_source_ids {
-            feature_member_source_ids(source_solid_id, &family.source_member)
-        } else {
-            vec![source_solid_id]
-        };
-        for node_index in tool_offset..tool_offset + family.tool.model.nodes.len() {
-            if let Some(provenance) = model.provenance.get_mut(&NodeId(node_index)) {
-                provenance.source_entity_ids.clone_from(&exemplar_sources);
-            }
-        }
-
-        let mut instance_roots = Vec::with_capacity(family.members.len());
-        for member in &family.members {
-            let quarter =
-                (family.source_member.normalized_quarter + 4 - member.normalized_quarter) % 4;
-            let translation = crate::planar_features::rigid_translation(
-                family.source_member.center_mm,
-                member.center_mm,
-                quarter,
-            );
-            let root = if quarter == 0
-                && translation.iter().all(|value| {
-                    value.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_transform
-                }) {
-                tool_root
+    for pass in families.chunk_by(|a, b| a.pass_index == b.pass_index).rev() {
+        let (paired, order) =
+            paired_overlap_tools(&mut model, current, source_solid_id, pass, mode)?;
+        let mut batch = None::<FeatureReplayBatch>;
+        for i in order {
+            let family = &pass[i];
+            let instance_roots = if let Some((root, _)) = paired.get(&i) {
+                vec![*root]
             } else {
-                let transform = model.add_node(CadNode::Transform {
-                    transform: quarter_turn_transform(quarter, translation),
-                    child: tool_root,
-                });
-                model.set_provenance(
-                    transform,
-                    Provenance {
-                        source_entity_ids: if family.original_source_ids {
-                            feature_member_source_ids(source_solid_id, member)
-                        } else {
-                            vec![source_solid_id]
-                        },
-                        proof: ProofStatus::StructurallyProven,
-                        max_residual_mm: None,
-                    },
-                )?;
-                transform
+                append_feature_instances(&mut model, source_solid_id, family)?
             };
-            instance_roots.push(root);
-        }
 
-        let op = match family.polarity {
-            FeaturePolarity::Additive => BooleanOp::Union,
-            FeaturePolarity::Subtractive => BooleanOp::Difference,
-        };
-        if batch
-            .as_ref()
-            .is_some_and(|(pass, previous, _, _)| *pass != family.pass_index || *previous != op)
-        {
-            current = finish_feature_batch(&mut model, current, batch.take())?;
-        }
-        let (_, _, children, sources) = batch.get_or_insert_with(|| {
-            (
-                family.pass_index,
-                op,
-                Vec::new(),
-                BTreeSet::from([source_solid_id]),
-            )
-        });
-        children.extend(instance_roots);
-        if family.original_source_ids {
-            for member in &family.members {
-                sources.extend(feature_member_source_ids(source_solid_id, member));
+            let op = match family.polarity {
+                FeaturePolarity::Additive => BooleanOp::Union,
+                FeaturePolarity::Subtractive => BooleanOp::Difference,
+            };
+            if batch
+                .as_ref()
+                .is_some_and(|(pass, previous, _, _)| *pass != family.pass_index || *previous != op)
+            {
+                current = finish_feature_batch(&mut model, current, batch.take())?;
+            }
+            let (_, _, children, sources) = batch.get_or_insert_with(|| {
+                (
+                    family.pass_index,
+                    op,
+                    Vec::new(),
+                    BTreeSet::from([source_solid_id]),
+                )
+            });
+            children.extend(instance_roots);
+            if let Some((_, pair_sources)) = paired.get(&i) {
+                sources.extend(pair_sources);
+            }
+            if family.original_source_ids {
+                for member in &family.members {
+                    sources.extend(feature_member_source_ids(source_solid_id, member));
+                }
             }
         }
+        current = finish_feature_batch(&mut model, current, batch)?;
     }
-    current = finish_feature_batch(&mut model, current, batch)?;
 
     model.add_root(current)?;
     model.validate()?;
@@ -3097,6 +3215,153 @@ fn compose_boundary_feature_fragment(
         model,
         root: current,
     })
+}
+
+type PairedOverlapTools = BTreeMap<usize, (NodeId, BTreeSet<u64>)>;
+
+fn paired_overlap_tools(
+    model: &mut CadModel,
+    host: NodeId,
+    source_solid_id: u64,
+    pass: &[RecoveredBoundaryFeatureFamily],
+    mode: FeatureOverlapReplay,
+) -> Result<(PairedOverlapTools, Vec<usize>)> {
+    let mut paired = BTreeMap::<usize, (NodeId, BTreeSet<u64>)>::new();
+    let mut order = (0..pass.len()).rev().collect::<Vec<_>>();
+    let refs = pass.iter().collect::<Vec<_>>();
+    match feature_overlap::interaction(&refs) {
+        feature_overlap::Interaction::Isolated(pair) => {
+            let a = &pass[pair.additive];
+            let s = &pass[pair.subtractive];
+            if feature_overlap::host_order::reorder_if_proven(a, model, host, pair, &mut order) {
+                // Certified host exclusion makes the original two tools
+                // sufficient. All other instances are independent of
+                // this pair, so keep their original relative order.
+                return Ok((paired, order));
+            }
+            if mode.prefer_direct() && a.overlap_order_proven {
+                return Err(DeferredFeatureOverlap.into());
+            }
+            if !(a.overlap_qualified && s.overlap_qualified) {
+                match mode {
+                    FeatureOverlapReplay::NativeStructural
+                    | FeatureOverlapReplay::NativeStructuralPreferDirect => {
+                        return Err(UnresolvedFeatureOverlap.into());
+                    }
+                    // The caller independently proves the entire original
+                    // boundary, so retain its prior candidate order if
+                    // this local certificate could not qualify.
+                    FeatureOverlapReplay::SourceProof
+                    | FeatureOverlapReplay::SourceProofPreferDirect => {
+                        return Ok((paired, order));
+                    }
+                    // A parser proposal cannot assert that native Boolean
+                    // remainders evaluate; the signed net expression is
+                    // still the material-aware hypothesis.
+                    FeatureOverlapReplay::ParserProposal => (),
+                }
+            }
+            let a_roots = append_feature_instances(model, source_solid_id, a)?;
+            let s_roots = append_feature_instances(model, source_solid_id, s)?;
+            let ([a_root], [s_root]) = (a_roots.as_slice(), s_roots.as_slice()) else {
+                bail!("isolated tool pair needs two singleton instances")
+            };
+            // The two signed boundary contributions cancel in the
+            // intersection. Apply only their disjoint net remainders,
+            // preserving the healed host there, regardless of occupancy.
+            let mut sources = BTreeSet::from([source_solid_id]);
+            for family in [a, s] {
+                if family.original_source_ids {
+                    sources.extend(
+                        family
+                            .members
+                            .iter()
+                            .flat_map(|m| feature_member_source_ids(source_solid_id, m)),
+                    );
+                }
+            }
+            for (i, first, second) in [
+                (pair.additive, *a_root, *s_root),
+                (pair.subtractive, *s_root, *a_root),
+            ] {
+                let net = model.add_node(CadNode::Boolean {
+                    op: BooleanOp::Difference,
+                    children: vec![first, second],
+                });
+                model.set_provenance(
+                    net,
+                    Provenance {
+                        source_entity_ids: sources.iter().copied().collect(),
+                        proof: ProofStatus::StructurallyProven,
+                        max_residual_mm: None,
+                    },
+                )?;
+                paired.insert(i, (net, sources.clone()));
+            }
+        }
+        feature_overlap::Interaction::Unresolved if !mode.source_proof() => {
+            return Err(UnresolvedFeatureOverlap.into());
+        }
+        feature_overlap::Interaction::Unresolved | feature_overlap::Interaction::None => (),
+    }
+
+    Ok((paired, order))
+}
+
+fn append_feature_instances(
+    model: &mut CadModel,
+    source_solid_id: u64,
+    family: &RecoveredBoundaryFeatureFamily,
+) -> Result<Vec<NodeId>> {
+    let tool_offset = model.append_model(&family.tool.model)?;
+    let tool_root = shifted_fragment_root(family.tool.root, tool_offset)?;
+    let exemplar_sources = if family.original_source_ids {
+        feature_member_source_ids(source_solid_id, &family.source_member)
+    } else {
+        vec![source_solid_id]
+    };
+    for node_index in tool_offset..tool_offset + family.tool.model.nodes.len() {
+        if let Some(provenance) = model.provenance.get_mut(&NodeId(node_index)) {
+            provenance.source_entity_ids.clone_from(&exemplar_sources);
+        }
+    }
+
+    let mut instance_roots = Vec::with_capacity(family.members.len());
+    for member in &family.members {
+        let quarter = (family.source_member.normalized_quarter + 4 - member.normalized_quarter) % 4;
+        let translation = crate::planar_features::rigid_translation(
+            family.source_member.center_mm,
+            member.center_mm,
+            quarter,
+        );
+        let root = if quarter == 0
+            && translation.iter().all(|value| {
+                value.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_transform
+            }) {
+            tool_root
+        } else {
+            let transform = model.add_node(CadNode::Transform {
+                transform: quarter_turn_transform(quarter, translation),
+                child: tool_root,
+            });
+            model.set_provenance(
+                transform,
+                Provenance {
+                    source_entity_ids: if family.original_source_ids {
+                        feature_member_source_ids(source_solid_id, member)
+                    } else {
+                        vec![source_solid_id]
+                    },
+                    proof: ProofStatus::StructurallyProven,
+                    max_residual_mm: None,
+                },
+            )?;
+            transform
+        };
+        instance_roots.push(root);
+    }
+
+    Ok(instance_roots)
 }
 
 type FeatureReplayBatch = (usize, BooleanOp, Vec<NodeId>, BTreeSet<u64>);
@@ -4192,6 +4457,9 @@ mod tests {
                 source_member: member.clone(),
                 members: vec![member],
                 original_source_ids: true,
+                overlap_qualified: false,
+                interface_plane: None,
+                overlap_order_proven: false,
             }),
         ))
     }
@@ -6055,6 +6323,245 @@ END-ISO-10303-21;
             &original.data[0].entities
         )?);
         Ok(())
+    }
+
+    // Independently dimensioned polyhedral controls for opposite-host leaf overlap.
+    // The test intentionally enters native structural replay without SourceRecovery
+    // proof, as the real source has unsupported spline-boundary proof evidence.
+    // It also checks the ordinary public native entrypoint so a proof-capable
+    // fixture does not accidentally regress through its alternative route.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[derive(Debug, Clone, Copy)]
+    enum OppositeHostFixture {
+        Overlap,
+        Disjoint,
+        Inverse,
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn polygon_boundary_volume_mm3(solid: &monstertruck_modeling::Solid) -> Result<f64> {
+        use monstertruck_modeling::Surface;
+        let [shell] = solid.boundaries().as_slice() else {
+            bail!("expected a single planar fixture shell");
+        };
+        // Closed, connected, manifold shell: every shared edge has exactly
+        // two oppositely oriented occurrences. Geometric consistency checks
+        // that the curve lies on each incident surface.
+        shell.check_solid_boundary()?;
+        anyhow::ensure!(
+            solid.is_geometric_consistent(),
+            "inconsistent fixture geometry"
+        );
+        let mut six_volume = 0.0;
+        for face in solid.face_iter() {
+            anyhow::ensure!(
+                matches!(face.surface(), Surface::Plane(_)),
+                "nonplanar fixture face"
+            );
+            // A noncoplanar edge lies on the intersection line of its two
+            // planes. Coplanar curves (including solver wrappers) can use
+            // their shared endpoint chord: the exchanged in-plane area
+            // cancels on the two opposite occurrences. Oriented outer/inner
+            // wires then give signed planar fan volume including holes.
+            for wire in face.boundaries() {
+                anyhow::ensure!(wire.is_closed(), "open fixture wire");
+                let poly = wire
+                    .vertex_iter()
+                    .map(|vertex| vertex.point())
+                    .collect::<Vec<_>>();
+                let Some(a) = poly.first() else {
+                    bail!("empty planar fixture wire");
+                };
+                for pair in poly[1..].windows(2) {
+                    let [b, c] = pair else {
+                        bail!("short planar fan edge");
+                    };
+                    // Keep the independently qualified multiply/subtract/add order.
+                    let by_cz = b.y * c.z;
+                    let bz_cy = b.z * c.y;
+                    let bz_cx = b.z * c.x;
+                    let bx_cz = b.x * c.z;
+                    let bx_cy = b.x * c.y;
+                    let by_cx = b.y * c.x;
+                    let x_term = a.x * (by_cz - bz_cy);
+                    let y_term = a.y * (bz_cx - bx_cz);
+                    let z_term = a.z * (bx_cy - by_cx);
+                    six_volume += x_term + y_term + z_term;
+                }
+            }
+        }
+        Ok(six_volume.abs() / 6.0)
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn authored_opposite_host_fixture(fixture: OppositeHostFixture) -> Result<(String, f64)> {
+        use crate::cad_ir::Profile2d;
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let host = model.add_node(CadNode::Primitive(Primitive::Box {
+            size_mm: [10., 10., 2.],
+        }));
+        // Octagonal boss is outside the lower host plane. Profile area is
+        // 6*6 - 4*(2*2/2) = 28 mm^2; its depth is 4 mm.
+        let tail = model.add_node(CadNode::Extrude {
+            profile: Profile2d::polygon(vec![
+                [4., 2.],
+                [6., 2.],
+                [8., 4.],
+                [8., 6.],
+                [6., 8.],
+                [4., 8.],
+                [2., 6.],
+                [2., 4.],
+            ])?,
+            vector_mm: [0., 0., 4.],
+        });
+        let tail = model.add_node(CadNode::Transform {
+            child: tail,
+            transform: RigidTransform::translation_mm([0., 0., -4.]),
+        });
+        let stock = model.add_node(CadNode::Boolean {
+            op: BooleanOp::Union,
+            children: vec![host, tail],
+        });
+        let (origin, height) = match fixture {
+            OppositeHostFixture::Overlap | OppositeHostFixture::Inverse => ([4., 4., -3.], 6.),
+            OppositeHostFixture::Disjoint => ([0.25, 0.25, 0.5], 2.5),
+        };
+        let bore = model.add_node(CadNode::Primitive(Primitive::Box {
+            size_mm: [2., 2., height],
+        }));
+        let bore = model.add_node(CadNode::Transform {
+            child: bore,
+            transform: RigidTransform::translation_mm(origin),
+        });
+        let cut = model.add_node(CadNode::Boolean {
+            op: BooleanOp::Difference,
+            children: vec![stock, bore],
+        });
+        let (root, expected_volume) = match fixture {
+            // 200 + 112 - (4*5). Wrong replay subtracts from the 2 mm
+            // host first and fills the 12 mm^3 deep portion on boss union.
+            OppositeHostFixture::Overlap => (cut, 292.),
+            // Both features are still independently capped leaves, but the
+            // bore lies entirely within the host and outside the boss.
+            OppositeHostFixture::Disjoint => (cut, 306.),
+            OppositeHostFixture::Inverse => {
+                // A surrounding block with the original part cut through a
+                // side wall is a connected complement, not an enclosed void.
+                // E: x -2..12, y -2..9, z -6..6. Original host reaches y=10,
+                // all boss/bore geometry lies within E. The original additive
+                // boss now becomes a subtractive cavity; bore becomes additive.
+                // E volume = 1848; removed = 180+112-20 = 272.
+                let envelope = model.add_node(CadNode::Primitive(Primitive::Box {
+                    size_mm: [14., 11., 12.],
+                }));
+                let envelope = model.add_node(CadNode::Transform {
+                    child: envelope,
+                    transform: RigidTransform::translation_mm([-2., -2., -6.]),
+                });
+                let inverse = model.add_node(CadNode::Boolean {
+                    op: BooleanOp::Difference,
+                    children: vec![envelope, cut],
+                });
+                (inverse, 1576.)
+            }
+        };
+        model.add_root(root)?;
+        let authored = kernel.evaluate(&model, root)?;
+        anyhow::ensure!(
+            kernel.summarize(&authored).is_single_solid(),
+            "authored source {fixture:?}"
+        );
+        let measured = polygon_boundary_volume_mm3(authored.solid())?;
+        anyhow::ensure!(
+            (measured - expected_volume).abs() <= 1e-7,
+            "authoring failed {fixture:?}: {measured} vs {expected_volume}"
+        );
+        Ok((kernel.to_step(&authored)?, expected_volume))
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn assert_opposite_host_native_replay(fixture: OppositeHostFixture) -> Result<()> {
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let (bytes, expected_volume) = authored_opposite_host_fixture(fixture)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            bail!("expected a single authored source");
+        };
+        let source = solid.source;
+        let entities = &document.as_ref().data[source.data_section].entities;
+        let index = step_p21::graph::build_index(entities);
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing native provenance")?;
+        let first = prepare_native_boundary_pass(source, entities, &index, provenance, 0, &kernel)?
+            .context("missing first boundary-feature pass")?;
+        anyhow::ensure!(
+            first
+                .families
+                .iter()
+                .any(|f| f.polarity == FeaturePolarity::Additive)
+                && first
+                    .families
+                    .iter()
+                    .any(|f| f.polarity == FeaturePolarity::Subtractive),
+            "fixture did not qualify opposite-polarity leaves in one pass: {fixture:?}"
+        );
+        let replay = recover_kernel_boundary_feature_fragment(
+            &native_peels::ReplayTarget {
+                source,
+                proof: None,
+                mode: ReplayMode::General,
+            },
+            &load,
+            &document,
+            &kernel,
+            &index,
+        )?
+        .context("native structural boundary replay refused")?;
+        let rebuilt = kernel.evaluate(&replay.fragment.model, replay.fragment.root)?;
+        anyhow::ensure!(kernel.summarize(&rebuilt).is_single_solid());
+        let volume = polygon_boundary_volume_mm3(rebuilt.solid())?;
+        assert!(
+            (volume - expected_volume).abs() <= 1e-7,
+            "{fixture:?}: native structural replay volume {volume}, expected {expected_volume}"
+        );
+
+        let public_report = recover_complete_ir_with_kernel_bytes(bytes.as_bytes(), &kernel)?;
+        let selected = selected_unique_source_fragment(&public_report)?;
+        let public = kernel.evaluate(&selected.model, selected.root)?;
+        let public_volume = polygon_boundary_volume_mm3(public.solid())?;
+        assert!(
+            (public_volume - expected_volume).abs() <= 1e-7,
+            "{fixture:?}: native public replay volume {public_volume}, expected {expected_volume}"
+        );
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel, &rebuilt, source.id, entities
+        )?);
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_structural_boundary_replay_preserves_overlapping_blind_bore() -> Result<()> {
+        assert_opposite_host_native_replay(OppositeHostFixture::Overlap)
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_structural_boundary_replay_preserves_disjoint_polarities() -> Result<()> {
+        assert_opposite_host_native_replay(OppositeHostFixture::Disjoint)
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_structural_boundary_replay_preserves_inverse_cavity_boss() -> Result<()> {
+        assert_opposite_host_native_replay(OppositeHostFixture::Inverse)
     }
 
     /// Changing the STEP unit changes the real inverse patch geometry,

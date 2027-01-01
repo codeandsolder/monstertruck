@@ -7,13 +7,13 @@ use crate::cad_ir::{
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
-struct Extent {
-    min: [f64; 3],
-    max: [f64; 3],
+pub struct Extent {
+    pub(crate) min: [f64; 3],
+    pub(crate) max: [f64; 3],
 }
 
 impl Extent {
-    fn new(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
+    pub(crate) fn new(min: [f64; 3], max: [f64; 3]) -> Option<Self> {
         (0..3)
             .all(|i| min[i].is_finite() && max[i].is_finite() && min[i] <= max[i])
             .then_some(Self { min, max })
@@ -21,14 +21,14 @@ impl Extent {
 
     fn point(point: [f64; 3]) -> Option<Self> { Self::new(point, point) }
 
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         Self {
             min: std::array::from_fn(|i| self.min[i].min(other.min[i])),
             max: std::array::from_fn(|i| self.max[i].max(other.max[i])),
         }
     }
 
-    fn transformed(self, transform: &RigidTransform) -> Option<Self> {
+    pub(crate) fn transformed(self, transform: &RigidTransform) -> Option<Self> {
         let m = &transform.matrix;
         if m[3].map(f64::to_bits) != [0, 0, 0, 1.0f64.to_bits()]
             || m.iter().flatten().any(|x| !x.is_finite())
@@ -104,7 +104,7 @@ fn hull(extents: impl IntoIterator<Item = Option<Extent>>) -> Option<Extent> {
     Some(result)
 }
 
-fn profile_extent(profile: &Profile2d) -> Option<Extent> {
+pub fn profile_extent(profile: &Profile2d) -> Option<Extent> {
     hull(
         profile
             .loops
