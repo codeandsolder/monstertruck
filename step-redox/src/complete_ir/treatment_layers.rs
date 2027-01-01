@@ -10,9 +10,12 @@ use crate::{
     kernel_source_load::KernelTopologyProvenance,
     kernel_topology::{
         PlannedTreatmentLayer, PlannedTreatmentTransaction, SourceTopologyEditor,
-        plan_treatment_layer, source_reduced_solid,
+        plan_treatment_layer, source_reduced_document,
     },
 };
+
+#[cfg(test)]
+use crate::kernel_topology::source_reduced_solid;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 
@@ -151,7 +154,7 @@ pub(super) fn peel<K: SourceTopologyEditor>(
     provenance: &KernelTopologyProvenance,
     policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
-    let reduced = source_reduced_solid(document.as_ref(), source).ok();
+    let reduced = source_reduced_document(kernel, document, source).ok();
     let edited = kernel.edit_source_topology(document, source, &[])?;
     peel_loaded(kernel, edited, source, provenance, reduced.as_ref(), policy)
 }

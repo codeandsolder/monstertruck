@@ -5,13 +5,13 @@
 //! curves, and boundary splices; it must either apply the complete transaction or
 //! leave the imported source solid unchanged.
 
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use step_p21::graph::EntityRecords;
 
 use crate::SourceEntity;
 use crate::kernel_source_load::{KernelTopologyId, KernelTopologyProvenance};
 use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod treatment_layer;
 pub(crate) use treatment_layer::{PlannedTreatmentLayer, plan_treatment_layer};
@@ -890,17 +890,41 @@ pub(crate) fn source_reduced_solid(
         .get(source.data_section)
         .ok_or_else(|| anyhow::anyhow!("missing DATA section {}", source.data_section))?;
     let index = step_p21::graph::build_index(&section.entities);
-    let actual_source =
-        step_p21::source::StepSection::new(source.data_section, &section.entities, &index)
-            .entity(source.id)
-            .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
-            .source();
+    let units = SourceLengthUnits::new(&section.entities, &index);
+    reduce_indexed_source(source, &section.entities, &index, &units)
+}
+
+/// Reuse the immutable document's original section index and units.
+pub(crate) fn source_reduced_document<K: SourceTopologyEditor>(
+    kernel: &K,
+    document: &K::Document,
+    source: SourceEntity,
+) -> Result<crate::reduced_brep::ReducedSolid> {
+    let exchange = document.as_ref();
+    let Some((index, units)) = kernel.section_evidence(document, source.data_section) else {
+        return source_reduced_solid(exchange, source);
+    };
+    let section = exchange
+        .data
+        .get(source.data_section)
+        .context("missing indexed source DATA section")?;
+    reduce_indexed_source(source, &section.entities, index, units)
+}
+
+fn reduce_indexed_source(
+    source: SourceEntity,
+    entities: &[step_p21::ast::EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+) -> Result<crate::reduced_brep::ReducedSolid> {
+    let actual_source = step_p21::source::StepSection::new(source.data_section, entities, index)
+        .entity(source.id)
+        .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
+        .source();
     if actual_source != source {
         bail!("source solid identity changed: requested {source:?}, found {actual_source:?}");
     }
-    let units =
-        monstertruck_io::step::load::units::SourceLengthUnits::new(&section.entities, &index);
-    crate::reduced_brep::physical_step_solids(&section.entities, &index, &units, &[source.id])
+    crate::reduced_brep::physical_step_solids(entities, index, units, &[source.id])
         .next()
         .with_context(|| {
             format!(
