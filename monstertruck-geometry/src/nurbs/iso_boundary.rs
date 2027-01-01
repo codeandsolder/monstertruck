@@ -208,6 +208,76 @@ pub fn affine_clamped_boundary(
         .find_map(|boundary| boundary.affine_line(line))
 }
 
+/// Prove collapse of a clamped polynomial boundary using its complete control row.
+///
+/// The active B-spline basis is a nonnegative partition of unity. A clamped
+/// side whose controls all lie within the geometric budget therefore maps
+/// wholly within that budget, even when its inverse parameter is singular.
+/// Preserve the free parameter of the incident edge's hint.
+pub(super) fn collapsed_bspline_boundary_parameter(
+    surface: &BsplineSurface<Point3>,
+    point: Point3,
+    hint: Point2,
+    tolerance: f64,
+) -> Option<Point2> {
+    if !tolerance.is_finite()
+        || tolerance <= 0.0
+        || ![point.x, point.y, point.z, hint.x, hint.y]
+            .into_iter()
+            .all(f64::is_finite)
+    {
+        return None;
+    }
+    let net = surface.control_points();
+    let first = net.first()?;
+    let last = net.last()?;
+    let rows = net.len();
+    let columns = first.len();
+    if rows < 2 || columns < 2 {
+        return None;
+    }
+    // Reject ordinary interior samples before inspecting the full net or knots.
+    let near_corner = |control: &Point3| (control - point).norm_squared() <= tolerance.powi(2);
+    if ![
+        (first.first()?, first.last()?),
+        (last.first()?, last.last()?),
+        (first.first()?, last.first()?),
+        (first.last()?, last.last()?),
+    ]
+    .into_iter()
+    .any(|(a, b)| near_corner(a) && near_corner(b))
+    {
+        return None;
+    }
+    let point_scale = point.position_vector().norm().max(1.0);
+    let near = |control: &Point3| {
+        let scale = control.position_vector().norm().max(point_scale);
+        let margin = 256.0 * f64::EPSILON * scale;
+        (control - point).norm() + margin <= tolerance
+    };
+    if net.iter().any(|row| row.len() != columns)
+        || !net
+            .iter()
+            .flatten()
+            .all(|p| [p.x, p.y, p.z].into_iter().all(f64::is_finite))
+    {
+        return None;
+    }
+    let (u0, u1, uf, ub) = clamped_ends(surface.knot_vector_u(), rows)?;
+    let (v0, v1, vf, vb) = clamped_ends(surface.knot_vector_v(), columns)?;
+    for (enabled, index, fixed_u) in [(uf, 0, u0), (ub, rows - 1, u1)] {
+        if enabled && net[index].iter().all(near) {
+            return Some(Point2::new(fixed_u, hint.y.clamp(v0, v1)));
+        }
+    }
+    for (enabled, index, fixed_v) in [(vf, 0, v0), (vb, columns - 1, v1)] {
+        if enabled && net.iter().all(|row| near(&row[index])) {
+            return Some(Point2::new(hint.x.clamp(u0, u1), fixed_v));
+        }
+    }
+    None
+}
+
 /// Prove collapse using every positive-weight homogeneous boundary control.
 pub fn collapsed_boundary_parameter(
     surface: &NurbsSurface<Vector4>,
@@ -286,6 +356,83 @@ mod tests {
                 ],
             ],
         )?))
+    }
+
+    #[test]
+    fn clamped_polynomial_boundary_collapse_keeps_incident_parameter() -> Result<()> {
+        let pole = Point3::new(0.013, -0.06, -0.026);
+        let regular = vec![
+            pole + Vector3::new(0.005, 0.0, 0.0),
+            pole + Vector3::new(0.005, 0.002, 0.0),
+            pole + Vector3::new(0.005, 0.004, 0.0),
+        ];
+        for (collapsed, end) in [(0, 0.0), (1, 1.0)] {
+            let mut rows = vec![regular.clone(), regular.clone()];
+            rows[collapsed] = vec![pole; 3];
+            let mut surface = BsplineSurface::new(
+                (KnotVector::bezier_knot(1), KnotVector::bezier_knot(2)),
+                rows,
+            )?;
+            let tolerance = 1.0e-9;
+            for (hint, expected) in [(0.23, 0.23), (0.91, 0.91), (-0.1, 0.0), (1.1, 1.0)] {
+                assert_eq!(
+                    surface.collapsed_boundary_parameter(pole, Point2::new(0.5, hint), tolerance),
+                    Some(Point2::new(end, expected))
+                );
+            }
+            surface.swap_axes();
+            assert_eq!(
+                surface.collapsed_boundary_parameter(pole, Point2::new(0.23, 0.5), tolerance),
+                Some(Point2::new(0.23, end))
+            );
+            assert_eq!(
+                surface.collapsed_boundary_parameter(pole, Point2::new(0.91, 0.5), tolerance),
+                Some(Point2::new(0.91, end))
+            );
+            assert!(
+                surface
+                    .collapsed_boundary_parameter(
+                        pole + Vector3::z() * 0.001,
+                        Point2::origin(),
+                        tolerance
+                    )
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn polynomial_boundary_collapse_refuses_corner_only_or_unclamped_net() -> Result<()> {
+        let p = Point3::origin();
+        let other = vec![
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 0.5, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+        ];
+        let corner_only = BsplineSurface::new(
+            (KnotVector::bezier_knot(1), KnotVector::bezier_knot(2)),
+            vec![vec![p, Point3::new(0.0, 0.01, 0.0), p], other.clone()],
+        )?;
+        let hint = Point2::new(0.4, 0.7);
+        assert!(
+            corner_only
+                .collapsed_boundary_parameter(p, hint, 1.0e-6)
+                .is_none()
+        );
+        let unclamped = BsplineSurface::new(
+            (
+                KnotVector::from(vec![0.0, 0.2, 0.2, 0.8, 0.8, 1.0]),
+                KnotVector::bezier_knot(2),
+            ),
+            vec![vec![p; 3], other.clone(), other],
+        )?;
+        assert!(
+            unclamped
+                .collapsed_boundary_parameter(p, hint, 1.0e-6)
+                .is_none()
+        );
+        Ok(())
     }
 
     #[test]

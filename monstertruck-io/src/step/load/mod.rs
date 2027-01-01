@@ -387,7 +387,9 @@ impl Table {
                 id,
                 &record.parameter,
             ),
-            "SHAPE_REPRESENTATION" | "ADVANCED_BREP_SHAPE_REPRESENTATION" => {
+            "SHAPE_REPRESENTATION"
+            | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+            | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" => {
                 insert_decoded(&mut self.shape_representation, id, &record.parameter)
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => insert_decoded(
@@ -424,14 +426,7 @@ impl Table {
                 self.push_product_formation_with_source(id, instance, record)
             }
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => {
-                let kind = match record.name.as_str() {
-                    "SURFACE_CURVE" => step_types::SurfaceCurveEntityKind::Surface,
-                    "SEAM_CURVE" => step_types::SurfaceCurveEntityKind::Seam,
-                    _ => step_types::SurfaceCurveEntityKind::Intersection,
-                };
-                let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
-                self.surface_curve.insert(id, curve.into_holder(kind));
-                Ok(())
+                self.push_surface_curve(id, record)
             }
             _ => {
                 self.opaque.insert(
@@ -443,6 +438,17 @@ impl Table {
                 Ok(())
             }
         }
+    }
+
+    fn push_surface_curve(&mut self, id: u64, record: &Record) -> step_p21::error::Result<()> {
+        let kind = match record.name.as_str() {
+            "SURFACE_CURVE" => step_types::SurfaceCurveEntityKind::Surface,
+            "SEAM_CURVE" => step_types::SurfaceCurveEntityKind::Seam,
+            _ => step_types::SurfaceCurveEntityKind::Intersection,
+        };
+        let curve: SurfaceCurveParams = Deserialize::deserialize(&record.parameter)?;
+        self.surface_curve.insert(id, curve.into_holder(kind));
+        Ok(())
     }
 
     fn push_oriented(

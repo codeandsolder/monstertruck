@@ -33,6 +33,12 @@ isolated instances for each input.
 
 Thresholds and case selection are described in
 [the validation manifest documentation](../../validation/README.md).
+
+When per-solid checks are enabled and both reports have the same inventory
+size, `compare-metrics` adds a `solid_pairing` object with the deterministic
+metric-pair indices and per-pair deltas. This is diagnostic only: it reuses
+the gate's existing greedy pairing, does not change any threshold or result,
+and is not proof of material identity.
 The full comparison uses the same geometry tolerances and alignment modes
 as the manifest. It produces eight reference, candidate and difference
 views, a contact sheet, and per-view image metrics. The Rust software rasterizer
