@@ -227,3 +227,37 @@ edge onto two incident faces. The separate projected measurement and each
 face's incidence/closure residual remain available. This is one documented
 closed-boundary interpretation of inexact STEP geometry, not a claim that
 the original carriers and trims were mathematically exact.
+
+### Optional long-lived analysis stream
+
+`analyze-stream` is an opt-in JSON-lines transport for sparse analyses in one
+scheduling lane. It compiles the embedded OCCT module once; each request gets
+a fresh wasmtime Store, instance, and OCCT kernel, just like `analyze-batch`.
+Neither geometry nor previous reports are cached.
+
+After the bounded supervisor starts the process, its first line has
+`ready:"occt-analyze-stream.v2"`, `engine_us`, `compile_us`, and
+`max_requests:128`. Send one request at a time; each newline-terminated
+JSON object must contain `id` (0, 1, and so forth), absolute `input` path,
+`input_bytes`, lower-case hex `input_sha256`, and boolean `mesh`. The
+worker verifies the very bytes imported into OCCT against that digest and
+length. Success returns the matching identity, elapsed time, `ok:true`,
+and the unchanged structured analysis `report`. Failure returns
+`ok:false` with an error and no report, then retires the worker; the next
+request needs a new worker. A malformed, oversized (>16 KiB), out-of-order,
+or unterminated frame ends the transport, as does EOF or 128 requests.
+
+The transport is intended for a process supervisor, not a network service.
+The dependency-free `stream-client.cjs` helper is one example for a Node
+harness. It checks the exact worker ELF and verifies the expected compressed
+WASM bytes occur in that ELF, validates request and response identity, allows
+only one outstanding request, applies a hard startup and per-request deadline,
+sampled RSS and response-size limits, retires failed workers, and respects a
+caller-provided cancellation callback. A campaign can seal startup evidence
+using its callback, and call the idle-trimming helper before beginning a
+concurrent native phase to bound aggregate memory. Run `node stream-client-test.cjs` for
+fast negative controls. The supervisor must retain exact artifact/lock/kernel,
+settings, source-byte and per-case receipt identities; it must never accept
+missing/invalid/failed analyses as positive reports or silently reclassify
+old ELF receipts under the stream ELF. The original CLI behavior, tolerances,
+and comparison methods are unchanged.
