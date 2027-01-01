@@ -248,16 +248,12 @@ request needs a new worker. A malformed, oversized (>16 KiB), out-of-order,
 or unterminated frame ends the transport, as does EOF or 128 requests.
 
 The transport is intended for a process supervisor, not a network service.
-The dependency-free `stream-client.cjs` helper is one example for a Node
-harness. It checks the exact worker ELF and verifies the expected compressed
-WASM bytes occur in that ELF, validates request and response identity, allows
-only one outstanding request, applies a hard startup and per-request deadline,
-sampled RSS and response-size limits, retires failed workers, and respects a
-caller-provided cancellation callback. A campaign can seal startup evidence
-using its callback, and call the idle-trimming helper before beginning a
-concurrent native phase to bound aggregate memory. Run `node stream-client-test.cjs` for
-fast negative controls. The supervisor must retain exact artifact/lock/kernel,
-settings, source-byte and per-case receipt identities; it must never accept
-missing/invalid/failed analyses as positive reports or silently reclassify
-old ELF receipts under the stream ELF. The original CLI behavior, tolerances,
-and comparison methods are unchanged.
+The caller must validate the exact executable and embedded-kernel identity,
+allow only one outstanding request, apply bounded startup and per-request
+deadlines, sampled memory and response-size limits, retire failed workers,
+and respect cancellation. Before running other expensive work, retire idle
+workers when necessary to bound aggregate memory. Keep exact startup,
+request, artifact/lock/kernel, settings, source-byte and per-case receipt
+identities; never accept missing/invalid/failed analyses as positive reports
+or silently reclassify old executable receipts under the stream executable.
+The original CLI behavior, tolerances, and comparison methods are unchanged.
