@@ -46,7 +46,7 @@ ahash = "0.8"
 anyhow = "1"
 array-macro = "2"
 bytemuck = { version = "1", features = ["derive"] }
-approx = "0.5"
+approx = "0.7"
 jiff = { version = "1.0.0", default-features = false, features = ["std", "js"] }
 clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.8", features = ["html_reports"] }
